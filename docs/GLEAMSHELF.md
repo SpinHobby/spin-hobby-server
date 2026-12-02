@@ -102,3 +102,22 @@ Gleamshelf app, which runs the models on the shop's own computer for free:
   `GET /assistant/audio/:id` plays an answer's voice for ten minutes; `GET /assistant/portrait` is its picture.
 
 Nothing is stored: the queue lives in this one server's memory (Spin Hobby runs one), and the app sends its profile again when it reconnects.
+
+## Updates for the Gleamshelf app (`src/modules/gleamshelf-updates`)
+
+Each shop's Mac app (gleamshelf `installer/`) asks here whether there is a newer version. The app's code is not public, so:
+- Each shop's app carries its own key: `gsu_...`, built into its disk image. The key is revocable, and only its hash is kept.
+- Releases sit in the private `gleamshelf-releases` bucket, in parts under 50 MB (the bucket's limit). An app gets links to them that work for an hour, and downloads straight from storage, not through this API.
+- Publishing and making keys need `GLEAMSHELF_PUBLISH_KEY` (24 characters or more) in this server's environment. gleamshelf's `npm run installer:publish` and `npm run installer:key` send it.
+
+| Route | Who | What |
+| --- | --- | --- |
+| `GET /gleamshelf/updates/latest` | an app, `Authorization: Bearer gsu_...` | the newest published release `{ tag, sha256, size, notes, parts: [{ url, sha256, size }] }`, or `{ tag: null }` |
+| `POST /gleamshelf/updates/keys` `{ shop }` | publish key | a new key, shown once |
+| `GET /gleamshelf/updates/keys`, `DELETE /gleamshelf/updates/keys/:id` | publish key | list, revoke |
+| `POST /gleamshelf/updates/releases` | publish key | starts a release: `{ tag, sha256, size, parts, notes }` in, an upload link per part out |
+| `POST /gleamshelf/updates/releases/:tag/publish` | publish key | offers it, once every part is in storage at its size |
+| `POST /gleamshelf/updates/releases/:tag/withdraw`, `GET /gleamshelf/updates/releases` | publish key | takes a bad release back (the one before is offered again); the list |
+
+A published release is never replaced: a new build has a new tag. Without Supabase (`npm run dev:local`), the parts are kept in `LOCAL_UPLOAD_DIR` and served by this API, behind the same kind of signed link.
+
