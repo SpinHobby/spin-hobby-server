@@ -3,6 +3,7 @@ import { isTest } from '../../config/app.config.js';
 import { EmailService } from '../../integrations/email/email.service.js';
 import { CartReminderService } from './cart-reminder.service.js';
 import { FollowService } from './follow.service.js';
+import { ReviewRequestService } from './review-request.service.js';
 
 /** How often to look for cart reminders and pre-order news that are due. */
 const CHECK_MINUTES = 15;
@@ -17,6 +18,7 @@ export class RemindersScheduler implements OnModuleInit, OnModuleDestroy {
     private readonly email: EmailService,
     private readonly carts: CartReminderService,
     private readonly follows: FollowService,
+    private readonly reviews: ReviewRequestService,
   ) {}
 
   onModuleInit() {
@@ -26,6 +28,8 @@ export class RemindersScheduler implements OnModuleInit, OnModuleDestroy {
     this.logger.log(
       `Cart reminders and pre-order news: checking every ${CHECK_MINUTES} min${this.email.configured ? '' : ' (no email set up: nothing is sent)'}.`,
     );
+    const off = this.reviews.off();
+    this.logger.log(off ? `Review requests are off: ${off}.` : 'Review requests are on.');
   }
 
   onModuleDestroy() {
@@ -39,7 +43,8 @@ export class RemindersScheduler implements OnModuleInit, OnModuleDestroy {
     const digests = await this.follows
       .digestDue(now)
       .catch((e) => this.fail('weekly pre-order digests', e));
-    return { carts, news, digests };
+    const reviews = await this.reviews.sendDue(now).catch((e) => this.fail('review requests', e));
+    return { carts, news, digests, reviews };
   }
 
   private fail(what: string, e: unknown) {

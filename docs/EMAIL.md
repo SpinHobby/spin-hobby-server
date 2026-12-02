@@ -88,3 +88,19 @@ Since December 2026 they also carry:
   unset, the footer says only "Canada". Set it in Render before sending anything to a mailing list.
 
 Order emails (confirmation, shipped, refund, sign-in codes) have no stop link and none of this: a shopper cannot opt out of them.
+
+## Asking for a review
+
+Ten days after an order ships (`REVIEW_REQUEST_DAYS`; `0` turns it off), its shopper gets one email, "How is your Spin Hobby
+order?": the items with a link to each one's reviews, the order number (a guest needs it for the review form) and a stop link
+(`review-request.service.ts`, run by the reminders scheduler every 15 minutes).
+
+- **It is off until `SHOP_MAILING_ADDRESS` is set.** The shopper did not ask for this email, so the law wants the shop's mailing
+  address on it. The server's start-up log says whether requests are on, and why not.
+- Never twice for an order (`orders.review_request_at`), never for an item that order already reviewed, never to an address that
+  said stop, and never for an order that shipped more than 45 days ago (so turning it on does not write to last year's customers).
+- At most 20 a round, and it waits behind order emails when Resend's limit is near, like the other opted-in emails.
+- Its stop link (`/reviews/stop`) stops these and cart reminders for that address. Emails about an order still come.
+
+There is no "delivered" email: the shop does not hear from the carrier when a parcel arrives, so this email is also the one that
+asks whether it did.

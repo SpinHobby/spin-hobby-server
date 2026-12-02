@@ -298,3 +298,100 @@ describe('weekly digest of every new pre-order', () => {
     expect(digest.html).toContain('Stop news about every new pre-order');
   });
 });
+
+describe('asking for a review after an order shipped', () => {
+  /** An order that shipped `daysAgo` days ago, straight in the database. Returns its id and its stop token. */
+  async function shippedOrder(email: string, itemIds: string[], daysAgo: number) {
+    const when = new Date(Date.now() - daysAgo * 86_400_000).toISOString();
+    const { rows } = await pglite.query<{ id: number; review_token: string }>(
+      `insert into public.orders (status, provider, subtotal_cents, shipping_cents, total_cents, shipping_method, billing_email,
+         billing_address, shipping_address, paid_at, shipped_at)
+       values ('shipped', 'square', 1000, 0, 1000, 'standard', $1, $2, $2, $3, $3) returning id, review_token`,
+      [email, JSON.stringify(address), when],
+    );
+    for (const id of itemIds)
+      await pglite.query(
+        `insert into public.order_items (order_id, square_item_id, square_variation_id, name, unit_price_cents, quantity)
+         values ($1, $2, $3, $4, 1000, 1)`,
+        [rows[0].id, id, `${id}_V`, id === 'NIP1' ? 'Hobby Nipper' : 'Display Stand'],
+      );
+    return rows[0];
+  }
+  const withAddress = async <T>(run: () => Promise<T>) => {
+    const before = process.env.SHOP_MAILING_ADDRESS;
+    process.env.SHOP_MAILING_ADDRESS = 'PO Box 1, Calgary, AB T2P 0A0';
+    try {
+      return await run();
+    } finally {
+      if (before === undefined) delete process.env.SHOP_MAILING_ADDRESS;
+      else process.env.SHOP_MAILING_ADDRESS = before;
+    }
+  };
+
+  it('sends nothing until the shop has a mailing address to put on it', async () => {
+    await shippedOrder('noaddress@example.com', ['NIP1'], 12);
+    const mail = resend();
+    try {
+      delete process.env.SHOP_MAILING_ADDRESS;
+      expect((await scheduler.run()).reviews).toBe(0);
+      expect(sent(mail).filter((m) => m.to[0] === 'noaddress@example.com')).toHaveLength(0);
+    } finally {
+      mail.restore();
+    }
+  });
+
+  it('asks once, ten days after it shipped, with the order number, the items and a stop link', async () => {
+    const order = await shippedOrder('happy@example.com', ['NIP1', 'STD1'], 12);
+    await shippedOrder('justshipped@example.com', ['NIP1'], 3); // too soon
+    await shippedOrder('longago@example.com', ['NIP1'], 80); // too late to ask
+    const mail = resend();
+    try {
+      await withAddress(async () => {
+        await scheduler.run();
+        const all = sent(mail);
+        const mine = all.filter((m) => m.to[0] === 'happy@example.com');
+        expect(mine).toHaveLength(1);
+        expect(mine[0].subject).toBe('How is your Spin Hobby order?');
+        expect(mine[0].html).toContain(`order #${order.id}`);
+        expect(mine[0].html).toContain('Hobby Nipper');
+        expect(mine[0].html).toContain('Display Stand');
+        expect(mine[0].html).toContain('/product/nip1/hobby-nipper#reviews');
+        expect(mine[0].html).toContain(`/reviews/stop?token=${order.review_token}`);
+        expect(mine[0].html).toContain('PO Box 1, Calgary, AB T2P 0A0');
+        expect(all.some((m) => m.to[0] === 'justshipped@example.com')).toBe(false);
+        expect(all.some((m) => m.to[0] === 'longago@example.com')).toBe(false);
+        // never twice
+        await scheduler.run();
+        expect(sent(mail).filter((m) => m.to[0] === 'happy@example.com')).toHaveLength(1);
+      });
+    } finally {
+      mail.restore();
+    }
+  });
+
+  it('leaves out what was already reviewed, and anyone who said stop', async () => {
+    const reviewed = await shippedOrder('reviewed@example.com', ['NIP1'], 12);
+    await pglite.query(
+      `insert into public.product_reviews (square_item_id, order_id, author_name, rating, title, body)
+       values ('NIP1', $1, 'R', 5, 'Great', 'Cuts cleanly.')`,
+      [reviewed.id],
+    );
+    const stopped = await shippedOrder('quiet@example.com', ['NIP1'], 12);
+    // the page asks first; the mail app's own button stops in one click
+    const ask = await http.get(`/reviews/stop?token=${stopped.review_token}`).expect(200);
+    expect(ask.text).toContain('confirm=1');
+    await http.post(`/reviews/stop?token=${stopped.review_token}`).expect(200, { success: true });
+    await http.get('/reviews/stop?token=nope').expect(400);
+    const mail = resend();
+    try {
+      await withAddress(async () => {
+        await scheduler.run();
+        const to = sent(mail).map((m) => m.to[0]);
+        expect(to).not.toContain('reviewed@example.com');
+        expect(to).not.toContain('quiet@example.com');
+      });
+    } finally {
+      mail.restore();
+    }
+  });
+});

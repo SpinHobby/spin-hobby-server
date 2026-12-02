@@ -99,7 +99,7 @@ export const senderLine = () =>
  * for an email with no stop link (orders, codes).
  */
 export function unsubscribeHeaders(html: string): Record<string, string> | undefined {
-  const m = /https?:\/\/[^"'\s<>]+\/(?:reminders|follows)\/stop\?token=[0-9a-f-]{36}/i.exec(
+  const m = /https?:\/\/[^"'\s<>]+\/(?:reminders|follows|reviews)\/stop\?token=[0-9a-f-]{36}/i.exec(
     html.replace(/&amp;/g, '&'),
   );
   return m
@@ -346,6 +346,37 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
         "You're getting this one reminder because you asked for it at checkout.",
         `${api()}/reminders/stop?token=${token}`,
         'Stop cart reminders',
+      )
+    );
+  }
+
+  /**
+   * "How is your order?": what was in an order that shipped a while ago, each item linked to its page's reviews, the order number
+   * (a guest needs it to write one) and a stop link.
+   */
+  reviewRequestHtml(
+    orderId: number,
+    items: { id: string; name: string; imageUrl: string | null }[],
+    token: string,
+  ) {
+    const row = (i: { id: string; name: string; imageUrl: string | null }) => {
+      const slug = slugify(i.name);
+      const url = `${site()}/product/${encodeURIComponent(i.id.toLowerCase())}${slug ? `/${slug}` : ''}#reviews`;
+      return (
+        `<tr><td style="padding:6px 12px 6px 0">${i.imageUrl ? `<img src="${escape(i.imageUrl)}" alt="" width="64" height="64" style="object-fit:contain">` : ''}</td>` +
+        `<td style="padding:6px 0">${escape(i.name)}<br><a href="${escape(url)}">Write a review</a></td></tr>`
+      );
+    };
+    return (
+      `<p>Your Spin Hobby order #${orderId} should be with you by now. We hope it arrived safely.</p>` +
+      `<p>If you have a minute, tell other collectors what you think. A few honest lines help the next person decide, and help us choose what to bring in.</p>` +
+      `<table style="border-collapse:collapse">${items.map(row).join('')}</table>` +
+      `<p style="font-size:14px">Not signed in? Have your order number (#${orderId}) and this email address ready: the review form asks for both.</p>` +
+      `<p style="font-size:14px">Something wrong with the order? Just reply to this email and we'll put it right.</p>` +
+      optInFooter(
+        "You're getting this once because you ordered from us.",
+        `${api()}/reviews/stop?token=${token}`,
+        'Stop emails like this',
       )
     );
   }
