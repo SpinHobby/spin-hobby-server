@@ -84,8 +84,9 @@ describe('sorting products into categories', () => {
       currentCategoryId: null,
     });
     expect(by.GOJO1.suggestedCategoryId).toBe(ids['Kuji Prize Figures']);
+    // nothing says whether Makima is a bishoujo figure: under Figures, where shoppers find it, with the two to narrow it to
     expect(by.POP1).toMatchObject({
-      suggestedCategoryId: null,
+      suggestedCategoryId: ids['figures'],
       choices: [ids['Bishoujo Figures'], ids['Character Figures']],
     });
     expect(by.BDG1.suggestedCategoryId).toBe(ids['Can Badges & Pins']); // "Can Badge Set" from the shop's sample products
