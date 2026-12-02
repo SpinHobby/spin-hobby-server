@@ -74,3 +74,17 @@ and production count separately: if they share one Resend account, split the lim
 staging 20 / 500.
 
 **Spam folders:** whether email lands in the inbox depends on the domain's SPF/DKIM records, which Resend shows under Domains. Staging uses the same domain, so it will show a spam problem before customers would.
+
+## Emails a shopper opted in to
+
+Cart reminders and pre-order news are the two emails a shopper asks for. Each one says who sent it and why, and has a stop link.
+Since December 2026 they also carry:
+
+- **The mail app's own Unsubscribe button.** An email with a stop link is sent with `List-Unsubscribe` and
+  `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (`unsubscribeHeaders` in `email.service.ts`). Gmail and Yahoo expect both. The
+  button sends a POST to the same stop link, which `POST /reminders/stop` and `POST /follows/stop` answer with nothing to confirm.
+  The link in the email itself still opens the page with its confirm button.
+- **The shop's mailing address**, when `SHOP_MAILING_ADDRESS` is set. Canada's anti-spam law asks for one in every marketing email;
+  unset, the footer says only "Canada". Set it in Render before sending anything to a mailing list.
+
+Order emails (confirmation, shipped, refund, sign-in codes) have no stop link and none of this: a shopper cannot opt out of them.

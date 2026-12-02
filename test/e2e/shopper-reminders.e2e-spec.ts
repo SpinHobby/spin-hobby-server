@@ -158,6 +158,25 @@ describe('cart reminders (opt-in at checkout)', () => {
     await http.get('/reminders/stop?token=nope').expect(400);
   });
 
+  it("stops in one click from the mail app's own Unsubscribe button, with nothing to confirm", async () => {
+    await save('oneclick@example.com', [{ variationId: 'NIP1_V', quantity: 1 }]).expect(200);
+    const { rows } = await pglite.query<{ token: string }>(
+      "select token from public.cart_reminders where email = 'oneclick@example.com'",
+    );
+    await http.post(`/reminders/stop?token=${rows[0].token}`).expect(200, { success: true });
+    expect(
+      (
+        await pglite.query(
+          "select 1 from public.email_opt_outs where email = 'oneclick@example.com'",
+        )
+      ).rows,
+    ).toHaveLength(1);
+    // a second click is not an error, and a made-up link is refused
+    await http.post(`/reminders/stop?token=${rows[0].token}`).expect(200);
+    await http.post('/reminders/stop?token=nope').expect(400);
+    await http.post('/follows/stop?token=nope').expect(400);
+  });
+
   it('forgets saved carts after 7 days, reminded or not', async () => {
     await save('old@example.com', [{ variationId: 'NIP1_V', quantity: 1 }]).expect(200);
     await age('old@example.com', 8 * 24);

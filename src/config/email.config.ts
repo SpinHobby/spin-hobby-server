@@ -5,6 +5,11 @@ export const resendApiKey = () => env('RESEND_API_KEY');
 export const fromEmail = () => env('FROM_EMAIL');
 /** Where shoppers' replies go (and the address in every email's footer): the shop's public support address. */
 export const supportEmail = () => env('SUPPORT_EMAIL') || 'info@spinhobby.com';
+/**
+ * The shop's mailing address, shown at the foot of every email a shopper opted in to (Canada's anti-spam law asks for one). Unset, the
+ * footer says only "Canada": set SHOP_MAILING_ADDRESS before sending marketing email.
+ */
+export const shopMailingAddress = () => env('SHOP_MAILING_ADDRESS');
 
 /**
  * Where email goes:
