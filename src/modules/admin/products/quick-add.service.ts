@@ -222,7 +222,7 @@ export class QuickAddService {
             compare_at_cents, max_per_customer, is_featured, sort_order)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          on conflict (square_item_id) do update set series = excluded.series, series_id = excluded.series_id, jan_code = excluded.jan_code,
-           category_id = excluded.category_id, availability = excluded.availability,
+           category_id = coalesce(excluded.category_id, public.product_metadata.category_id), availability = excluded.availability,
            order_by_date = excluded.order_by_date, release_month = excluded.release_month,
            compare_at_cents = excluded.compare_at_cents, max_per_customer = excluded.max_per_customer,
            is_featured = excluded.is_featured, sort_order = excluded.sort_order`,

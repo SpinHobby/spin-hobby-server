@@ -14,6 +14,11 @@ import type { ExternalJson } from '../../common/external-json.js';
 import { PhotoCleanupService } from '../catalog/photo-cleanup.service.js';
 import { isHiddenFromWebsite } from '../../integrations/square/visibility.js';
 import { mapCatalogPage } from './square-sync.mapper.js';
+import {
+  placeInShop,
+  suggestCategory,
+  type ShopCategoryRef,
+} from '../admin/categories/standard-tree.js';
 
 export interface SyncResult {
   products: number;
@@ -240,16 +245,26 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
     );
     if (!catalogItems.length) return { products: 0, variations: 0 };
 
-    await this.db.exec(
+    const written = await this.db.many<{
+      id: string;
+      name: string;
+      category: string | null;
+      is_new: boolean;
+    }>(
       `insert into public.catalog_products (square_item_id, name, description, category, category_ids, default_variation_id, is_active, is_visible, square_updated_at, square_created_at, synced_at)
        select r.id, r.name, r.description, r.category, array(select jsonb_array_elements_text(r.category_ids)), r.default_variation_id, r.active, r.visible, r.updated_at, r.created_at, now()
          from jsonb_to_recordset($1::jsonb) as r(id text, name text, description text, category text, category_ids jsonb, default_variation_id text, active boolean, visible boolean, updated_at timestamptz, created_at timestamptz)
        on conflict (square_item_id) do update set name = excluded.name, description = excluded.description, category = excluded.category,
          category_ids = excluded.category_ids, default_variation_id = excluded.default_variation_id, is_active = excluded.is_active,
          is_visible = excluded.is_visible, square_updated_at = excluded.square_updated_at, synced_at = now(),
-         square_created_at = coalesce(public.catalog_products.square_created_at, excluded.square_created_at)`,
+         square_created_at = coalesce(public.catalog_products.square_created_at, excluded.square_created_at)
+       returning square_item_id as id, name, category, (xmax = 0) as is_new`,
       [JSON.stringify(productRows)],
       tx,
+    );
+    await this.fileNewProducts(
+      tx,
+      written.filter((p) => p.is_new),
     );
     if (variationRows.length) {
       await this.db.exec(
@@ -285,6 +300,40 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
       );
     }
     return { products: catalogItems.length, variations: variationRows.length };
+  }
+
+  /**
+   * Gives a product seen for the first time a shop category, from its name and Square category, so new stock does not
+   * arrive unsorted. Only where the rules name a kind the shop has a category for; the rest waits for a person in
+   * Admin > Categories > "Sort products…". A product already here is never touched, nor a category a person chose.
+   */
+  private async fileNewProducts(
+    tx: Queryable,
+    products: { id: string; name: string; category: string | null }[],
+  ) {
+    if (!products.length) return;
+    const categories = await this.db.many<ShopCategoryRef>(
+      'select id, parent_id, name from public.store_categories order by sort_order, name',
+      [],
+      tx,
+    );
+    if (!categories.length) return;
+    const filed = products.flatMap((p) => {
+      const suggestion = suggestCategory(p.name, p.category);
+      const place =
+        suggestion && placeInShop(suggestion, `${p.name} ${p.category ?? ''}`, categories);
+      return place ? [{ id: p.id, category_id: place.id }] : [];
+    });
+    if (!filed.length) return;
+    await this.db.exec(
+      `insert into public.product_metadata (square_item_id, category_id)
+       select r.id, r.category_id from jsonb_to_recordset($1::jsonb) as r(id text, category_id uuid)
+       on conflict (square_item_id) do update set category_id = excluded.category_id
+         where public.product_metadata.category_id is null`,
+      [JSON.stringify(filed)],
+      tx,
+    );
+    this.logger.log(`Put ${filed.length} of ${products.length} new product(s) in a shop category`);
   }
 
   private async syncInventory(tracked: string[], untracked: string[]) {
