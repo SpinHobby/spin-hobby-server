@@ -21,6 +21,7 @@ import {
   mailpitUrl,
   mailTransport,
   resendApiKey,
+  shopMailingAddress,
   supportEmail,
 } from '../../config/email.config.js';
 import { EmailQuotaService, type EmailKind } from './email-quota.service.js';
@@ -87,7 +88,24 @@ const productRow = (p: StorefrontProductRow, quantity?: number) =>
   `<td style="padding:6px 0"><a href="${escape(productUrl(p))}">${escape(p.name)}</a>${quantity && quantity > 1 ? ` × ${quantity}` : ''}<br>${money(p.price_cents)} ${escape(p.currency || 'CAD')}</td></tr>`;
 /** Every email a shopper opted in to says who sent it and why (Canada's anti-spam law). */
 const optInFooter = (why: string, stopUrl: string, stopText: string) =>
-  `<p style="font-size:12px">${why} <a href="${escape(stopUrl)}">${stopText}</a>. Spin Hobby, Canada · ${escape(site())}</p>`;
+  `<p style="font-size:12px">${why} <a href="${escape(stopUrl)}">${stopText}</a>. ${senderLine()}</p>`;
+/** Who sent it and where they are: the shop's name, its mailing address when one is set, and its site. */
+export const senderLine = () =>
+  `Spin Hobby, ${escape(shopMailingAddress() || 'Canada')} · ${escape(site())}`;
+
+/**
+ * The headers that let a mail app show its own "Unsubscribe" button for an email with a stop link (Gmail and Yahoo expect them on
+ * anything a shopper opted in to): the email's first stop link, which also answers a POST with nothing to confirm (one click). None
+ * for an email with no stop link (orders, codes).
+ */
+export function unsubscribeHeaders(html: string): Record<string, string> | undefined {
+  const m = /https?:\/\/[^"'\s<>]+\/(?:reminders|follows)\/stop\?token=[0-9a-f-]{36}/i.exec(
+    html.replace(/&amp;/g, '&'),
+  );
+  return m
+    ? { 'List-Unsubscribe': `<${m[0]}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' }
+    : undefined;
+}
 
 /** "Spin Hobby <shop@x.com>" or "shop@x.com" as Mailpit's { Name, Email }. */
 export function addressParts(value: string) {
@@ -247,6 +265,8 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
         reply_to: supportEmail(), // "reply to this email" reaches the shop even when From is a no-reply address
         subject,
         html: page,
+        // (an email with a stop link carries the headers for the mail app's own Unsubscribe button)
+        headers: unsubscribeHeaders(page),
       }),
       signal: AbortSignal.timeout(8_000), // a slow mail provider must never hold up the caller for long
     });
@@ -356,7 +376,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       `<table style="border-collapse:collapse">${rows}</table>` +
       `<p>Pre-orders are reserved now and ship on release.</p>` +
       emailButton(`${site()}/pre-orders`, 'See all pre-orders') +
-      `<p style="font-size:12px">You're getting this because you asked for news about ${follows.map((f) => escape(f.name)).join(', ')}. ${stops}. Spin Hobby, Canada · ${escape(site())}</p>`
+      `<p style="font-size:12px">You're getting this because you asked for news about ${follows.map((f) => escape(f.name)).join(', ')}. ${stops}. ${senderLine()}</p>`
     );
   }
 

@@ -119,6 +119,20 @@ export class RemindersController {
   }
 
   /**
+   * The same stop, in one click with nothing to confirm: what a mail app's own "Unsubscribe" button sends (a POST to the link in the
+   * email's List-Unsubscribe header). Answers 200 whether or not the token still exists, so a second click is not an error.
+   */
+  @Post('reminders/stop')
+  @HttpCode(200)
+  @Access('public')
+  @RateLimit({ limit: 20, windowMs: 60_000 })
+  async stopCartOneClick(@Query('token') token: string | undefined) {
+    if (!token || !UUID.test(token)) throw new AppError('This link is incomplete.');
+    await this.carts.stop(token);
+    return { success: true };
+  }
+
+  /**
    * "Email me new pre-orders": `{ email, kind: "series" | "maker", name }`, or `{ email, kind: "all" }` for a weekly digest of every
    * new pre-order. Open to guests; signed-in customers are linked.
    */
@@ -164,5 +178,16 @@ export class RemindersController {
         ? `<p>Done. No more pre-order news about ${escape(stopped.name)}.</p>`
         : '<p>These emails were already stopped.</p>',
     );
+  }
+
+  /** A pre-order news email's stop in one click (the mail app's own "Unsubscribe" button): see `stopCartOneClick`. */
+  @Post('follows/stop')
+  @HttpCode(200)
+  @Access('public')
+  @RateLimit({ limit: 20, windowMs: 60_000 })
+  async stopFollowOneClick(@Query('token') token: string | undefined) {
+    if (!token || !UUID.test(token)) throw new AppError('This link is incomplete.');
+    await this.follows.stop(token);
+    return { success: true };
   }
 }
