@@ -28,14 +28,16 @@ export interface DraftDetails {
   /** The app's listing health: a 0-100 score and the top fixes. */
   health: DraftHealth | null;
   /**
-   * Where the clean product photo came from: `redraw` (drawn by the photo computer's model from the box), `maker` (the maker's own photo,
-   * cut out: real pixels) or `shop` (an established shop's photo of it). Null: not said (older apps), shown as a redraw to be safe.
+   * Where the clean product photo came from: `redraw` (drawn by the photo computer's model), `maker` (the maker's own photo, cut out:
+   * real pixels), `shop` (an established shop's copy of the maker's photo), `own` (the shop's own photo of the box, cleaned: nothing
+   * drawn) or `base` (a base photo a person added on the draft, cut out: nothing drawn). The same value from a manual push and from a
+   * listing job. Null: not said (older apps, and drafts stored before the photo computer's listing jobs sent it), shown as not known.
    */
   cleanFrom: CleanFrom | null;
   generator: string | null;
 }
 
-export const CLEAN_FROM = ['redraw', 'maker', 'shop'] as const;
+export const CLEAN_FROM = ['redraw', 'maker', 'shop', 'own', 'base'] as const;
 export type CleanFrom = (typeof CLEAN_FROM)[number];
 
 export interface DraftQuality {

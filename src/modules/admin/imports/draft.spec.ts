@@ -8,9 +8,11 @@ describe('parseDraft cleanFrom', () => {
     expect(parseDraft({ ...base, cleanFrom: 'maker' }).details.cleanFrom).toBe('maker');
     expect(parseDraft({ ...base, cleanFrom: 'shop' }).details.cleanFrom).toBe('shop');
     expect(parseDraft({ ...base, cleanFrom: 'redraw' }).details.cleanFrom).toBe('redraw');
+    expect(parseDraft({ ...base, cleanFrom: 'own' }).details.cleanFrom).toBe('own');
+    expect(parseDraft({ ...base, cleanFrom: 'base' }).details.cleanFrom).toBe('base');
   });
 
-  it('drops anything else, so an unknown source is shown as a redraw', () => {
+  it('drops anything else, so an unknown source is shown as not known', () => {
     expect(parseDraft(base).details.cleanFrom).toBeNull();
     expect(parseDraft({ ...base, cleanFrom: 'real' }).details.cleanFrom).toBeNull();
     expect(parseDraft({ ...base, cleanFrom: 1 }).details.cleanFrom).toBeNull();
