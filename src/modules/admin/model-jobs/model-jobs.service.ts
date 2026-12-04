@@ -5,7 +5,6 @@ import { Db, type Queryable } from '../../../database/db.service.js';
 import { StorageService } from '../../../integrations/storage/storage.service.js';
 import { AdminLog } from '../admin-log.service.js';
 import { modelKind, modelUrl } from '../products/product-model.js';
-import { ProductModelsService } from '../products/product-models.service.js';
 import { ModelFiles, modelPath } from './model-files.js';
 import {
   CANCELLABLE,
@@ -86,7 +85,6 @@ export class ModelJobsService {
     private readonly db: Db,
     private readonly storage: StorageService,
     private readonly files: ModelFiles,
-    private readonly models: ProductModelsService,
     private readonly log: AdminLog,
   ) {}
 
@@ -449,29 +447,47 @@ export class ModelJobsService {
       bytes: made.bytes,
     };
     const who = job.requested_by ?? job.created_by;
-    const set = {
-      url: model.url,
-      kind: modelKind('ai'),
-      label: model.label,
-      heightMm: model.heightMm,
-      posterUrl: null,
-      hidden: true,
-    };
-    if (who) await this.models.set(who, job.square_item_id, set);
-    else
-      // the person who asked has left the shop: written without a log line of theirs
+    // the size was checked above, outside any transaction; the job is locked and checked again here, so a cancel or a re-claim that landed
+    // meanwhile writes nothing to the product
+    await this.db.transaction(async (tx) => {
+      const now = await this.db.one<JobRow>(
+        'select * from public.model_jobs where id = $1 for update',
+        [jobId],
+        tx,
+      );
+      if (!now || now.status !== 'making' || now.worker_id !== tokenId) throw notYours();
+      if (now.upload?.path !== up.path || now.upload.sha256 !== up.sha256)
+        throw new AppError('This is not the file the upload address was given for.', 409);
+      if (
+        !(await this.db.one(
+          'select 1 from public.catalog_products where square_item_id = $1',
+          [job.square_item_id],
+          tx,
+        ))
+      )
+        throw notFound('Product');
+      // the same rules as staff's PUT /admin/products/:id/model (ProductModelsService.set), inside this transaction
       await this.db.exec(
-        `insert into public.product_models (square_item_id, model_url, kind, label, height_mm, poster_url, hidden) values ($1, $2, 'ai', $3, $4, null, true)
+        `insert into public.product_models (square_item_id, model_url, kind, label, height_mm, poster_url, hidden) values ($1, $2, $3, $4, $5, null, true)
          on conflict (square_item_id) do update set model_url = excluded.model_url, kind = excluded.kind, label = excluded.label,
            height_mm = excluded.height_mm, poster_url = excluded.poster_url, hidden = excluded.hidden`,
-        [job.square_item_id, set.url, set.label, set.heightMm],
+        [job.square_item_id, model.url, modelKind('ai'), model.label, model.heightMm],
+        tx,
       );
-    const r = await this.db.one(
-      `update public.model_jobs set status = 'made', model = $2, error = null, progress = null, step = null, lease_until = null
-        where id = $1 and status = 'making' and worker_id = $3 returning id`,
-      [jobId, JSON.stringify(model), tokenId],
-    );
-    if (!r) throw notYours();
+      await this.db.exec(
+        `update public.model_jobs set status = 'made', model = $2, error = null, progress = null, step = null, lease_until = null
+          where id = $1`,
+        [jobId, JSON.stringify(model)],
+        tx,
+      );
+    });
+    // the person who asked has left the shop: written without a log line of theirs
+    if (who)
+      await this.log.write(who, 'product.model_set', job.square_item_id, {
+        kind: modelKind('ai'),
+        heightMm: model.heightMm,
+        hidden: true,
+      });
   }
 
   /** It could not do this job: tried again until it has been tried three times. */

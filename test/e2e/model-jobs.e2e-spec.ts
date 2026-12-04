@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { createHash } from 'node:crypto';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { ModelFiles } from '../../src/modules/admin/model-jobs/model-files.js';
 import { ORIGIN, startShop } from '../support/shop.js';
 
 /**
@@ -564,5 +565,42 @@ describe('3D model jobs', () => {
     await start('CHB1').expect(409);
     // reading and cancelling still work
     expect((await read('PRZ1'))!.status).toBe('queued');
+  });
+});
+
+describe('3D model jobs: races, files and limits', () => {
+  let pc2: PhotoComputer;
+  const cancel = (jobId: string) => http.post(`/admin/model-jobs/${jobId}/cancel`).set(asStaff);
+  const staffModel = async (id: string) =>
+    (await http.get(`/admin/products/${id}/model`).set(asStaff).expect(200)).body.model as {
+      url: string;
+    } | null;
+  /** Start, find, Generate with one photo, and claim it to make. */
+  async function toMaking(product: string) {
+    await start(product).expect(200);
+    const { job } = await find(pc2);
+    await generate(job.id, { photoIds: [pid(1)], engine: 'single' }).expect(200);
+    const making = (await pc2.claim())!;
+    expect(making).toMatchObject({ id: job.id, phase: 'make' });
+    return making;
+  }
+
+  it('leaves the product’s model alone when staff cancel while the result is being checked', async () => {
+    pc2 = await photoComputer('Second Mac');
+    // the job queued for PRZ1 by an earlier test is out of the way
+    await cancel((await read('PRZ1'))!.id).expect(200);
+    const job = await toMaking('OLD1');
+    const up = (await pc2.upload(job.id).expect(200)).body;
+    await put(up.uploadUrl).expect(200);
+    const files = shop.app.get(ModelFiles);
+    const size = files.size.bind(files);
+    const spy = vi.spyOn(files, 'size').mockImplementationOnce(async (path: string) => {
+      await cancel(job.id).expect(200);
+      return size(path);
+    });
+    await pc2.result(job.id, { url: up.url }).expect(409);
+    spy.mockRestore();
+    expect((await read('OLD1'))!.status).toBe('cancelled');
+    expect(await staffModel('OLD1')).toBeNull();
   });
 });
