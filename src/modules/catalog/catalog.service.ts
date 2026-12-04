@@ -92,7 +92,7 @@ const POPULARITY_SCORE =
 
 /**
  * The weekly ranking. Most of the shop is one of a kind, so a sale usually means that item is gone: what a sale says is that its
- * series sells. So sales are counted for the series (or, for a product with no series, its character, or else its shop category),
+ * series sells. So sales are counted for the series (or, for a product with no series, its character; with neither, it stands alone),
  * each series takes one place, shown by something a shopper can buy now, and anything that cannot be bought comes after every
  * product that can. Order: sales of the series in the last 7 days, then in the last RANKING_FALLBACK_DAYS (so a quiet week still
  * has a list), then the best `sales_stats.rank` of any product in it (the older per-product ranking, where one is set).
@@ -103,14 +103,16 @@ const RANKING_FALLBACK_DAYS = 60;
 export const RANKING_MAX = 60;
 /** The home page's weekly ranking: how many places it shows. */
 const HOME_RANKING = 5;
-/** The group a product's sales count for: its series, else its character, else its shop category, else the product alone. */
-const rankingGroup = (series: string, character: string, category: string, id: string) =>
+/**
+ * The group a product's sales count for: its series, else its character, else the product alone (never its shop category: unrelated
+ * products in one category would pool their sales).
+ */
+const rankingGroup = (series: string, character: string, id: string) =>
   `case when nullif(btrim(${series}), '') is not null then 's:' || lower(btrim(${series}))
         when nullif(btrim(${character}), '') is not null then 'c:' || lower(btrim(${character}))
-        when nullif(btrim(${category}), '') is not null then 'k:' || lower(btrim(${category}))
         else 'i:' || ${id} end`;
 const RANKING_SQL = `with sold as (
-  select ${rankingGroup('m.series', 'm.character', 'coalesce(sc.name, p.category)', 'p.square_item_id')} as grp,
+  select ${rankingGroup('m.series', 'm.character', 'p.square_item_id')} as grp,
          oi.square_item_id as id,
          coalesce(sum(oi.quantity) filter (where o.paid_at > now() - interval '${RANKING_WEEK_DAYS} days'), 0)::int as week,
          sum(oi.quantity)::int as recent
@@ -118,18 +120,19 @@ const RANKING_SQL = `with sold as (
     join public.orders o on o.id = oi.order_id
     join public.catalog_products p on p.square_item_id = oi.square_item_id
     left join public.product_metadata m on m.square_item_id = p.square_item_id
-    left join public.store_categories sc on sc.id = m.category_id
    where o.paid_at > now() - interval '${RANKING_FALLBACK_DAYS} days'
      and o.status in ('paid', 'preorder_reserved', 'fulfilled', 'shipped')
    group by 1, 2
 ), groups as (
   select grp, sum(week)::int as week, sum(recent)::int as recent from sold group by grp
 ), items as (
-  select sp.*, ${rankingGroup('sp.series', 'sp.character', 'sp.category', 'sp.id')} as grp,
-         (sp.status in ('in', 'low', 'pre') and sp.price_cents > 0) as buyable,
+  select sp.*, ${rankingGroup('sp.series', 'sp.character', 'sp.id')} as grp,
+         sp.status in ('in', 'low', 'pre') as buyable,
          coalesce(s.week, 0) as own_week
     from public.storefront_products sp
     left join sold s on s.id = sp.id
+   -- a product without a price is never shown on the shop, here neither
+   where sp.price_cents > 0
 ), best as (
   select grp, min(rank) as best_rank from items where rank is not null group by grp
 ), picked as (

@@ -34,6 +34,24 @@ const home = async () =>
 const ids = (items: { id: string }[]) => items.map((p) => p.id);
 
 describe('weekly ranking', () => {
+  it('with no sales and no stored ranks, is empty (the home page then hides it) rather than a made-up list', async () => {
+    const saved = (await pglite.query('select square_item_id, rank from public.sales_stats')).rows;
+    await pglite.query('delete from public.sales_stats');
+    try {
+      expect(await home()).toEqual([]);
+      expect((await http.get('/products/ranking').expect(200)).body).toMatchObject({
+        items: [],
+        total: 0,
+      });
+    } finally {
+      for (const r of saved as { square_item_id: string; rank: number }[])
+        await pglite.query(
+          'insert into public.sales_stats (square_item_id, rank) values ($1, $2)',
+          [r.square_item_id, r.rank],
+        );
+    }
+  });
+
   it('with no sales at all, keeps the older per-product ranking, numbered by place', async () => {
     const ranking = await home();
     expect(ids(ranking)).toEqual(['FIG1', 'PRZ1']);
@@ -84,7 +102,7 @@ describe('weekly ranking', () => {
       stock: 3,
       ...goods,
     });
-    // no series and no character: counted with its shop category
+    // no series and no character: it stands alone
     await seedProduct(pglite, {
       id: 'TOOL1',
       name: 'Nippers',
@@ -136,5 +154,66 @@ describe('weekly ranking', () => {
     expect(ids(ranking)).toEqual(['FRN2', 'SPY1', 'PRZ1', 'TOOL1', 'FIG1']);
     // sold-out Chainsaw Man is left out: five buyable products fill the list
     expect(ranking.every((p) => p.status !== 'out')).toBe(true);
+  });
+
+  it('never shows an unpriced product or a closed pre-order for a series when a buyable one exists', async () => {
+    const goods = { category: 'Goods', series: 'Oshi no Ko' };
+    await seedProduct(pglite, {
+      id: 'OSHB',
+      name: 'Oshi no Ko Keychain',
+      stock: 2,
+      priceCents: 1200,
+      ...goods,
+    });
+    await pglite.query(
+      "update public.catalog_products set created_at = $1 where square_item_id = 'OSHB'",
+      [past(40)],
+    );
+    // newer, but no price
+    await seedProduct(pglite, {
+      id: 'OSH0',
+      name: 'Oshi no Ko Poster',
+      stock: 5,
+      priceCents: 0,
+      ...goods,
+    });
+    // the one that sold, and its order window has closed
+    await seedProduct(pglite, {
+      id: 'OSHC',
+      name: 'Oshi no Ko Figure',
+      availability: 'preorder',
+      orderBy: past(1),
+      priceCents: 9000,
+      ...goods,
+    });
+    await sold(['OSHC'], 1, 4);
+    // a series whose only product has lost its price: not shown at all, not even after the buyable ones
+    await seedProduct(pglite, {
+      id: 'DDN0',
+      name: 'Dandadan Sticker',
+      category: 'Goods',
+      series: 'Dandadan',
+      stock: 5,
+      priceCents: 0,
+    });
+    await sold(['DDN0'], 1, 1);
+    const all = ids((await http.get('/products/ranking').expect(200)).body.items);
+    expect(all[0]).toBe('OSHB');
+    expect(all).not.toContain('OSH0');
+    expect(all).not.toContain('OSHC');
+    expect(all).not.toContain('DDN0');
+  });
+
+  it('does not pool unrelated products of one shop category', async () => {
+    const keychain = { category: 'Keychains', priceCents: 800, stock: 1 };
+    await seedProduct(pglite, { id: 'KEY1', name: 'Cat Keychain', ...keychain });
+    await seedProduct(pglite, { id: 'KEY2', name: 'Dog Keychain', ...keychain });
+    await seedProduct(pglite, { id: 'KEY3', name: 'Bird Keychain', ...keychain }); // never sold
+    await sold(['KEY1', 'KEY2'], 1, 1);
+    const all = ids((await http.get('/products/ranking').expect(200)).body.items);
+    // each sold once, so each ranks on its own, below Oshi no Ko (4 this week)
+    expect(all.indexOf('KEY1')).toBeGreaterThan(all.indexOf('OSHB'));
+    expect(all).toContain('KEY2');
+    expect(all).not.toContain('KEY3');
   });
 });
