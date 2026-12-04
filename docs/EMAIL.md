@@ -123,7 +123,9 @@ link to New arrivals (`win-back.service.ts`, run by the reminders scheduler ever
 - A stop is for good. Every stop link (cart reminder `/reminders/stop`, review request `/reviews/stop`, win-back `/win-back/stop`)
   writes the address to `marketing_stops`, which nothing clears. Ticking the cart-reminder box later clears `email_opt_outs` (cart
   reminders and review requests come again: a new yes to those) but never brings this email back. The migration copies everyone in
-  `email_opt_outs` into `marketing_stops`. The win-back stop link also stops review requests and cart reminders. Emails about an order
+  `email_opt_outs` into `marketing_stops`. That copy cannot reach anyone who said stop and then ticked the cart box before this
+  shipped: the cart box already took them out of `email_opt_outs`, so their stop is not carried over. The win-back stop link
+  also stops review requests and cart reminders. Emails about an order
   still come.
 - At most 20 a round. It never queues (`deliver(..., { queue: false })`): when Resend's limit for news is near, or Resend answers
   "wait" (429), the email is not sent, its record is removed and the round stops; that shopper is picked up again in a later round. A
