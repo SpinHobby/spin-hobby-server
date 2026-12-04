@@ -10,6 +10,8 @@ import { PhotoBackgroundsService } from './products/photo-backgrounds.service.js
 import { AdminProductBackgroundsController } from './products/admin-product-backgrounds.controller.js';
 import { ProductBackgroundsService } from './products/product-backgrounds.service.js';
 import { ProductPhotosController } from './products/product-photos.controller.js';
+import { AdminProductModelsController } from './products/admin-product-models.controller.js';
+import { ProductModelsService } from './products/product-models.service.js';
 import { Module } from '@nestjs/common';
 import { GoogleDriveModule } from '../../integrations/google-drive/google-drive.module.js';
 import { AdminAccountsController } from './accounts/admin-accounts.controller.js';
@@ -114,6 +116,7 @@ import { AssistantModule } from '../assistant/assistant.module.js';
     AdminPhotoJobsController,
     AdminPhotoBackgroundsController,
     AdminProductBackgroundsController,
+    AdminProductModelsController,
     AdminListingJobsController,
     AdminDescribeJobsController,
     AdminBarcodesController,
@@ -121,6 +124,7 @@ import { AssistantModule } from '../assistant/assistant.module.js';
   ],
   providers: [
     AdminLog,
+    ProductModelsService,
     AdminAuditService,
     AdminAccountsService,
     ImportsService,
