@@ -1,4 +1,23 @@
-import type { StorefrontProductRow } from '../../database/rows.js';
+import type { StorefrontModel, StorefrontProductRow } from '../../database/rows.js';
+
+/** A product's 3D model for the storefront, or undefined when it has none (or a hidden one): the file's address and what it is. */
+export function publicModel(
+  model: StorefrontModel | null | undefined,
+): StorefrontModel | undefined {
+  if (!model || typeof model.url !== 'string' || !model.url) return undefined;
+  return {
+    url: model.url,
+    kind: model.kind,
+    label: model.label,
+    heightMm: model.heightMm ?? null,
+    posterUrl: model.posterUrl ?? null,
+  };
+}
+
+const modelOf = (p: StorefrontProductRow): { model?: StorefrontModel } => {
+  const model = publicModel(p.model);
+  return model ? { model } : {};
+};
 
 /** The product shape the storefront receives, built from a `storefront_products` row. */
 export function publicProduct(p: StorefrontProductRow) {
@@ -27,6 +46,8 @@ export function publicProduct(p: StorefrontProductRow) {
     orderByDate: p.order_by_date,
     rank: p.rank,
     maxPerCustomer: p.max_per_customer,
+    // its 3D model, only when it has one shown on the website (the model's own sentence says what it is)
+    ...modelOf(p),
   };
 }
 export type PublicProduct = ReturnType<typeof publicProduct>;

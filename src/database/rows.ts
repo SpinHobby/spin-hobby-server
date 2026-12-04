@@ -191,6 +191,30 @@ export interface InventorySnapshotRow {
   updated_at: string;
 }
 
+/** A product's 3D model as the `storefront_products` view gives it: the file's address, never the file. */
+export interface StorefrontModel {
+  url: string;
+  kind: 'box' | 'scan' | 'ai';
+  /** The sentence shown with the model, saying what it is. */
+  label: string;
+  /** The item's real height; null when not known. */
+  heightMm: number | null;
+  posterUrl: string | null;
+}
+
+/** A product's 3D model, set by staff (`product_models`). */
+export interface ProductModelRow {
+  square_item_id: string;
+  model_url: string;
+  kind: 'box' | 'scan' | 'ai';
+  label: string;
+  height_mm: number | null;
+  poster_url: string | null;
+  hidden: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 /** A row of the `storefront_products` view: what the public shop shows for one catalog item. */
 export interface StorefrontProductRow {
   id: string;
@@ -215,6 +239,8 @@ export interface StorefrontProductRow {
   product_type?: string | null;
   /** The version its box names ("Flower Dress", "SUMMER ver."). */
   product_version?: string | null;
+  /** Its 3D model, when it has one that is not hidden (product_models; built by the view with these camelCase keys). */
+  model?: StorefrontModel | null;
   price_cents: number;
   compare_at_cents: number | null;
   currency: string;
