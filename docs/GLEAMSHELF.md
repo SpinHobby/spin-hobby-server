@@ -127,3 +127,36 @@ Each shop's Mac app (gleamshelf `installer/`) asks here whether there is a newer
 
 A published release is never replaced: a new build has a new tag. Without Supabase (`npm run dev:local`), the parts are kept in `LOCAL_UPLOAD_DIR` and served by this API, behind the same kind of signed link.
 
+### Weekly counts (only when a shop switches them on)
+
+The app keeps its own weekly counts on the shop's computer (gleamshelf `apps/local/src/usage.ts`, `npm run usage`). Sending them is off
+by default; the shop owner switches "Share weekly counts with Gleamshelf" on in the app, after seeing exactly what would be sent. Then the
+app sends one report a week with its update key:
+
+- Counts only: the week (the date of its Monday), the app's version, listings made, photos cleaned, drafts sent to a shop, 3D models
+  made, and the median seconds per listing (`null` in a week with no listing). Never photos, titles, product names, prices or customer
+  data: there is no field for them, and any other field is dropped, never stored.
+- Each count is a whole number with an upper bound (`USAGE_LIMITS` in `dto/usage.dto.ts`); the week must be a Monday within the last year.
+- One row per key per week: a later report for the same week replaces the earlier one. Revoking a key stops its reports; deleting it
+  removes them.
+
+| Route | Who | What |
+| --- | --- | --- |
+| `POST /gleamshelf/updates/usage` | an app, `Authorization: Bearer gsu_...` (10 an hour per address) | `{ week, appVersion, listings, photos, draftsSent, models, medianSecondsPerListing }` → `{ saved: true, week }` |
+| `GET /gleamshelf/updates/usage?weeks=12` | owner | newest week first: `{ week, shops, shopNames, listings, photos, draftsSent, models, medianSecondsPerListing }` (the totals of the shops that reported; the median is the middle of the shops' own medians). `shopNames` are the names the keys were made for |
+
+### Sign-ups from gleamshelf.com
+
+The website's "Get the app" form posts here. Nothing is emailed from this server; the owner reads the list and sends the download.
+
+| Route | Who | What |
+| --- | --- | --- |
+| `POST /gleamshelf/signups` | anyone (5 an hour per address) | `{ email, shopName, sells, computer: 'mac' \| 'windows' \| 'both', consent: true }`; without the ticked box it is refused |
+| `GET /gleamshelf/signups` | owner | newest first, with the words of the box each person ticked (`SIGNUP_CONSENT` in `dto/usage.dto.ts`) and when |
+
+One row per email address (lowercased): signing up again replaces the shop's details and the consent's time. Tables:
+`gleamshelf_usage_reports`, `gleamshelf_signups` (migration `20261204150000_gleamshelf_usage.sql`), readable only by the service role.
+
+Browsers: `https://gleamshelf.com`, `https://www.gleamshelf.com` and `GLEAMSHELF_SITE_ORIGINS` (its previews) may call the sign-up route
+and nothing else (`app.setup.ts`).
+
