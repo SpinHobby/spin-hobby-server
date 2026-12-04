@@ -91,6 +91,7 @@ describe("a product's 3D model", () => {
       { kind: undefined },
       { label: 'too short' },
       { label: 'x'.repeat(301) },
+      { label: '🎁🎁🎁🎁🎁' },
       { label: undefined },
       { heightMm: 4 },
       { heightMm: 3001 },

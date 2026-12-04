@@ -61,10 +61,14 @@ export function modelKind(value: unknown): ModelKind {
   return value as ModelKind;
 }
 
-/** The sentence shown to shoppers with the model, saying what it is: 10 to 300 characters. */
+/**
+ * The sentence shown to shoppers with the model, saying what it is: 10 to 300 characters, counted as the database counts them (an emoji
+ * is one character, not two UTF-16 units).
+ */
 export function modelLabel(value: unknown): string {
   const text = typeof value === 'string' ? value.trim() : '';
-  if (text.length < MIN_MODEL_LABEL || text.length > MAX_MODEL_LABEL)
+  const chars = [...text].length;
+  if (chars < MIN_MODEL_LABEL || chars > MAX_MODEL_LABEL)
     throw new AppError(
       `Write the sentence shown with the model (${MIN_MODEL_LABEL} to ${MAX_MODEL_LABEL} characters).`,
     );

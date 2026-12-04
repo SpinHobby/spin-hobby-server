@@ -78,6 +78,13 @@ describe("a product's 3D model", () => {
       expect(() => modelLabel(bad)).toThrow();
   });
 
+  it('counts characters as the database does, so an emoji is one character', () => {
+    expect(() => modelLabel('🎁'.repeat(5))).toThrow();
+    expect(modelLabel('🎁'.repeat(10))).toBe('🎁'.repeat(10));
+    expect(modelLabel('🎁'.repeat(300))).toBe('🎁'.repeat(300));
+    expect(() => modelLabel('🎁'.repeat(301))).toThrow();
+  });
+
   it('takes a real height of 5 to 3000 whole millimetres, or none', () => {
     expect(heightMm(undefined)).toBeNull();
     expect(heightMm(null)).toBeNull();
