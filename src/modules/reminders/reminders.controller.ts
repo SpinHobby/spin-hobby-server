@@ -22,6 +22,7 @@ import { publicProduct } from '../catalog/product.mapper.js';
 import { CartReminderService, type SavedLine } from './cart-reminder.service.js';
 import { FollowService } from './follow.service.js';
 import { ReviewRequestService } from './review-request.service.js';
+import { WinBackService } from './win-back.service.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -54,6 +55,7 @@ export class RemindersController {
     private readonly carts: CartReminderService,
     private readonly follows: FollowService,
     private readonly reviewRequests: ReviewRequestService,
+    private readonly winBack: WinBackService,
   ) {}
 
   /** Saves the cart for one reminder: `{ email, lines: [{ variationId, quantity }] }`. Empty `lines` removes it (box unticked). */
@@ -211,6 +213,38 @@ export class RemindersController {
   async stopReviewRequestsOneClick(@Query('token') token: string | undefined) {
     if (!token || !UUID.test(token)) throw new AppError('This link is incomplete.');
     await this.reviewRequests.stop(token);
+    return { success: true };
+  }
+
+  /** A win-back email's stop link: a page with a button first, then stopped (`&confirm=1`). */
+  @Get('win-back/stop')
+  @Access('public')
+  @RateLimit({ limit: 20, windowMs: 60_000 })
+  async stopWinBack(
+    @Query('token') token: string | undefined,
+    @Query('confirm') confirm: string | undefined,
+    @Res() res: Response,
+  ) {
+    if (!token || !UUID.test(token))
+      return page(res, 'Link not recognised', '<p>This link is incomplete.</p>', 400);
+    if (confirm !== '1')
+      return page(
+        res,
+        'Stop these emails?',
+        `<p>We won't email you about new arrivals, ask you for reviews or remind you of carts. Emails about your orders still come.</p>${button(token, 'Stop these emails')}`,
+      );
+    await this.winBack.stop(token);
+    return page(res, 'Emails stopped', "<p>Done. We won't send you these again.</p>");
+  }
+
+  /** The same stop in one click (the mail app's own "Unsubscribe" button): see `stopCartOneClick`. */
+  @Post('win-back/stop')
+  @HttpCode(200)
+  @Access('public')
+  @RateLimit({ limit: 20, windowMs: 60_000 })
+  async stopWinBackOneClick(@Query('token') token: string | undefined) {
+    if (!token || !UUID.test(token)) throw new AppError('This link is incomplete.');
+    await this.winBack.stop(token);
     return { success: true };
   }
 

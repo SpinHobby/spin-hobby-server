@@ -99,9 +99,10 @@ export const senderLine = () =>
  * for an email with no stop link (orders, codes).
  */
 export function unsubscribeHeaders(html: string): Record<string, string> | undefined {
-  const m = /https?:\/\/[^"'\s<>]+\/(?:reminders|follows|reviews)\/stop\?token=[0-9a-f-]{36}/i.exec(
-    html.replace(/&amp;/g, '&'),
-  );
+  const m =
+    /https?:\/\/[^"'\s<>]+\/(?:reminders|follows|reviews|win-back)\/stop\?token=[0-9a-f-]{36}/i.exec(
+      html.replace(/&amp;/g, '&'),
+    );
   return m
     ? { 'List-Unsubscribe': `<${m[0]}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' }
     : undefined;
@@ -376,6 +377,24 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       optInFooter(
         "You're getting this once because you ordered from us.",
         `${api()}/reviews/stop?token=${token}`,
+        'Stop emails like this',
+      )
+    );
+  }
+
+  /**
+   * "New since your last order": a few things that came in since a shopper's last order and are in stock now, a link to everything
+   * new and a stop link. No discount, no points: only what is on the shelf.
+   */
+  winBackHtml(products: StorefrontProductRow[], token: string) {
+    return (
+      `<p>It's been a while since your last Spin Hobby order, so here are a few things that came in since then and are in stock now.</p>` +
+      `<table style="border-collapse:collapse">${products.map((p) => productRow(p)).join('')}</table>` +
+      `<p>Most of what we sell is one of a kind, so what's here today may be gone next week.</p>` +
+      emailButton(`${site()}/new-arrivals`, 'See everything new') +
+      optInFooter(
+        "You're getting this because you bought from Spin Hobby in the past two years. We send it at most once a year.",
+        `${api()}/win-back/stop?token=${token}`,
         'Stop emails like this',
       )
     );

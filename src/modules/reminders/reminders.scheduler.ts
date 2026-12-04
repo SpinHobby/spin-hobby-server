@@ -4,6 +4,7 @@ import { EmailService } from '../../integrations/email/email.service.js';
 import { CartReminderService } from './cart-reminder.service.js';
 import { FollowService } from './follow.service.js';
 import { ReviewRequestService } from './review-request.service.js';
+import { WinBackService } from './win-back.service.js';
 
 /** How often to look for cart reminders and pre-order news that are due. */
 const CHECK_MINUTES = 15;
@@ -19,6 +20,7 @@ export class RemindersScheduler implements OnModuleInit, OnModuleDestroy {
     private readonly carts: CartReminderService,
     private readonly follows: FollowService,
     private readonly reviews: ReviewRequestService,
+    private readonly winBack: WinBackService,
   ) {}
 
   onModuleInit() {
@@ -30,6 +32,10 @@ export class RemindersScheduler implements OnModuleInit, OnModuleDestroy {
     );
     const off = this.reviews.off();
     this.logger.log(off ? `Review requests are off: ${off}.` : 'Review requests are on.');
+    const winBackOff = this.winBack.off();
+    this.logger.log(
+      winBackOff ? `Win-back emails are off: ${winBackOff}.` : 'Win-back emails are on.',
+    );
   }
 
   onModuleDestroy() {
@@ -44,7 +50,8 @@ export class RemindersScheduler implements OnModuleInit, OnModuleDestroy {
       .digestDue(now)
       .catch((e) => this.fail('weekly pre-order digests', e));
     const reviews = await this.reviews.sendDue(now).catch((e) => this.fail('review requests', e));
-    return { carts, news, digests, reviews };
+    const winBack = await this.winBack.sendDue(now).catch((e) => this.fail('win-back emails', e));
+    return { carts, news, digests, reviews, winBack };
   }
 
   private fail(what: string, e: unknown) {

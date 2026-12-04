@@ -104,3 +104,20 @@ order?": the items with a link to each one's reviews, the order number (a guest 
 
 There is no "delivered" email: the shop does not hear from the carrier when a parcel arrives, so this email is also the one that
 asks whether it did.
+
+## New since your last order (win-back)
+
+A shopper whose last order was 90 days ago (`WIN_BACK_DAYS`, never under 30) gets one email, "New at Spin Hobby since your last
+order": up to four things that came in after that order and are in stock now, series they bought from first, then the newest, and a
+link to New arrivals (`win-back.service.ts`, run by the reminders scheduler every 15 minutes). No discount, no points, no money off.
+
+- **It is off unless `WIN_BACK=on` and `SHOP_MAILING_ADDRESS` is set.** It is a marketing email the shopper did not ask for. The
+  server's start-up log says whether it is on, and why not.
+- Only to someone who bought within the last two years (Canada's anti-spam law calls that an existing business relationship; a
+  refunded order does not count as a purchase). At most once a year per address (`win_back_emails`), never while the shopper has an
+  order open (checking out, paid, a reserved pre-order, packed), never to an address that said stop, and not at all when nothing
+  new is in stock (sold-out, closed and pre-order products are never shown).
+- At most 20 a round, waiting behind order emails when Resend's limit is near. Turning it on writes, 20 at a time, to everyone whose
+  last order was between 90 days and two years ago.
+- Its stop link (`/win-back/stop`) stops these, review requests and cart reminders for that address. Emails about an order still
+  come.
