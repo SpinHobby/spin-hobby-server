@@ -1,0 +1,67 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ModelFiles } from './model-files.js';
+
+const PATH = '0b5f6a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b/cdcdcdcdcdcdcdcd.glb';
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+describe('model files in Supabase Storage', () => {
+  const supabase = () => {
+    vi.stubEnv('SUPABASE_URL', 'https://proj.supabase.co');
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'service-key');
+  };
+
+  it('gives a signed upload address in the public product-models bucket, replacing a file sent again', async () => {
+    supabase();
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json({ url: `/object/upload/sign/product-models/${PATH}?token=t` }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const files = new ModelFiles();
+    expect(await files.uploadUrl(PATH)).toEqual({
+      uploadUrl: `https://proj.supabase.co/storage/v1/object/upload/sign/product-models/${PATH}?token=t`,
+      headers: { 'Content-Type': 'model/gltf-binary' },
+    });
+    expect(fetch.mock.calls[0][0]).toBe(
+      `https://proj.supabase.co/storage/v1/object/upload/sign/product-models/${PATH}`,
+    );
+    expect((fetch.mock.calls[0][1]!.headers as Record<string, string>)['x-upsert']).toBe('true');
+    expect(files.publicUrl(PATH)).toBe(
+      `https://proj.supabase.co/storage/v1/object/public/product-models/${PATH}`,
+    );
+  });
+
+  it("reads the stored file's size from the bucket's list, null when it is not there", async () => {
+    supabase();
+    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      expect(JSON.parse(String(init!.body))).toEqual({
+        prefix: '0b5f6a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b/',
+        limit: 100,
+      });
+      return Response.json([{ name: 'cdcdcdcdcdcdcdcd.glb', metadata: { size: 2048 } }]);
+    });
+    vi.stubGlobal('fetch', fetch);
+    const files = new ModelFiles();
+    expect(await files.size(PATH)).toBe(2048);
+    expect(await files.size(PATH.replace('cdcd', 'abab'))).toBeNull();
+  });
+
+  it('says plainly when storage answers with an error', async () => {
+    supabase();
+    vi.stubGlobal('fetch', async () => new Response('no', { status: 500 }));
+    await expect(new ModelFiles().uploadUrl(PATH)).rejects.toThrow(/Model storage answered 500/);
+  });
+
+  it('accepts only its own signed local addresses, and none when Supabase is set up', () => {
+    vi.stubEnv('SUPABASE_URL', '');
+    vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', '');
+    const files = new ModelFiles();
+    expect(
+      files.localFile(PATH, String(Math.floor(Date.now() / 1000) + 60), 'f'.repeat(64)),
+    ).toBeNull();
+    expect(files.localFile('../x.glb', '9999999999', 'x')).toBeNull();
+  });
+});
