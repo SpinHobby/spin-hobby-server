@@ -185,7 +185,10 @@ export class ModelJobsService {
     return presentJob(r);
   }
 
-  /** Cancels a job that is not made; its small copies are deleted. A product model already made is not touched. */
+  /**
+   * Cancels a job that is not made. Its small copies stay, so what was found can still be looked at; they are deleted when Start replaces the
+   * job. A product model already made is not touched.
+   */
   async cancel(adminId: string, jobId: string) {
     const job = await this.mustRow(jobId);
     if (!CANCELLABLE.includes(job.status))
@@ -194,12 +197,11 @@ export class ModelJobsService {
         409,
       );
     const r = await this.db.one<JobRow>(
-      `update public.model_jobs set status = 'cancelled', thumbs = '{}'::jsonb, progress = null, step = null, lease_until = null, worker_id = null
+      `update public.model_jobs set status = 'cancelled', progress = null, step = null, lease_until = null, worker_id = null
         where id = $1 and status = any($2::text[]) returning *`,
       [jobId, CANCELLABLE],
     );
     if (!r) throw new AppError('This job changed meanwhile. Look at it again.', 409);
-    await this.storage.deleteImages(Object.values(job.thumbs)).catch(() => undefined);
     await this.log.write(adminId, 'model_job.cancelled', job.square_item_id, { job: jobId });
     return presentJob(r);
   }

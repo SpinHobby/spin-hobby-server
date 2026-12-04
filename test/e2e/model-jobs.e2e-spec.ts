@@ -455,19 +455,23 @@ describe('3D model jobs', () => {
     expect((await onPage()).model).toMatchObject({ kind: 'ai' });
   });
 
-  it('cancels: the photo computer’s later reports are refused and the small copies deleted', async () => {
+  it('cancels: the photo computer’s later reports are refused; the small copies stay until Start replaces the job', async () => {
     const { job, thumbs } = await find(pc);
     const cancelled = await http
       .post(`/admin/model-jobs/${job.id}/cancel`)
       .set(asStaff)
       .expect(200);
     expect(cancelled.body.job.status).toBe('cancelled');
-    for (const t of thumbs) await http.get(new URL(t).pathname).expect(404);
+    // what was found can still be looked at
+    const shown = cancelled.body.job.sources.photos as { thumbUrl: string }[];
+    expect(shown).toHaveLength(3);
+    for (const p of shown) await http.get(new URL(p.thumbUrl).pathname).expect(200);
     await http.post(`/admin/model-jobs/${job.id}/cancel`).set(asStaff).expect(409);
     await generate(job.id, { photoIds: [pid(1)], engine: 'single' }).expect(409);
 
     // cancelling a job the photo computer is making
     await start().expect(200);
+    for (const t of thumbs) await http.get(new URL(t).pathname).expect(404);
     const again = await find(pc);
     await generate(again.job.id, { photoIds: [pid(1)], engine: 'single' }).expect(200);
     const making = (await pc.claim())!;

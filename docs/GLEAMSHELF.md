@@ -112,8 +112,8 @@ Staff can ask the photo computer for a product's 3D model. Nothing is shown to s
 States: `queued` -> `finding` -> `found` -> `make_queued` -> `making` -> `made`; `failed` (with `error`) and `cancelled` (by staff). A claim leases
 the job for 60 minutes, each report renews it, a lease that runs out puts it back in the queue of its phase, and the third failure is final.
 **Retry** (`POST /admin/model-jobs/:jobId/retry`) puts a failed job back: to look again, or to make again if staff had asked to make it.
-**Cancel** (`POST /admin/model-jobs/:jobId/cancel`) stops any job that is not made and deletes its small copies; the photo computer's next
-report is refused. Starting, generating and retrying wake a waiting photo computer (`GET /gleamshelf/wait`).
+**Cancel** (`POST /admin/model-jobs/:jobId/cancel`) stops any job that is not made; the photo computer's next report is refused. Its small
+copies stay, so staff can still look at what was found, until Start replaces the job. Starting, generating and retrying wake a waiting photo computer (`GET /gleamshelf/wait`).
 
 | Route | Who | What |
 | --- | --- | --- |
