@@ -1,7 +1,7 @@
 import { Controller, Get, Param, Query } from '@nestjs/common';
 import { notFound } from '../../common/errors.js';
 import { RateLimit } from '../../common/guards/rate-limit.guard.js';
-import { CatalogService } from './catalog.service.js';
+import { CatalogService, RANKING_MAX } from './catalog.service.js';
 import { RecommendationsService } from './recommendations.service.js';
 import { ProductQuery } from './dto/product-query.dto.js';
 import { publicProduct } from './product.mapper.js';
@@ -79,8 +79,18 @@ export class CatalogController {
 
   @Get('products/ranking')
   async ranking(@Query() query: ProductQuery) {
-    const page = await this.catalog.productPage({ ...query, sort: 'pop' });
-    return { ...page, items: page.items.filter((item) => item.rank !== null) };
+    // the whole ranking is short (one place per series), so it is paged here; search filters do not apply to it
+    const limit = Math.min(Math.max(Number(query.limit ?? 24) || 24, 1), RANKING_MAX);
+    const offset = Math.max(Number(query.cursor ?? 0) || 0, 0);
+    const all = await this.catalog.ranking(RANKING_MAX);
+    const items = all.slice(offset, offset + limit);
+    const next = offset + items.length;
+    return {
+      success: true as const,
+      items,
+      total: all.length,
+      ...(next < all.length ? { cursor: String(next) } : {}),
+    };
   }
 
   @Get('products/new-in-stock')
