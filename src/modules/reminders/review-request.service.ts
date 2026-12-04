@@ -86,6 +86,11 @@ export class ReviewRequestService {
       'insert into public.email_opt_outs (email) values ($1) on conflict do nothing',
       [row.billing_email],
     );
+    // kept apart from email_opt_outs, which ticking the cart box clears: a yes to cart reminders is not a yes to marketing email
+    await this.db.exec(
+      'insert into public.marketing_stops (email) values ($1) on conflict do nothing',
+      [row.billing_email],
+    );
     return true;
   }
 }

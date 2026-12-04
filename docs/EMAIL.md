@@ -118,16 +118,21 @@ link to New arrivals (`win-back.service.ts`, run by the reminders scheduler ever
 - At most once a year, never while an order is open (checking out, paid, a reserved pre-order, or packed: `fulfilled`), never to an
   address that said stop, and not at all when nothing new is in stock (sold-out, hidden, retired, pre-order and unpriced products are
   never shown).
-- A signed-in customer's addresses count as one person: an open or recent order, or a win-back email, under any address of the same
-  account counts for all of them.
-- A stop is for good: the stop link (`/win-back/stop`) marks the address in `win_back_emails`, which nothing clears, so ticking the
-  cart-reminder box later (which clears `email_opt_outs`) does not bring this email back. The same link also stops review requests and
-  cart reminders. Emails about an order still come.
-- At most 20 a round. It never queues: when Resend's limit for news is near, the round stops and carries on another day, since a
-  queued email could go out after the shopper stopped or ordered, showing things that have sold. Turning it on writes, 20 a round, to
-  everyone whose last order was between 90 days and two years ago, as far as the daily limit allows.
-- Each email is recorded before it is sent (so a crash, or two servers during a deploy, never sends twice). If sending then fails
-  outright, the record stays: that shopper misses this email for a year rather than being retried every 15 minutes.
+- A signed-in customer's addresses count as one person: an open or recent order, a win-back email, or a stop under any address of the
+  same account counts for all of them.
+- A stop is for good. Every stop link (cart reminder `/reminders/stop`, review request `/reviews/stop`, win-back `/win-back/stop`)
+  writes the address to `marketing_stops`, which nothing clears. Ticking the cart-reminder box later clears `email_opt_outs` (cart
+  reminders and review requests come again: a new yes to those) but never brings this email back. The migration copies everyone in
+  `email_opt_outs` into `marketing_stops`. The win-back stop link also stops review requests and cart reminders. Emails about an order
+  still come.
+- At most 20 a round. It never queues (`deliver(..., { queue: false })`): when Resend's limit for news is near, or Resend answers
+  "wait" (429), the email is not sent, its record is removed and the round stops; that shopper is picked up again in a later round. A
+  queued email would go out later without these checks, after the shopper may have stopped or ordered, showing things that have sold.
+  Turning it on writes, 20 a round, to everyone whose last order was between 90 days and two years ago, as far as the daily limit
+  allows.
+- Each email is recorded before it is sent, under one lock key for the whole feature with a re-check, so a crash, a slow round or two
+  servers during a deploy never send twice. If sending then fails outright (the provider refuses it, or an error), the record stays
+  and a warning is logged: that shopper misses this email for a year rather than being retried every 15 minutes.
 
 Known gaps, by choice for now:
 

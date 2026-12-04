@@ -1,4 +1,5 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { EmailService } from '../../src/integrations/email/email.service.js';
 import { RemindersScheduler } from '../../src/modules/reminders/reminders.scheduler.js';
 import { WinBackService } from '../../src/modules/reminders/win-back.service.js';
 import { mockFetch, seedProduct, signUp } from '../support/harness.js';
@@ -9,6 +10,7 @@ afterAll(shop.close);
 const { http, pglite, app } = shop;
 const scheduler = app.get(RemindersScheduler);
 const winBack = app.get(WinBackService);
+const emailService = app.get(EmailService);
 
 /** A product added `daysAgo` days ago (in stock unless `stock` is 0). */
 async function product(
@@ -282,6 +284,120 @@ describe('win-back email ("new since your last order")', () => {
         e.startsWith('many-'),
       ),
     ).toHaveLength(5);
+  });
+
+  /** Says stop through the review-request link of a shipped order of this address. */
+  const stopReviews = async (email: string) => {
+    const [{ review_token }] = (await rows(
+      'select review_token from public.orders where billing_email = $1 and review_token is not null limit 1',
+      [email],
+    )) as { review_token: string }[];
+    await http.post(`/reviews/stop?token=${review_token}`).expect(200, { success: true });
+  };
+  const tickCartBox = (email: string) =>
+    http
+      .post('/checkout/cart-reminder')
+      .send({ email, lines: [{ variationId: 'WBNEW1_V', quantity: 1 }] })
+      .expect(200);
+
+  it("a stop through any stop link keeps it off for good, cart box or not, for all of a customer's addresses", async () => {
+    // the review-request link
+    await order('revstop@example.com', 120);
+    await stopReviews('revstop@example.com');
+    await tickCartBox('revstop@example.com');
+    // the cart-reminder link
+    await order('cartstop@example.com', 120);
+    await tickCartBox('cartstop@example.com');
+    const [{ token }] = (await rows(
+      "select token from public.cart_reminders where email = 'cartstop@example.com'",
+    )) as { token: string }[];
+    await http.post(`/reminders/stop?token=${token}`).expect(200, { success: true });
+    await tickCartBox('cartstop@example.com');
+    // a stop under one address of a signed-in customer covers the others
+    const both = await signUp(pglite, 'acct-stop@example.com');
+    await order('first-addr@example.com', 120, 'shipped', both.id);
+    await order('second-addr@example.com', 130, 'shipped', both.id);
+    await stopReviews('second-addr@example.com');
+    await tickCartBox('second-addr@example.com');
+
+    // the cart box did clear email_opt_outs (cart reminders are back on), as it should
+    expect(
+      await rows(
+        "select 1 from public.email_opt_outs where email in ('revstop@example.com', 'cartstop@example.com', 'second-addr@example.com')",
+      ),
+    ).toHaveLength(0);
+    const got = to((await round({ ...ON, RESEND_DAILY_LIMIT: '0' })).emails);
+    for (const email of ['revstop', 'cartstop', 'first-addr', 'second-addr'])
+      expect(got).not.toContain(`${email}@example.com`);
+  });
+
+  it('never ends up in the queue: no room or "wait" from the mail provider leaves it for a later round', async () => {
+    await order('noroom@example.com', 100);
+    const due = () =>
+      rows("select 1 from public.win_back_emails where email = 'noroom@example.com'");
+    const queued = () =>
+      rows("select 1 from public.email_queue where to_email = 'noroom@example.com'");
+    // the last slot goes to another email between the check and the send
+    const spy = vi.spyOn(emailService, 'willQueue').mockResolvedValue(false);
+    try {
+      const { emails } = await round({ ...ON, RESEND_DAILY_LIMIT: '1' });
+      expect(to(emails)).not.toContain('noroom@example.com');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await due()).toHaveLength(0);
+    expect(await queued()).toHaveLength(0);
+    // the mail provider says wait (429)
+    const busy = mockFetch({
+      'api.resend.com': () => new Response('{}', { status: 429 }),
+    });
+    Object.assign(process.env, ON, { RESEND_DAILY_LIMIT: '0' });
+    try {
+      expect(await winBack.sendDue()).toBe(0);
+    } finally {
+      delete process.env.WIN_BACK;
+      delete process.env.SHOP_MAILING_ADDRESS;
+      delete process.env.RESEND_DAILY_LIMIT;
+      busy.restore();
+    }
+    expect(busy.calls.some((c) => c.url.includes('api.resend.com'))).toBe(true);
+    expect(await due()).toHaveLength(0);
+    expect(await queued()).toHaveLength(0);
+    // and once there is room, it goes
+    expect(to((await round({ ...ON, RESEND_DAILY_LIMIT: '0' })).emails)).toContain(
+      'noroom@example.com',
+    );
+  });
+
+  it('a send that fails outright is kept as sent (no retry for a year) and logged', async () => {
+    await order('refused@example.com', 105);
+    const refused = mockFetch({
+      'api.resend.com': () => new Response('{}', { status: 422 }),
+    });
+    const warn = vi.spyOn(
+      (winBack as unknown as { logger: { warn: (m: string) => void } }).logger,
+      'warn',
+    );
+    const warnings: string[] = [];
+    Object.assign(process.env, ON, { RESEND_DAILY_LIMIT: '0' });
+    try {
+      expect(await winBack.sendDue()).toBe(0);
+    } finally {
+      delete process.env.WIN_BACK;
+      delete process.env.SHOP_MAILING_ADDRESS;
+      delete process.env.RESEND_DAILY_LIMIT;
+      refused.restore();
+      warnings.push(...warn.mock.calls.map((c) => String(c[0])));
+      warn.mockRestore();
+    }
+    expect(warnings.some((w) => w.includes('the mail provider refused it'))).toBe(true);
+    expect(warnings.join(' ')).not.toContain('refused@example.com');
+    expect(
+      await rows("select 1 from public.win_back_emails where email = 'refused@example.com'"),
+    ).toHaveLength(1);
+    expect(to((await round({ ...ON, RESEND_DAILY_LIMIT: '0' })).emails)).not.toContain(
+      'refused@example.com',
+    );
   });
 
   it('sends nothing when nothing new is in stock', async () => {

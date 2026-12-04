@@ -28,10 +28,15 @@ const IN_STOCK = `p.status in ('in', 'low') and p.price_cents > 0`;
 const SAME_CUSTOMER = (email: string) =>
   `(select ${email} union select b.billing_email from public.orders a join public.orders b on b.user_id = a.user_id
      where a.billing_email = ${email} and a.user_id is not null)`;
-/** A win-back email to the same customer that was stopped, or sent within `days` days of `now` (SQL expressions). */
+/**
+ * A reason never to send this customer a win-back email now (SQL expressions): a stop through any stop link under any of their
+ * addresses (marketing_stops, which nothing clears), or a win-back email within `days` days of `now`.
+ */
 const SENT_OR_STOPPED = (email: string, now: string, days: string) =>
-  `select 1 from public.win_back_emails w where w.email in ${SAME_CUSTOMER(email)}
-     and (w.stopped_at is not null or w.sent_at > ${now}::timestamptz - make_interval(days => ${days}))`;
+  `select 1 from public.marketing_stops s where s.email in ${SAME_CUSTOMER(email)}
+   union all
+   select 1 from public.win_back_emails w where w.email in ${SAME_CUSTOMER(email)}
+     and w.sent_at > ${now}::timestamptz - make_interval(days => ${days})`;
 
 /**
  * "New since your last order": one email to a shopper whose last order was WIN_BACK_DAYS ago (default 90), showing a few things
@@ -106,8 +111,8 @@ export class WinBackService {
 
   /**
    * Records one win-back email for this shopper and returns its stop token, or null when another round (another server during a
-   * deploy, or a slow round still running) got there first. One lock for all win-back emails, held only for this insert, so two
-   * rounds cannot both see "not sent yet".
+   * deploy, or a slow round still running) got there first. One lock key for the whole feature (not one per shopper), held only for
+   * this transaction, so two rounds cannot both see "not sent yet"; a customer with two addresses is covered too.
    */
   private record(shopper: { email: string; last_order_id: number }, now: Date) {
     return this.db.transaction(async (tx) => {
@@ -126,8 +131,9 @@ export class WinBackService {
   }
 
   /**
-   * Sends the win-back emails that are due. Returns how many went out. Stops for the round as soon as Resend's limit for news is
-   * near: a queued email could go out later to someone who has since stopped or ordered, showing things that have sold.
+   * Sends the win-back emails that are due. Returns how many went out. Never queues: a queued email would go out later without
+   * these checks (the shopper may have stopped or ordered, the products sold). When Resend's limit for news is near, or Resend says
+   * wait, the round stops and the shopper is picked up again in a later round.
    */
   async sendDue(now = new Date()) {
     if (this.off()) return 0;
@@ -136,36 +142,52 @@ export class WinBackService {
       if (await this.email.willQueue('news')) break;
       const products = await this.picks(shopper.email, shopper.last_order_at);
       if (!products.length) continue;
-      // recorded before sending, so a crash or a slow mail provider can never send twice. If sending then fails outright, the row
-      // stays: that shopper misses this email for a year rather than being retried every round (docs/EMAIL.md).
+      // recorded before sending, so a crash or a slow mail provider can never send twice
       const token = await this.record(shopper, now);
       if (!token) continue;
-      const ok = await this.email
-        .send(
+      const result = await this.email
+        .deliver(
           shopper.email,
           'New at Spin Hobby since your last order',
           this.email.winBackHtml(products, token),
           'news',
+          { queue: false },
         )
-        .catch(() => false);
-      if (ok) sent++;
+        .catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+      if (result === 'sent') {
+        sent++;
+        continue;
+      }
+      if (result === 'no-room') {
+        // not sent and not kept: forget the record so this shopper is picked up again once there is room
+        await this.db.exec('delete from public.win_back_emails where token = $1', [token]);
+        break;
+      }
+      // failed outright: the record stays, so this shopper misses this email for a year rather than being retried every round
+      this.logger.warn(
+        `A win-back email was not sent (${result === 'failed' ? 'the mail provider refused it' : result}); it will not be retried for a year.`,
+      );
     }
     if (sent) this.logger.log(`Sent ${sent} win-back email${sent === 1 ? '' : 's'}.`);
     return sent;
   }
 
   /**
-   * Stops these emails for good for the shopper behind a token (marked on this table, which nothing else clears), and cart reminders
-   * and review requests too (email_opt_outs).
+   * Stops these emails for good for the shopper behind a token (marketing_stops, which nothing clears), and cart reminders and review
+   * requests too (email_opt_outs).
    */
   async stop(token: string) {
     const row = await this.db.one<{ email: string }>(
-      'update public.win_back_emails set stopped_at = coalesce(stopped_at, now()) where token = $1 returning email',
+      'select email from public.win_back_emails where token = $1',
       [token],
     );
     if (!row) return false;
     await this.db.exec(
       'insert into public.email_opt_outs (email) values ($1) on conflict do nothing',
+      [row.email],
+    );
+    await this.db.exec(
+      'insert into public.marketing_stops (email) values ($1) on conflict do nothing',
       [row.email],
     );
     return true;
