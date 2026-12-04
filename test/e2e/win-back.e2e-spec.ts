@@ -1,16 +1,33 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { RemindersScheduler } from '../../src/modules/reminders/reminders.scheduler.js';
-import { mockFetch, seedProduct } from '../support/harness.js';
-import { address, past, startShop } from '../support/shop.js';
+import { WinBackService } from '../../src/modules/reminders/win-back.service.js';
+import { mockFetch, seedProduct, signUp } from '../support/harness.js';
+import { address, future, past, startShop } from '../support/shop.js';
 
 const shop = await startShop();
 afterAll(shop.close);
 const { http, pglite, app } = shop;
 const scheduler = app.get(RemindersScheduler);
+const winBack = app.get(WinBackService);
 
 /** A product added `daysAgo` days ago (in stock unless `stock` is 0). */
-async function product(id: string, name: string, daysAgo: number, stock = 1, series?: string) {
-  await seedProduct(pglite, { id, name, category: 'Goods', priceCents: 2000, stock, series });
+async function product(
+  id: string,
+  name: string,
+  daysAgo: number,
+  stock = 1,
+  more: { series?: string; availability?: 'preorder' | 'hidden'; priceCents?: number } = {},
+) {
+  await seedProduct(pglite, {
+    id,
+    name,
+    category: 'Goods',
+    priceCents: more.priceCents ?? 2000,
+    stock,
+    series: more.series,
+    availability: more.availability,
+    orderBy: more.availability === 'preorder' ? future(30) : undefined,
+  });
   await pglite.query(
     'update public.catalog_products set created_at = $2 where square_item_id = $1',
     [id, past(daysAgo)],
@@ -21,19 +38,41 @@ async function product(id: string, name: string, daysAgo: number, stock = 1, ser
 await pglite.query('update public.catalog_products set created_at = $1, square_created_at = null', [
   past(1000),
 ]);
-await product('WBOLD', 'Frieren Acrylic Stand', 300, 0, 'Frieren'); // what the lapsed shopper bought
-await product('WBFRN', 'Frieren Keychain', 40, 1, 'Frieren');
+await product('WBOLD', 'Frieren Acrylic Stand', 300, 0, { series: 'Frieren' }); // what the lapsed shopper bought
+await product('WBBEFORE', 'Tote Bag', 200); // in stock, but came in before their order
+await product('WBFRN', 'Frieren Keychain', 40, 1, { series: 'Frieren' });
 await product('WBNEW1', 'Paint Brush Set', 5);
 await product('WBNEW2', 'Display Case', 10);
+// new, but never shown: sold out, hidden, no longer listed, a pre-order, no price
 await product('WBGONE', 'Sold Out Badge', 3, 0);
+await product('WBHIDE', 'Hidden Poster', 3, 5, { availability: 'hidden' });
+await product('WBOFF', 'Retired Mug', 3, 5);
+await pglite.query(
+  "update public.catalog_products set is_active = false where square_item_id = 'WBOFF'",
+);
+await product('WBPRE', 'Upcoming Plush', 3, 0, { availability: 'preorder' });
+await product('WBFREE', 'Free Sticker', 3, 5, { priceCents: 0 });
 
-/** An order paid `daysAgo` days ago, straight in the database. */
-async function order(email: string, daysAgo: number, status = 'shipped', items = ['WBOLD']) {
+/** An order placed (and paid, unless it is still `pending`) `daysAgo` days ago, straight in the database. */
+async function order(
+  email: string,
+  daysAgo: number,
+  status = 'shipped',
+  userId: string | null = null,
+  items = ['WBOLD'],
+) {
   const { rows } = await pglite.query<{ id: number }>(
     `insert into public.orders (status, provider, subtotal_cents, shipping_cents, total_cents, shipping_method, billing_email,
-       billing_address, shipping_address, paid_at)
-     values ($1, 'square', 2000, 0, 2000, 'standard', $2, $3, $3, $4) returning id`,
-    [status, email, JSON.stringify(address), past(daysAgo)],
+       billing_address, shipping_address, paid_at, user_id, created_at)
+     values ($1, 'square', 2000, 0, 2000, 'standard', $2, $3, $3, $4, $5, $6) returning id`,
+    [
+      status,
+      email,
+      JSON.stringify(address),
+      status === 'pending' ? null : past(daysAgo),
+      userId,
+      past(daysAgo),
+    ],
   );
   for (const id of items)
     await pglite.query(
@@ -72,6 +111,9 @@ async function round(settings: Record<string, string | undefined>) {
 }
 const ON = { WIN_BACK: 'on', SHOP_MAILING_ADDRESS: 'PO Box 1, Calgary, AB T2P 0A0' };
 const to = (emails: { to: string[] }[]) => emails.map((e) => e.to[0]);
+/** The products an email shows, in order (their ids, from the product links). */
+const productsIn = (html: string) => [...html.matchAll(/\/product\/([a-z0-9]+)/g)].map((m) => m[1]);
+const rows = async (sql: string, params: unknown[] = []) => (await pglite.query(sql, params)).rows;
 
 describe('win-back email ("new since your last order")', () => {
   it('sends nothing while the switch is off or the shop has no mailing address', async () => {
@@ -90,10 +132,14 @@ describe('win-back email ("new since your last order")', () => {
   it('writes once to a shopper whose last order was 90 days ago: new, in-stock things, their series first', async () => {
     await order('recent@example.com', 30); // too recent
     await order('ancient@example.com', 800); // bought more than two years ago: no relationship left
-    await order('busy@example.com', 120);
-    await order('busy@example.com', 150, 'preorder_reserved'); // an order still open
+    for (const status of ['pending', 'paid', 'preorder_reserved', 'fulfilled']) {
+      // an order still open, whatever stage it is at
+      await order(`open-${status}@example.com`, 120);
+      await order(`open-${status}@example.com`, 150, status);
+    }
     await order('quiet@example.com', 120);
     await pglite.query("insert into public.email_opt_outs (email) values ('quiet@example.com')");
+    await order('onlyrefund@example.com', 120, 'refunded'); // never kept a purchase
     await order('refunded@example.com', 400);
     await order('refunded@example.com', 100, 'refunded'); // the last order, but refunded: still lapsed since then
 
@@ -103,29 +149,43 @@ describe('win-back email ("new since your last order")', () => {
 
     const email = emails.find((e) => e.to[0] === 'lapsed@example.com')!;
     expect(email.subject).toBe('New at Spin Hobby since your last order');
-    // the series they bought from first, then the newest
-    const shown = ['Frieren Keychain', 'Paint Brush Set', 'Display Case'].map((n) =>
-      email.html.indexOf(n),
-    );
-    expect(shown.every((i) => i > 0)).toBe(true);
-    expect(shown).toEqual([...shown].sort((a, b) => a - b));
-    expect(email.html).not.toContain('Sold Out Badge'); // sold out
-    expect(email.html).not.toContain('Frieren Acrylic Stand'); // came in before their order
+    // exactly these: the series they bought from first, then the newest. Not the tote bag (came in before their order), nothing
+    // sold out, hidden, retired, on pre-order or without a price, and none of the shop's older products
+    expect(productsIn(email.html)).toEqual(['wbfrn', 'wbnew1', 'wbnew2']);
     expect(email.html).toContain('/new-arrivals');
     expect(email.html).toContain('PO Box 1, Calgary, AB T2P 0A0');
     // nothing promised: no discount, no points
     expect(email.html).not.toMatch(/discount|% off|points|coupon/i);
-    const { token } = (
-      await pglite.query<{ token: string }>(
-        "select token from public.win_back_emails where email = 'lapsed@example.com'",
-      )
-    ).rows[0];
+    const [{ token }] = (await rows(
+      "select token from public.win_back_emails where email = 'lapsed@example.com'",
+    )) as { token: string }[];
     expect(email.html).toContain(`/win-back/stop?token=${token}`);
     expect(email.headers?.['List-Unsubscribe']).toContain(`/win-back/stop?token=${token}`);
     expect(email.headers?.['List-Unsubscribe-Post']).toBe('List-Unsubscribe=One-Click');
 
     // never twice
     expect((await round(ON)).emails).toHaveLength(0);
+  });
+
+  it("treats a signed-in customer's addresses as one person", async () => {
+    const open = await signUp(pglite, 'acct-open@example.com');
+    await order('old-open@example.com', 120, 'shipped', open.id);
+    await order('new-open@example.com', 150, 'paid', open.id); // open under another address
+    const lately = await signUp(pglite, 'acct-lately@example.com');
+    await order('old-lately@example.com', 120, 'shipped', lately.id);
+    await order('new-lately@example.com', 20, 'shipped', lately.id); // ordered lately under another address
+    const two = await signUp(pglite, 'acct-two@example.com');
+    await order('one-of-two@example.com', 120, 'shipped', two.id);
+    await order('two-of-two@example.com', 130, 'shipped', two.id);
+
+    const got = to((await round(ON)).emails);
+    expect(got).not.toContain('old-open@example.com');
+    expect(got).not.toContain('old-lately@example.com');
+    // one email for the person, not one per address
+    expect(got.filter((e) => e.endsWith('-of-two@example.com'))).toEqual([
+      'one-of-two@example.com',
+    ]);
+    expect(to((await round(ON)).emails)).not.toContain('two-of-two@example.com');
   });
 
   it('waits a year after the last one', async () => {
@@ -138,26 +198,90 @@ describe('win-back email ("new since your last order")', () => {
     expect(to((await round(ON)).emails)).toEqual(['lastyear@example.com']);
   });
 
-  it('its stop link asks first, stops in one click, and stops them for good', async () => {
-    const { token } = (
-      await pglite.query<{ token: string }>(
-        "select token from public.win_back_emails where email = 'lapsed@example.com'",
-      )
-    ).rows[0];
+  it('its stop link asks first, stops in one click, and stops them for good, cart box or not', async () => {
+    const [{ token }] = (await rows(
+      "select token from public.win_back_emails where email = 'lapsed@example.com'",
+    )) as { token: string }[];
     const ask = await http.get(`/win-back/stop?token=${token}`).expect(200);
     expect(ask.text).toContain('confirm=1');
+    // opening the link alone stops nothing
     expect(
-      (await pglite.query("select 1 from public.email_opt_outs where email = 'lapsed@example.com'"))
-        .rows,
-    ).toHaveLength(0); // opening the link alone stops nothing
+      await rows("select 1 from public.email_opt_outs where email = 'lapsed@example.com'"),
+    ).toHaveLength(0);
     await http.post(`/win-back/stop?token=${token}`).expect(200, { success: true });
     await http.get('/win-back/stop?token=nope').expect(400);
+
+    // later they tick "remind me of my cart" at checkout: a yes to cart reminders, not to this email
+    await http
+      .post('/checkout/cart-reminder')
+      .send({ email: 'lapsed@example.com', lines: [{ variationId: 'WBNEW1_V', quantity: 1 }] })
+      .expect(200);
+    expect(
+      await rows("select 1 from public.email_opt_outs where email = 'lapsed@example.com'"),
+    ).toHaveLength(0);
     // a year later, still nothing
     await pglite.query(
       "update public.win_back_emails set sent_at = $1 where email = 'lapsed@example.com'",
       [past(400)],
     );
     expect(to((await round(ON)).emails)).not.toContain('lapsed@example.com');
+
+    // the stop page's own button stops too
+    await pglite.query(
+      "update public.win_back_emails set sent_at = $1 where email = 'refunded@example.com'",
+      [past(400)],
+    );
+    const [{ token: other }] = (await rows(
+      "select token from public.win_back_emails where email = 'refunded@example.com'",
+    )) as { token: string }[];
+    const done = await http.get(`/win-back/stop?token=${other}&confirm=1`).expect(200);
+    expect(done.text).toContain('Emails stopped');
+    expect(to((await round(ON)).emails)).not.toContain('refunded@example.com');
+  });
+
+  it('never sends twice when two rounds run at once (two servers during a deploy)', async () => {
+    await order('race@example.com', 110);
+    const mail = resend();
+    Object.assign(process.env, ON);
+    try {
+      await Promise.all([winBack.sendDue(), winBack.sendDue(), winBack.sendDue()]);
+    } finally {
+      delete process.env.WIN_BACK;
+      delete process.env.SHOP_MAILING_ADDRESS;
+      mail.restore();
+    }
+    expect(to(sent(mail)).filter((e) => e === 'race@example.com')).toHaveLength(1);
+    expect(
+      await rows("select 1 from public.win_back_emails where email = 'race@example.com'"),
+    ).toHaveLength(1);
+  });
+
+  it("stops for the round when the day's email limit is near, rather than queueing", async () => {
+    await order('limit@example.com', 115);
+    const { result, emails } = await round({ ...ON, RESEND_DAILY_LIMIT: '1' });
+    expect(result.winBack).toBe(0);
+    expect(to(emails)).not.toContain('limit@example.com');
+    expect(
+      await rows("select 1 from public.win_back_emails where email = 'limit@example.com'"),
+    ).toHaveLength(0);
+    expect(
+      await rows("select 1 from public.email_queue where to_email = 'limit@example.com'"),
+    ).toHaveLength(0);
+    // once there is room again, it goes
+    expect(to((await round({ ...ON, RESEND_DAILY_LIMIT: '0' })).emails)).toContain(
+      'limit@example.com',
+    );
+  });
+
+  it('sends at most 20 a round', async () => {
+    for (let i = 0; i < 25; i++) await order(`many-${i}@example.com`, 95);
+    const first = await round({ ...ON, RESEND_DAILY_LIMIT: '0' });
+    expect(first.result.winBack).toBe(20);
+    expect(
+      to((await round({ ...ON, RESEND_DAILY_LIMIT: '0' })).emails).filter((e) =>
+        e.startsWith('many-'),
+      ),
+    ).toHaveLength(5);
   });
 
   it('sends nothing when nothing new is in stock', async () => {
@@ -167,11 +291,7 @@ describe('win-back email ("new since your last order")', () => {
     );
     expect(to((await round(ON)).emails)).not.toContain('nothingnew@example.com');
     expect(
-      (
-        await pglite.query(
-          "select 1 from public.win_back_emails where email = 'nothingnew@example.com'",
-        )
-      ).rows,
+      await rows("select 1 from public.win_back_emails where email = 'nothingnew@example.com'"),
     ).toHaveLength(0);
   });
 });

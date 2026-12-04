@@ -21,6 +21,17 @@ const SALE = `o.paid_at is not null and o.status in ('paid', 'preorder_reserved'
 const OPEN = `o.status in ('pending', 'paid', 'preorder_reserved', 'fulfilled')`;
 /** In stock now (most products are one of a kind, so never anything sold out, closed or still a pre-order). */
 const IN_STOCK = `p.status in ('in', 'low') and p.price_cents > 0`;
+/**
+ * Every address of the same customer: the address itself and, when any of its orders was placed signed in, the addresses of that
+ * account's other orders. `email` is an SQL expression.
+ */
+const SAME_CUSTOMER = (email: string) =>
+  `(select ${email} union select b.billing_email from public.orders a join public.orders b on b.user_id = a.user_id
+     where a.billing_email = ${email} and a.user_id is not null)`;
+/** A win-back email to the same customer that was stopped, or sent within `days` days of `now` (SQL expressions). */
+const SENT_OR_STOPPED = (email: string, now: string, days: string) =>
+  `select 1 from public.win_back_emails w where w.email in ${SAME_CUSTOMER(email)}
+     and (w.stopped_at is not null or w.sent_at > ${now}::timestamptz - make_interval(days => ${days}))`;
 
 /**
  * "New since your last order": one email to a shopper whose last order was WIN_BACK_DAYS ago (default 90), showing a few things
@@ -48,24 +59,28 @@ export class WinBackService {
   /** The shoppers due a win-back email now, most recently lapsed first. */
   private due(now: Date) {
     return this.db.many<{ email: string; last_order_id: number; last_order_at: string }>(
-      `with last as (
-         select lower(o.billing_email) as email,
+      `with recent as (
+         -- only orders from the last two years: anyone whose last purchase is older is out anyway
+         select o.billing_email as email,
                 max(o.paid_at) as last_order_at,
                 (array_agg(o.id order by o.paid_at desc))[1] as last_order_id,
                 max(o.paid_at) filter (where ${SALE}) as last_sale_at
            from public.orders o
-          where o.paid_at is not null
-          group by lower(o.billing_email)
-       )
-       select l.email, l.last_order_id, l.last_order_at from last l
-        where l.last_order_at < $1::timestamptz - make_interval(days => $2)
-          and l.last_sale_at > $1::timestamptz - make_interval(days => $3)
-          and not exists (select 1 from public.orders o where lower(o.billing_email) = l.email and ${OPEN})
-          and not exists (select 1 from public.email_opt_outs x where x.email = l.email)
-          and not exists (select 1 from public.win_back_emails w
-                           where w.email = l.email and w.sent_at > $1::timestamptz - make_interval(days => $4))
-          and exists (select 1 from public.storefront_products p where ${IN_STOCK} and p.created_at > l.last_order_at)
-        order by l.last_order_at desc
+          where o.paid_at > $1::timestamptz - make_interval(days => $3)
+          group by o.billing_email
+       ),
+       newest as (select max(p.created_at) as at from public.storefront_products p where ${IN_STOCK})
+       select r.email, r.last_order_id, r.last_order_at from recent r, newest n
+        where r.last_sale_at is not null
+          and r.last_order_at < $1::timestamptz - make_interval(days => $2)
+          and r.last_order_at < n.at
+          and not exists (select 1 from public.email_opt_outs x where x.email = r.email)
+          -- the same customer under any address: nothing open, nothing ordered lately
+          and not exists (select 1 from public.orders o
+                           where o.billing_email in ${SAME_CUSTOMER('r.email')}
+                             and (${OPEN} or o.paid_at >= $1::timestamptz - make_interval(days => $2)))
+          and not exists (${SENT_OR_STOPPED('r.email', '$1', '$4')})
+        order by r.last_order_at desc
         limit $5`,
       [now.toISOString(), winBackDays(), RELATIONSHIP_DAYS, ONCE_EVERY_DAYS, PER_ROUND],
     );
@@ -79,7 +94,7 @@ export class WinBackService {
            from public.orders o
            join public.order_items i on i.order_id = o.id
            join public.product_metadata m on m.square_item_id = i.square_item_id
-          where lower(o.billing_email) = $1 and ${SALE} and btrim(coalesce(m.series, '')) <> ''
+          where o.billing_email = $1 and ${SALE} and btrim(coalesce(m.series, '')) <> ''
        )
        select p.* from public.storefront_products p
         where ${IN_STOCK} and p.created_at > $2::timestamptz
@@ -89,23 +104,47 @@ export class WinBackService {
     );
   }
 
-  /** Sends the win-back emails that are due. Returns how many went out. */
+  /**
+   * Records one win-back email for this shopper and returns its stop token, or null when another round (another server during a
+   * deploy, or a slow round still running) got there first. One lock for all win-back emails, held only for this insert, so two
+   * rounds cannot both see "not sent yet".
+   */
+  private record(shopper: { email: string; last_order_id: number }, now: Date) {
+    return this.db.transaction(async (tx) => {
+      await this.db.exec('select pg_advisory_xact_lock(hashtext($1))', ['win-back-emails'], tx);
+      const row = await this.db.one<{ token: string }>(
+        `insert into public.win_back_emails (email, last_order_id, sent_at)
+         select $1::text, $2::bigint, $3::timestamptz
+          where not exists (${SENT_OR_STOPPED('$1::text', '$3', '$4')})
+            and not exists (select 1 from public.email_opt_outs x where x.email = $1::text)
+         returning token`,
+        [shopper.email, shopper.last_order_id, now.toISOString(), ONCE_EVERY_DAYS],
+        tx,
+      );
+      return row?.token ?? null;
+    });
+  }
+
+  /**
+   * Sends the win-back emails that are due. Returns how many went out. Stops for the round as soon as Resend's limit for news is
+   * near: a queued email could go out later to someone who has since stopped or ordered, showing things that have sold.
+   */
   async sendDue(now = new Date()) {
     if (this.off()) return 0;
     let sent = 0;
     for (const shopper of await this.due(now)) {
+      if (await this.email.willQueue('news')) break;
       const products = await this.picks(shopper.email, shopper.last_order_at);
       if (!products.length) continue;
-      // recorded first, so a crash or a slow mail provider can never send twice
-      const row = await this.db.one<{ token: string }>(
-        `insert into public.win_back_emails (email, last_order_id, sent_at) values ($1, $2, $3) returning token`,
-        [shopper.email, shopper.last_order_id, now.toISOString()],
-      );
+      // recorded before sending, so a crash or a slow mail provider can never send twice. If sending then fails outright, the row
+      // stays: that shopper misses this email for a year rather than being retried every round (docs/EMAIL.md).
+      const token = await this.record(shopper, now);
+      if (!token) continue;
       const ok = await this.email
         .send(
           shopper.email,
           'New at Spin Hobby since your last order',
-          this.email.winBackHtml(products, row!.token),
+          this.email.winBackHtml(products, token),
           'news',
         )
         .catch(() => false);
@@ -115,10 +154,13 @@ export class WinBackService {
     return sent;
   }
 
-  /** Stops these emails (and cart reminders and review requests) for the shopper behind a token, now and later. */
+  /**
+   * Stops these emails for good for the shopper behind a token (marked on this table, which nothing else clears), and cart reminders
+   * and review requests too (email_opt_outs).
+   */
   async stop(token: string) {
     const row = await this.db.one<{ email: string }>(
-      'select email from public.win_back_emails where token = $1',
+      'update public.win_back_emails set stopped_at = coalesce(stopped_at, now()) where token = $1 returning email',
       [token],
     );
     if (!row) return false;

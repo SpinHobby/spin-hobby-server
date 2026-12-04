@@ -114,10 +114,24 @@ link to New arrivals (`win-back.service.ts`, run by the reminders scheduler ever
 - **It is off unless `WIN_BACK=on` and `SHOP_MAILING_ADDRESS` is set.** It is a marketing email the shopper did not ask for. The
   server's start-up log says whether it is on, and why not.
 - Only to someone who bought within the last two years (Canada's anti-spam law calls that an existing business relationship; a
-  refunded order does not count as a purchase). At most once a year per address (`win_back_emails`), never while the shopper has an
-  order open (checking out, paid, a reserved pre-order, packed), never to an address that said stop, and not at all when nothing
-  new is in stock (sold-out, closed and pre-order products are never shown).
-- At most 20 a round, waiting behind order emails when Resend's limit is near. Turning it on writes, 20 at a time, to everyone whose
-  last order was between 90 days and two years ago.
-- Its stop link (`/win-back/stop`) stops these, review requests and cart reminders for that address. Emails about an order still
-  come.
+  refunded order does not count as a purchase, though it does count as their last order).
+- At most once a year, never while an order is open (checking out, paid, a reserved pre-order, or packed: `fulfilled`), never to an
+  address that said stop, and not at all when nothing new is in stock (sold-out, hidden, retired, pre-order and unpriced products are
+  never shown).
+- A signed-in customer's addresses count as one person: an open or recent order, or a win-back email, under any address of the same
+  account counts for all of them.
+- A stop is for good: the stop link (`/win-back/stop`) marks the address in `win_back_emails`, which nothing clears, so ticking the
+  cart-reminder box later (which clears `email_opt_outs`) does not bring this email back. The same link also stops review requests and
+  cart reminders. Emails about an order still come.
+- At most 20 a round. It never queues: when Resend's limit for news is near, the round stops and carries on another day, since a
+  queued email could go out after the shopper stopped or ordered, showing things that have sold. Turning it on writes, 20 a round, to
+  everyone whose last order was between 90 days and two years ago, as far as the daily limit allows.
+- Each email is recorded before it is sent (so a crash, or two servers during a deploy, never sends twice). If sending then fails
+  outright, the record stays: that shopper misses this email for a year rather than being retried every 15 minutes.
+
+Known gaps, by choice for now:
+
+- `fulfilled` counts as open. Nothing sets it on its own; an order marked fulfilled and never marked shipped keeps that shopper from
+  ever getting this email. Mark such orders shipped.
+- "Came in since their last order" is the date the product was listed. A pre-order listed before their order that arrived in stock
+  after it is never shown to them.
