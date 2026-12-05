@@ -949,3 +949,117 @@ describe('3D model jobs: a shown model is kept, the tick, and the back photo (co
     expect((await read('MDL2'))!.request).toMatchObject({ photoIds: [pid(3), pid(2)] });
   });
 });
+
+describe('3D model jobs: the product’s page given by staff (contract amendment A4)', () => {
+  let pc4: PhotoComputer;
+  const REFUSED = "Give the full address of the product's page, starting with https://.";
+  const RUNNING =
+    'A 3D job is already running for this product. Cancel it first, then give the page.';
+  const PAGE = 'https://www.goodsmile.com/en/product/12345/Item.html';
+  const startWith = (id: string, body: unknown) =>
+    http
+      .post(`/admin/products/${id}/model-job`)
+      .set(asStaff)
+      .send(body as object);
+  const claimed = async () => (await pc4.claim()) as (Claimed & { page: string | null }) | null;
+  const pageOf = async (id: string) =>
+    ((await read(id)) as (Job & { page: string | null }) | null)?.page;
+
+  it('stores the page, returns it to staff and gives it to the photo computer', async () => {
+    pc4 = await photoComputer('Fourth Mac');
+    for (const id of ['PG1', 'PG2'])
+      await seedProduct(pglite, {
+        id,
+        name: `Page test ${id}`,
+        category: 'Keychains',
+        priceCents: 1200,
+      });
+    // the jobs earlier tests left working would be claimed first
+    await pglite.query(
+      "update public.model_jobs set status = 'cancelled', lease_until = null, worker_id = null where status in ('queued', 'finding', 'make_queued', 'making')",
+    );
+
+    const res = await startWith('PG1', { page: `  ${PAGE}#details ` }).expect(200);
+    expect(res.body.job).toMatchObject({ productId: 'PG1', status: 'queued', page: PAGE });
+    expect(await pageOf('PG1')).toBe(PAGE);
+    const job = (await claimed())!;
+    expect(job).toMatchObject({ id: res.body.job.id, phase: 'find', page: PAGE });
+    expect(job.product).toMatchObject({ id: 'PG1' });
+  });
+
+  it('refuses a page that is not a public https address, in plain words, and starts nothing', async () => {
+    for (const page of [
+      'http://www.goodsmile.com/item',
+      'www.goodsmile.com/item',
+      'https://localhost/item',
+      'https://192.168.1.10/item',
+      'https://shop.example:8443/item',
+      'https://staff:secret@shop.example/item',
+      '',
+      42,
+    ]) {
+      const res = await startWith('PG2', { page }).expect(400);
+      expect(res.body.error, String(page)).toBe(REFUSED);
+    }
+    expect(await read('PG2')).toBeNull();
+    // a working job and a bad page: the page is what is wrong
+    const res = await startWith('PG1', { page: 'not an address' }).expect(400);
+    expect(res.body.error).toBe(REFUSED);
+  });
+
+  it('refuses a page while a job of the product is working; without a page, answers as before', async () => {
+    const working = (await read('PG1'))!;
+    expect(working.status).toBe('finding');
+    for (const page of [PAGE, 'https://segaplaza.jp/prize/item/1']) {
+      const res = await startWith('PG1', { page }).expect(409);
+      expect(res.body.error).toBe(RUNNING);
+    }
+    for (const body of [{}, { page: null }]) {
+      const again = await startWith('PG1', body).expect(200);
+      expect(again.body.job).toMatchObject({ id: working.id, status: 'finding', page: PAGE });
+    }
+    // a queued job refuses a page too
+    await start('PG2').expect(200);
+    expect((await startWith('PG2', { page: PAGE }).expect(409)).body.error).toBe(RUNNING);
+    expect(await pageOf('PG2')).toBeNull();
+  });
+
+  it('keeps the page through a retry, and in the make phase', async () => {
+    const first = (await read('PG1'))!;
+    await pc4.fail(first.id, 'The page could not be opened.').expect(200);
+    for (let n = 0; n < 2; n++) {
+      const job = (await claimed())!;
+      // PG2's job (queued after PG1's) waits behind PG1's
+      expect(job).toMatchObject({ id: first.id, page: PAGE });
+      await pc4.fail(job.id, 'The page could not be opened.').expect(200);
+    }
+    expect(await read('PG1')).toMatchObject({ status: 'failed', page: PAGE });
+    const retried = await http.post(`/admin/model-jobs/${first.id}/retry`).set(asStaff).expect(200);
+    expect(retried.body.job).toMatchObject({ status: 'queued', page: PAGE });
+
+    const { job } = await find(pc4);
+    expect(job.id).toBe(first.id);
+    expect((job as Claimed & { page: string | null }).page).toBe(PAGE);
+    expect(await read('PG1')).toMatchObject({ status: 'found', page: PAGE });
+    await generate(job.id, { photoIds: [pid(1)], engine: 'single' }).expect(200);
+    const making = (await claimed())!;
+    expect(making).toMatchObject({ id: job.id, phase: 'make', page: PAGE });
+    await http.post(`/admin/model-jobs/${job.id}/cancel`).set(asStaff).expect(200);
+  });
+
+  it('starting again without a page clears it; with a page, the new job has the new page', async () => {
+    const cancelled = (await read('PG1'))!;
+    const plain = await start('PG1').expect(200);
+    expect(plain.body.job.id).not.toBe(cancelled.id);
+    expect(plain.body.job).toMatchObject({ status: 'queued', page: null });
+    await http.post(`/admin/model-jobs/${plain.body.job.id}/cancel`).set(asStaff).expect(200);
+
+    const other = 'https://segaplaza.jp/prize/item/1';
+    const given = await startWith('PG1', { page: other }).expect(200);
+    expect(given.body.job.id).not.toBe(plain.body.job.id);
+    expect(given.body.job).toMatchObject({ status: 'queued', page: other });
+    // PG2's job is first in the queue, and carries no page
+    expect(await claimed()).toMatchObject({ product: { id: 'PG2' }, page: null });
+    expect(await claimed()).toMatchObject({ product: { id: 'PG1' }, page: other });
+  });
+});

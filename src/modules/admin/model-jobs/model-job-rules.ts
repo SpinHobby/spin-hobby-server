@@ -61,6 +61,49 @@ export const requeuedAs = (s: ModelJobStatus): ModelJobStatus =>
 /** Where staff's Retry puts a failed job: making again when staff had asked to make it, otherwise looking again. */
 export const retriedAs = (request: unknown): ModelJobStatus => (request ? 'make_queued' : 'queued');
 
+// ---- the product's page staff give (A4) ---------------------------------------------------------------------------------------------
+
+/** The longest page address staff may give, counted after trimming. */
+export const MAX_PAGE_CHARS = 500;
+/** The longest page address kept, once parsed: characters outside plain ASCII are written as %XX and can make it longer (the column's limit). */
+export const MAX_PAGE_STORED = 2000;
+export const PAGE_REFUSED = "Give the full address of the product's page, starting with https://.";
+export const PAGE_WHILE_WORKING =
+  'A 3D job is already running for this product. Cancel it first, then give the page.';
+
+const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
+const NOT_PUBLIC_HOST = /localhost$|\.local$|\.internal$/;
+
+/**
+ * Start's optional body `{ page?: string | null }`: the address of the product's page, from which the photo computer takes the photos
+ * without searching. Null when no page was given. A page must be a public https address: at most 500 characters after trimming, the
+ * `https:` protocol, no user name or password, a host name with a dot that is not an IP address and does not end in localhost, .local or
+ * .internal, and no port other than 443. It is kept as parsed, without its fragment. Anything else is refused in plain words.
+ */
+export function parsePage(body: unknown): string | null {
+  const b = (body ?? {}) as Record<string, unknown>;
+  if (b.page === undefined || b.page === null) return null;
+  const refused = () => new AppError(PAGE_REFUSED);
+  if (typeof b.page !== 'string') throw refused();
+  const raw = b.page.trim();
+  if (!raw || raw.length > MAX_PAGE_CHARS) throw refused();
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw refused();
+  }
+  if (url.protocol !== 'https:' || url.username || url.password) throw refused();
+  // the parser has already written a port of 443 as none, lower-cased the host and turned number hosts such as 0x7f.1 into 127.0.0.1
+  if (url.port) throw refused();
+  const host = url.hostname.replace(/\.$/, '');
+  if (!host.includes('.') || host.startsWith('[') || IPV4.test(host) || NOT_PUBLIC_HOST.test(host))
+    throw refused();
+  url.hash = '';
+  if (url.href.length > MAX_PAGE_STORED) throw refused();
+  return url.href;
+}
+
 // ---- the photo computer's words -----------------------------------------------------------------------------------------------------
 
 const text = (v: unknown, max: number): string | null =>

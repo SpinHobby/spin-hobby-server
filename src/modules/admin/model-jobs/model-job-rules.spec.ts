@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   claimedAs,
+  PAGE_REFUSED,
+  PAGE_WHILE_WORKING,
+  parsePage,
   parseProgress,
   parseRequest,
   parseResult,
@@ -356,5 +359,93 @@ describe('what staff ask to make', () => {
     expect(() =>
       parseRequest({ photoIds: ids, engine: 'multi', heightMm: 12.5 }, sources()),
     ).toThrow(/whole number/);
+  });
+});
+
+describe('the product’s page staff give (A4)', () => {
+  it('is null when no page is given', () => {
+    for (const body of [undefined, null, {}, { page: undefined }, { page: null }])
+      expect(parsePage(body)).toBeNull();
+  });
+
+  it('keeps a public https address as parsed, trimmed and without its fragment', () => {
+    expect(
+      parsePage({ page: '  https://www.goodsmile.com/en/product/12345/Item.html#spec  ' }),
+    ).toBe('https://www.goodsmile.com/en/product/12345/Item.html');
+    expect(parsePage({ page: 'https://SEGAPLAZA.jp:443/prize/item?id=9' })).toBe(
+      'https://segaplaza.jp/prize/item?id=9',
+    );
+    expect(parsePage({ page: 'https://p-bandai.jp/item/item-1000000000/' })).toBe(
+      'https://p-bandai.jp/item/item-1000000000/',
+    );
+    // a host written with its trailing dot is still a public host name
+    expect(parsePage({ page: 'https://example.com./a' })).toBe('https://example.com./a');
+    // characters outside plain ASCII are kept in their %XX form
+    expect(parsePage({ page: 'https://example.jp/商品' })).toBe(
+      'https://example.jp/%E5%95%86%E5%93%81',
+    );
+  });
+
+  it('refuses everything else with the same plain words', () => {
+    const refused: unknown[] = [
+      '',
+      '   ',
+      42,
+      true,
+      ['https://example.com/'],
+      { href: 'https://example.com/' },
+      'example.com/item',
+      'www.example.com',
+      'http://example.com/item',
+      'ftp://example.com/item',
+      'javascript:alert(1)',
+      'file:///etc/passwd',
+      'https://user:secret@example.com/',
+      'https://user@example.com/',
+      'https://:secret@example.com/',
+      'https://example.com:8443/',
+      'https://example.com:80/',
+      'https://intranet/',
+      'https://localhost/',
+      'https://localhost./',
+      'https://shop.localhost/',
+      'https://LOCALHOST/',
+      'https://printer.local/',
+      'https://db.internal/',
+      'https://127.0.0.1/',
+      'https://10.0.0.5/',
+      'https://192.168.1.1/',
+      'https://0x7f.1/',
+      'https://2130706433/',
+      'https://[::1]/',
+      'https://[::ffff:127.0.0.1]/',
+      'https://not a url/',
+      `https://example.com/${'a'.repeat(500)}`,
+    ];
+    for (const page of refused)
+      expect(() => parsePage({ page }), String(page)).toThrow(PAGE_REFUSED);
+  });
+
+  it('counts the 500 characters after trimming', () => {
+    const base = 'https://example.com/';
+    const exactly = base + 'a'.repeat(500 - base.length);
+    expect(parsePage({ page: `   ${exactly}   ` })).toBe(exactly);
+    expect(() => parsePage({ page: exactly + 'a' })).toThrow(PAGE_REFUSED);
+  });
+
+  it('refuses an address that grows past the stored limit once its characters are written as %XX', () => {
+    // 490 characters given, each written as 9 once parsed
+    expect(() => parsePage({ page: `https://example.jp/${'商'.repeat(470)}` })).toThrow(
+      PAGE_REFUSED,
+    );
+  });
+
+  it('says the words staff read, word for word', () => {
+    expect(PAGE_REFUSED).toBe(
+      "Give the full address of the product's page, starting with https://.",
+    );
+    expect(PAGE_WHILE_WORKING).toBe(
+      'A 3D job is already running for this product. Cancel it first, then give the page.',
+    );
   });
 });

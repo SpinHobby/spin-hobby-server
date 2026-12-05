@@ -26,11 +26,15 @@ import { ModelJobsService } from './model-jobs.service.js';
 export class AdminModelJobsController {
   constructor(private readonly jobs: ModelJobsService) {}
 
-  /** Queues a job for the product, or returns the one already working; a finished job of the product is replaced. */
+  /**
+   * Queues a job for the product, or returns the one already working; a finished job of the product is replaced. Optional body
+   * `{ page?: string | null }`: the product's page (a public https address), from which the photo computer takes the photos without
+   * searching; refused (409) while a job of the product is working.
+   */
   @Post('products/:id/model-job')
   @HttpCode(200)
-  async start(@CurrentUser() admin: AppUser, @Param('id') itemId: string) {
-    return { success: true, job: await this.jobs.start(admin.id, itemId) };
+  async start(@CurrentUser() admin: AppUser, @Param('id') itemId: string, @Body() body: unknown) {
+    return { success: true, job: await this.jobs.start(admin.id, itemId, body) };
   }
 
   /** The product's job; null when there has never been one. */

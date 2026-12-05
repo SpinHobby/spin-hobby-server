@@ -21,6 +21,8 @@ import {
   parseRequest,
   parseResult,
   parseSources,
+  PAGE_WHILE_WORKING,
+  parsePage,
   parseUpload,
   photoId,
   REPLACEABLE,
@@ -45,6 +47,8 @@ interface JobRow {
   model: MadeModel | null;
   thumbs: Record<string, string>;
   upload: { path: string; bytes: number; sha256: string } | null;
+  /** The product's page staff gave for this job (A4); null when none. */
+  page: string | null;
   attempts: number;
   lease_until: string | null;
   worker_id: string | null;
@@ -65,6 +69,7 @@ export const presentJob = (r: JobRow, productModelUrl: string | null = null) => 
   progress: HELD.includes(r.status) ? (r.progress ?? 0) : null,
   step: HELD.includes(r.status) ? r.step : null,
   error: r.error,
+  page: r.page ?? null,
   sources: r.sources,
   request: r.request,
   model: r.model
@@ -154,8 +159,14 @@ export class ModelJobsService {
 
   // ---- staff ----------------------------------------------------------------------------------------------------------------------
 
-  /** Queues a job for the product, or returns the one already working; a finished job of the product is replaced. */
-  async start(adminId: string, itemId: string) {
+  /**
+   * Queues a job for the product, or returns the one already working; a finished job of the product is replaced. `body.page` (A4) is the
+   * product's page staff give, so the photo computer takes the photos from it without searching: refused while a job of the product is
+   * working; the new job keeps it, and a start without one makes a job without one.
+   */
+  async start(adminId: string, itemId: string, body: unknown = {}) {
+    const page = parsePage(body);
+    const working = () => new AppError(PAGE_WHILE_WORKING, 409);
     if (
       !(await this.db.one('select 1 from public.catalog_products where square_item_id = $1', [
         itemId,
@@ -169,17 +180,21 @@ export class ModelJobsService {
         [itemId],
         tx,
       );
-      if (old && WORKING.includes(old.status))
+      if (old && WORKING.includes(old.status)) {
+        if (page) throw working();
         return { job: old, created: false, oldThumbs: [] as string[], oldFile: null };
+      }
       if (old && REPLACEABLE.includes(old.status))
         await this.db.exec('delete from public.model_jobs where id = $1', [old.id], tx);
       const created = await this.db.one<JobRow>(
         // another Start for the same product at the same moment: its job is the one
-        'insert into public.model_jobs (square_item_id, created_by) values ($1, $2) on conflict (square_item_id) do nothing returning *',
-        [itemId, adminId],
+        'insert into public.model_jobs (square_item_id, created_by, page) values ($1, $2, $3) on conflict (square_item_id) do nothing returning *',
+        [itemId, adminId, page],
         tx,
       );
       if (!created) {
+        // that job is working now, and was not given this page
+        if (page) throw working();
         const other = await this.db.one<JobRow>(
           'select * from public.model_jobs where square_item_id = $1',
           [itemId],
@@ -197,7 +212,11 @@ export class ModelJobsService {
     if (oldThumbs.length) await this.storage.deleteImages(oldThumbs).catch(() => undefined);
     // the old job's model file, unless it is the product's model
     await this.dropFile(oldFile);
-    if (created) await this.log.write(adminId, 'model_job.started', itemId, { job: job.id });
+    if (created)
+      await this.log.write(adminId, 'model_job.started', itemId, {
+        job: job.id,
+        ...(page ? { page } : {}),
+      });
     return this.present(job);
   }
 
@@ -429,7 +448,7 @@ export class ModelJobsService {
                 }),
               }
             : null;
-        return { id: next.id, phase: as.phase, product, make };
+        return { id: next.id, phase: as.phase, product, make, page: next.page ?? null };
       }
     });
   }
