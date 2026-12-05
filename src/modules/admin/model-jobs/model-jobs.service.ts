@@ -14,6 +14,7 @@ import {
   MAX_ATTEMPTS,
   MAX_THUMB_BYTES,
   MAX_THUMB_PX,
+  MAX_THUMBS,
   MODEL_FEATURE,
   parseProgress,
   parseRequest,
@@ -402,14 +403,27 @@ export class ModelJobsService {
     if (meta.width > MAX_THUMB_PX || meta.height > MAX_THUMB_PX)
       throw new AppError(`The small copy must be at most ${MAX_THUMB_PX} px on each side.`);
     const job = await this.held(tokenId, jobId, ['finding']);
+    const tooMany = () =>
+      new AppError(`A job keeps at most ${MAX_THUMBS} small copies. Send what was found.`, 409);
+    if (!(id in job.thumbs) && Object.keys(job.thumbs).length >= MAX_THUMBS) throw tooMany();
     const up = await this.storage.uploadImage(file.buffer, 'image/jpeg', 'model-jobs');
     const r = await this.db.one<{ old: string | null }>(
       `update public.model_jobs set thumbs = thumbs || jsonb_build_object($2::text, $3::text), lease_until = now() + interval '${LEASE_MINUTES} minutes'
-        where id = $1 and status = 'finding' and worker_id = $4 returning $5::text as old`,
-      [jobId, id, up.url, tokenId, job.thumbs[id] ?? null],
+        where id = $1 and status = 'finding' and worker_id = $4
+          and (thumbs ? $2::text or (select count(*) from jsonb_object_keys(thumbs)) < $6)
+        returning $5::text as old`,
+      [jobId, id, up.url, tokenId, job.thumbs[id] ?? null, MAX_THUMBS],
     );
     if (!r) {
       await this.storage.deleteImages([up.url]).catch(() => undefined);
+      // still this computer's job: other small copies sent meanwhile reached the limit
+      if (
+        await this.db.one(
+          "select 1 from public.model_jobs where id = $1 and status = 'finding' and worker_id = $2",
+          [jobId, tokenId],
+        )
+      )
+        throw tooMany();
       throw notYours();
     }
     // the same photo sent again replaces its small copy

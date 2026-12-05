@@ -42,6 +42,8 @@ export const MAX_CHOSEN = 6;
 export const MAX_MODEL_BYTES = 30 * 1024 * 1024;
 export const MAX_THUMB_BYTES = 300 * 1024;
 export const MAX_THUMB_PX = 512;
+/** Small copies one job may keep while finding: twice the photos it may send back, so it can look at more than it keeps. */
+export const MAX_THUMBS = 2 * MAX_SOURCE_PHOTOS;
 export const MODEL_FEATURE = 'model3d';
 
 /** The state a job claimed now is put in, and the phase the photo computer is told. */

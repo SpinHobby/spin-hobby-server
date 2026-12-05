@@ -658,4 +658,21 @@ describe('3D model jobs: races, files and limits', () => {
     await gone(fourth.url);
     expect(await staffModel('BDG1')).toBeNull();
   });
+
+  it('keeps at most 28 small copies for one job', async () => {
+    // the job Start queued for BDG1 in the test above
+    const job = (await pc2.claim())!;
+    expect(job).toMatchObject({ phase: 'find' });
+    for (let n = 1; n <= 28; n++) await pc2.thumbOk(job.id, pid(n));
+    const more = await pc2.thumb(job.id, pid(29));
+    expect(more.status).toBe(409);
+    expect(more.body.error).toMatch(/at most 28 small copies/);
+    // the same photo sent again still replaces its copy
+    await pc2.thumbOk(job.id, pid(5));
+    const kept = await pglite.query<{ n: number }>(
+      'select count(*)::int as n from public.model_jobs, jsonb_object_keys(thumbs) where id = $1',
+      [job.id],
+    );
+    expect(kept.rows[0].n).toBe(28);
+  });
 });
