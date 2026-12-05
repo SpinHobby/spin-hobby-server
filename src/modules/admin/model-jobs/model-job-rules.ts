@@ -65,7 +65,12 @@ export const retriedAs = (request: unknown): ModelJobStatus => (request ? 'make_
 
 /** The longest page address staff may give, counted after trimming. */
 export const MAX_PAGE_CHARS = 500;
-/** The longest page address kept, once parsed: characters outside plain ASCII are written as %XX and can make it longer (the column's limit). */
+/**
+ * The longest page address kept, once parsed: characters outside plain ASCII are written as %XX and can make it longer. It is the column's
+ * own check (migration 20261205110000_model_jobs_page.sql), and an address longer than this once parsed is refused, never cut. PROVISIONAL:
+ * a Japanese character becomes nine characters (%XX three times), so 2000 holds a 500-character address with up to 187 Japanese characters
+ * in it; the product pages seen so far have short ASCII addresses. Chosen, not measured.
+ */
 export const MAX_PAGE_STORED = 2000;
 export const PAGE_REFUSED = "Give the full address of the product's page, starting with https://.";
 export const PAGE_WHILE_WORKING =
