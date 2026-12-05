@@ -95,6 +95,13 @@ Staff can ask the photo computer for a product's 3D model. Nothing is shown to s
 1. **Start.** On a product, staff press "Start 3D" (`POST /admin/products/:id/model-job`). The shop queues a job, or returns the one already
    working for that product. A product has one job at a time: starting again replaces a `found`, `made`, `failed` or `cancelled` job (its small
    copies are deleted; the product's model is not touched). Without a paired photo computer the answer is a plain refusal.
+   **The product's page (A4).** When the lookup does not find the maker's page, or finds the wrong one, staff who have the page can give its
+   address: Start takes an optional body `{ page?: string | null }`. It must be a public `https://` address of at most 500 characters, with no
+   user name or password, a host name (not an IP address, not `localhost`, `.local` or `.internal`) and no port other than 443; it is stored
+   without its fragment. Anything else is refused with 400 and "Give the full address of the product's page, starting with https://." A page
+   given while a job of the product is working (also when another Start for the product wins at the same moment) is refused with 409 and "A
+   3D job is already running for this product. Cancel it first, then give the page." The job's `page` (null when none was given) is in the
+   staff job and the claimed job; Retry keeps it, and starting again without a page clears it.
 2. **Find.** `npm run worker` claims it (`POST /gleamshelf/model-jobs/claim` with the feature `model3d`, phase `find`; the job carries the product
    from the catalog: name, barcode, series, character, maker, product line, product type and the shop's own photos, main photo first). It looks for
    photos of the item from different sides (the maker's, the web's, the shop's), sends a small copy of each (`…/thumb`: a JPEG of at most 512 px and
@@ -102,6 +109,12 @@ Staff can ask the photo computer for a product's 3D model. Nothing is shown to s
    used, whether there are enough, which photos it would use, the engines this computer can run with the sentence each would put on the model
    (`engines[].wouldSay`, at most 400 characters), and `confirm`: plain words staff must agree to, or null). `confirm` is set when the photos
    were found on a shop's page and matched by its title only (such photos are `from: 'web'` with their site, never `maker`). The job is then `found`.
+   With a page given by staff the photo computer searches nothing: it opens that page, takes its product pictures and asks the vision model
+   which one shows the product in the shop's photo. The photos are `from: 'maker'` when the page is on a maker's site Gleamshelf knows, else
+   `from: 'web'` with their site; `confirm` is set when the page is not on a known maker's site, and when the vision model could not tell that
+   the page's pictures show this product (the pictures are still sent, so a person decides). A page that cannot be opened, is not a public
+   https address or has no product picture still ends `found`, with the shop's own photos and a note in plain words, so staff can give another
+   page. A server from before A4 ignores the body and answers with a job that has no `page` key; the admin says so.
 3. **Generate.** Staff look at the photos and the verdict, and press "Generate" (`POST /admin/model-jobs/:jobId/generate` with `{ photoIds,
    engine, heightMm?, confirmed? }`): only when there are enough photos; 2 to 6 usable photos of this job, or for a one-photo engine a usable
    front alone or followed by ONE usable back (the engine makes the shape from the front; the photo computer lays the real photos over it); an
@@ -130,7 +143,7 @@ when its job is cancelled, retried or replaced by Start (a made model not on the
 
 | Route | Who | What |
 | --- | --- | --- |
-| `POST /admin/products/:id/model-job`, `GET …/model-job` | staff | start (or the working job), read (`job` null when there has never been one) |
+| `POST /admin/products/:id/model-job`, `GET …/model-job` | staff | start with `{ page? }` (or the working job), read (`job` null when there has never been one) |
 | `POST /admin/model-jobs/:jobId/generate`, `…/cancel`, `…/retry` | staff | make the model, cancel, try a failed job again |
 | `POST /admin/model-jobs/:jobId/use` | staff | `{ hidden?: boolean }`: a made job's model becomes the product's model (`{ success, job }`) |
 | `POST /gleamshelf/model-jobs/claim` | the app's token | the next job, or `job: null` |
@@ -140,7 +153,8 @@ when its job is cancelled, retried or replaced by Start (a made model not on the
 Without Supabase (`npm run dev:local`) the upload address points at this API (`PUT /gleamshelf/model-jobs/files/:job/:name`, signed, for an hour),
 the file is kept in `LOCAL_UPLOAD_DIR`, and its `url` is under `/uploads/product-models/`, which a website on the same computer can load.
 
-Table: `model_jobs` (migration `20261205090000_model_jobs.sql`, which also makes the `product-models` bucket). The rules are in
+Table: `model_jobs` (migration `20261205090000_model_jobs.sql`, which also makes the `product-models` bucket; `page` from
+`20261205110000_model_jobs_page.sql`). The rules are in
 `admin/model-jobs/model-job-rules.ts`.
 
 ## Not done yet
