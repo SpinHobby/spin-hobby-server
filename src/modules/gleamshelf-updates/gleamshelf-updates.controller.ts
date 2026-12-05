@@ -19,9 +19,22 @@ import { AppError, notFound } from '../../common/errors.js';
 import { RateLimit } from '../../common/guards/rate-limit.guard.js';
 import { Access } from '../auth/access.js';
 import { NewKeyDto, NewReleaseDto, TAG } from './dto/updates.dto.js';
+import { UsageReportDto } from './dto/usage.dto.js';
 import { GleamshelfUpdatesService } from './gleamshelf-updates.service.js';
+import { GleamshelfUsageService } from './gleamshelf-usage.service.js';
 import { MAX_PART_BYTES, ReleaseFiles } from './release-files.js';
-import { PUBLISH_HEADER, PublishKeyGuard, UpdateKeyGuard } from './update-guards.js';
+import {
+  type KeyedRequest,
+  PUBLISH_HEADER,
+  PublishKeyGuard,
+  UpdateKeyGuard,
+} from './update-guards.js';
+
+/** How many weeks the owner's read returns: 12 unless asked, from 1 to 104. */
+export const weeksParam = (value: string | undefined) => {
+  const n = Number(value ?? 12);
+  return Number.isInteger(n) ? Math.min(104, Math.max(1, n)) : 12;
+};
 
 const tagParam = (tag: string) => {
   if (!TAG.test(tag)) throw notFound('Release');
@@ -38,6 +51,7 @@ const tagParam = (tag: string) => {
 export class GleamshelfUpdatesController {
   constructor(
     private readonly updates: GleamshelfUpdatesService,
+    private readonly usage: GleamshelfUsageService,
     private readonly files: ReleaseFiles,
   ) {}
 
@@ -48,6 +62,26 @@ export class GleamshelfUpdatesController {
   @RateLimit({ limit: 30, windowMs: 60_000 })
   latest() {
     return this.updates.latest();
+  }
+
+  /**
+   * A shop's week of counts, sent by its app only when the shop owner switched "Share weekly counts with Gleamshelf" on. A later
+   * report for the same week replaces the earlier one.
+   */
+  @Post('usage')
+  @HttpCode(200)
+  @ApiBearerAuth()
+  @UseGuards(UpdateKeyGuard)
+  @RateLimit({ limit: 10, windowMs: 3_600_000 })
+  report(@Req() req: KeyedRequest, @Body() dto: UsageReportDto) {
+    return this.usage.report(req.gleamshelfKeyId!, dto);
+  }
+
+  /** The owner's "Monday number": per week, how many shops reported and their totals. */
+  @Get('usage')
+  @Access('owner')
+  weeks(@Query('weeks') weeks?: string) {
+    return this.usage.weeks(weeksParam(weeks));
   }
 
   @Post('keys')

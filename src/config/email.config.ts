@@ -50,3 +50,18 @@ export const emailQueueIntervalMinutes = () =>
  * 0 turns the request off. Set with REVIEW_REQUEST_DAYS.
  */
 export const reviewRequestDays = () => Math.max(0, envNumber('REVIEW_REQUEST_DAYS', 10));
+
+/**
+ * The win-back email ("New since your last order"): a marketing email, so it is off unless WIN_BACK is `on` (or `true`/`1`), and even
+ * then only once SHOP_MAILING_ADDRESS is set.
+ */
+export const winBackOn = () =>
+  ['on', 'true', '1', 'yes'].includes((env('WIN_BACK') ?? '').toLowerCase());
+/**
+ * Days since a shopper's last order before the win-back email (default 90). Never under 30, so a typo cannot write to someone who
+ * ordered last week. Set with WIN_BACK_DAYS.
+ */
+export const winBackDays = () => {
+  const days = envNumber('WIN_BACK_DAYS', 90);
+  return Number.isFinite(days) ? Math.max(30, Math.round(days)) : 90;
+};
