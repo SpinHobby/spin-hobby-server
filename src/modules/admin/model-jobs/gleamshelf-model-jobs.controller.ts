@@ -141,7 +141,9 @@ export class GleamshelfModelJobsController {
     @Req() req: Request,
   ) {
     const file = this.files.localFile(`${job}/${name}`, expires, sig);
-    if (!file) throw notFound('Upload address');
+    // signed, and still the file of a job being made (not cancelled, made, or replaced by another upload since)
+    if (!file || !(await this.jobs.takesUpload(job, `${job}/${name}`)))
+      throw notFound('Upload address');
     if (Number(req.headers['content-length'] ?? 0) > MAX_MODEL_BYTES)
       throw new AppError('A model file must be at most 30 MB.', 413);
     return { saved: true, bytes: await this.files.saveLocal(file, req) };

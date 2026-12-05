@@ -34,11 +34,29 @@ describe('model files in Supabase Storage', () => {
     );
   });
 
+  it('deletes a stored file, and takes a missing one as already gone', async () => {
+    supabase();
+    const fetch = vi.fn(
+      async (_url: string, _init?: RequestInit) => new Response('', { status: 404 }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const files = new ModelFiles();
+    await files.remove(PATH);
+    expect(fetch.mock.calls[0][0]).toBe(
+      `https://proj.supabase.co/storage/v1/object/product-models/${PATH}`,
+    );
+    expect(fetch.mock.calls[0][1]!.method).toBe('DELETE');
+    // nothing but a model file name is ever deleted
+    await files.remove('../other-bucket/x.png');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("reads the stored file's size from the bucket's list, null when it is not there", async () => {
     supabase();
     const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
       expect(JSON.parse(String(init!.body))).toEqual({
         prefix: '0b5f6a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b/',
+        search: expect.stringMatching(/^[0-9a-f]{16}\.glb$/),
         limit: 100,
       });
       return Response.json([{ name: 'cdcdcdcdcdcdcdcd.glb', metadata: { size: 2048 } }]);

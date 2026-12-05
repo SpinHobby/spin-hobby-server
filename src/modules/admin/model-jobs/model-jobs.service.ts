@@ -107,6 +107,31 @@ export class ModelJobsService {
       );
   }
 
+  /**
+   * Deletes a model file a job uploaded once nothing uses it any more: not when it is a product's model. Model files are public and up to
+   * 30 MB, so a cancelled, failed, replaced or re-uploaded make must not leave its file behind.
+   */
+  private async dropFile(path: string | null | undefined) {
+    if (!path) return;
+    if (
+      await this.db.one('select 1 from public.product_models where model_url = $1', [
+        modelUrl(this.files.publicUrl(path)),
+      ])
+    )
+      return;
+    await this.files.remove(path).catch(() => undefined);
+  }
+
+  /** Whether a local upload address may still write its file: the job is making and this is the file it was given the address for. */
+  async takesUpload(jobId: string, path: string) {
+    return Boolean(
+      await this.db.one(
+        "select 1 from public.model_jobs where id::text = $1 and status = 'making' and upload->>'path' = $2",
+        [jobId, path],
+      ),
+    );
+  }
+
   // ---- staff ----------------------------------------------------------------------------------------------------------------------
 
   /** Queues a job for the product, or returns the one already working; a finished job of the product is replaced. */
@@ -118,14 +143,14 @@ export class ModelJobsService {
     )
       throw notFound('Product');
     await this.needPhotoComputer();
-    const { job, created, oldThumbs } = await this.db.transaction(async (tx) => {
+    const { job, created, oldThumbs, oldFile } = await this.db.transaction(async (tx) => {
       const old = await this.db.one<JobRow>(
         'select * from public.model_jobs where square_item_id = $1 for update',
         [itemId],
         tx,
       );
       if (old && WORKING.includes(old.status))
-        return { job: old, created: false, oldThumbs: [] as string[] };
+        return { job: old, created: false, oldThumbs: [] as string[], oldFile: null };
       if (old && REPLACEABLE.includes(old.status))
         await this.db.exec('delete from public.model_jobs where id = $1', [old.id], tx);
       const created = await this.db.one<JobRow>(
@@ -140,11 +165,18 @@ export class ModelJobsService {
           [itemId],
           tx,
         );
-        return { job: other!, created: false, oldThumbs: [] as string[] };
+        return { job: other!, created: false, oldThumbs: [] as string[], oldFile: null };
       }
-      return { job: created, created: true, oldThumbs: Object.values(old?.thumbs ?? {}) };
+      return {
+        job: created,
+        created: true,
+        oldThumbs: Object.values(old?.thumbs ?? {}),
+        oldFile: old?.upload?.path ?? null,
+      };
     });
     if (oldThumbs.length) await this.storage.deleteImages(oldThumbs).catch(() => undefined);
+    // the old job's model file, unless it is the product's model
+    await this.dropFile(oldFile);
     if (created) await this.log.write(adminId, 'model_job.started', itemId, { job: job.id });
     return presentJob(job);
   }
@@ -202,6 +234,7 @@ export class ModelJobsService {
       [jobId, CANCELLABLE],
     );
     if (!r) throw new AppError('This job changed meanwhile. Look at it again.', 409);
+    await this.dropFile(job.upload?.path);
     await this.log.write(adminId, 'model_job.cancelled', job.square_item_id, { job: jobId });
     return presentJob(r);
   }
@@ -217,6 +250,7 @@ export class ModelJobsService {
       [jobId, retriedAs(job.request)],
     );
     if (!r) throw new AppError('This job changed meanwhile. Look at it again.', 409);
+    await this.dropFile(job.upload?.path);
     await this.log.write(adminId, 'model_job.retried', job.square_item_id, { job: jobId });
     return presentJob(r);
   }
@@ -403,7 +437,7 @@ export class ModelJobsService {
   /** A signed address to PUT the model file to, and the public address it will have. */
   async upload(tokenId: string, jobId: string, body: unknown) {
     const file = parseUpload(body);
-    await this.held(tokenId, jobId, ['making']);
+    const job = await this.held(tokenId, jobId, ['making']);
     const path = modelPath(jobId, file.sha256);
     const r = await this.db.one(
       `update public.model_jobs set upload = $2, lease_until = now() + interval '${LEASE_MINUTES} minutes'
@@ -411,6 +445,8 @@ export class ModelJobsService {
       [jobId, JSON.stringify({ path, ...file }), tokenId],
     );
     if (!r) throw notYours();
+    // another file asked for: the one sent before (if any) is not this job's any more
+    if (job.upload && job.upload.path !== path) await this.dropFile(job.upload.path);
     const { uploadUrl, headers } = await this.files.uploadUrl(path);
     return { uploadUrl, method: 'PUT' as const, headers, url: this.files.publicUrl(path) };
   }

@@ -94,13 +94,30 @@ export class ModelFiles {
         apikey: sb.key,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ prefix: `${folder}/`, limit: 100 }),
+      body: JSON.stringify({ prefix: `${folder}/`, search: name, limit: 100 }),
     });
     if (!res.ok) throw new AppError(`Model storage answered ${res.status}.`, 502);
     const item = ((await res.json()) as { name: string; metadata?: { size?: number } }[]).find(
       (i) => i.name === name,
     );
     return item ? Number(item.metadata?.size ?? -1) : null;
+  }
+
+  /** Deletes a stored file; nothing happens when it is not there. */
+  async remove(path: string): Promise<void> {
+    if (!MODEL_PATH.test(path)) return;
+    const sb = this.supabase();
+    if (!sb) {
+      await rm(join(localUploadDir(), MODEL_BUCKET, path), { force: true });
+      return;
+    }
+    const res = await fetch(`${sb.base}/storage/v1/object/${MODEL_BUCKET}/${path}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${sb.key}`, apikey: sb.key },
+    });
+    // Storage answers 400 or 404 for a file that is not there
+    if (!res.ok && res.status !== 400 && res.status !== 404)
+      throw new AppError(`Model storage answered ${res.status}.`, 502);
   }
 
   // --- local development only: files on disk, upload addresses signed with a secret of this server's own ---

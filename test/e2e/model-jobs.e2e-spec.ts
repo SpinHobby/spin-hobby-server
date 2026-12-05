@@ -453,6 +453,8 @@ describe('3D model jobs', () => {
     expect(res.body.job.id).not.toBe(old.id);
     for (const p of old.sources!.photos) await http.get(new URL(p.thumbUrl).pathname).expect(404);
     expect((await onPage()).model).toMatchObject({ kind: 'ai' });
+    // the file of the model the product shows is kept
+    await http.get(new URL(old.model!.url).pathname).expect(200);
   });
 
   it('cancels: the photo computer’s later reports are refused; the small copies stay until Start replaces the job', async () => {
@@ -606,5 +608,54 @@ describe('3D model jobs: races, files and limits', () => {
     spy.mockRestore();
     expect((await read('OLD1'))!.status).toBe('cancelled');
     expect(await staffModel('OLD1')).toBeNull();
+  });
+
+  it('deletes model files nothing uses: a replaced upload, a cancelled make, a retried or replaced failure', async () => {
+    const other = Buffer.concat([Buffer.from('glTF'), Buffer.alloc(1020, 9)]);
+    const otherSha = createHash('sha256').update(other).digest('hex');
+    const gone = async (url: string) => http.get(new URL(url).pathname).expect(404);
+    const kept = async (url: string) => http.get(new URL(url).pathname).expect(200);
+    /** Fails the claimed make, and twice more after claiming it again: the job is failed. */
+    const failMake = async (jobId: string) => {
+      await pc2.fail(jobId).expect(200);
+      for (const _ of [1, 2]) {
+        expect((await pc2.claim())!.id).toBe(jobId);
+        await pc2.fail(jobId).expect(200);
+      }
+      expect((await read('BDG1'))!.status).toBe('failed');
+    };
+
+    // a second upload address for another file: the first file is deleted, and its address takes nothing more
+    const job = await toMaking('BDG1');
+    const first = (await pc2.upload(job.id).expect(200)).body;
+    await put(first.uploadUrl).expect(200);
+    const second = (await pc2.upload(job.id, other.length, otherSha).expect(200)).body;
+    await gone(first.url);
+    await put(first.uploadUrl).expect(404);
+    await put(second.uploadUrl, other).expect(200);
+    await kept(second.url);
+
+    // cancelled while making: the file is deleted, and its address takes nothing more
+    await cancel(job.id).expect(200);
+    await gone(second.url);
+    await put(second.uploadUrl, other).expect(404);
+
+    // a make that failed three times: Retry deletes its file
+    const again = await toMaking('BDG1');
+    const third = (await pc2.upload(again.id).expect(200)).body;
+    await put(third.uploadUrl).expect(200);
+    await failMake(again.id);
+    await kept(third.url);
+    await http.post(`/admin/model-jobs/${again.id}/retry`).set(asStaff).expect(200);
+    await gone(third.url);
+
+    // a failed make that Start replaces: its file is deleted
+    expect((await pc2.claim())!.id).toBe(again.id);
+    const fourth = (await pc2.upload(again.id, other.length, otherSha).expect(200)).body;
+    await put(fourth.uploadUrl, other).expect(200);
+    await failMake(again.id);
+    await start('BDG1').expect(200);
+    await gone(fourth.url);
+    expect(await staffModel('BDG1')).toBeNull();
   });
 });
