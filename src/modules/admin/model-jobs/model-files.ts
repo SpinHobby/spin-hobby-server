@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdir, rm, stat } from 'node:fs/promises';
+import { mkdir, open, rm, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -13,7 +13,7 @@ import { MAX_MODEL_BYTES } from './model-job-rules.js';
 
 export const MODEL_BUCKET = 'product-models';
 export const MODEL_TYPE = 'model/gltf-binary';
-/** How long an upload address works. */
+/** How long a local upload address works (Supabase's signed upload addresses work for its fixed 2 hours). */
 export const UPLOAD_SECONDS = 60 * 60;
 /** `<job id>/<first 16 hex of the file's sha256>.glb`: the only file names the bucket has. */
 export const MODEL_PATH = /^[0-9a-f-]{36}\/[0-9a-f]{16}\.glb$/;
@@ -52,7 +52,10 @@ export class ModelFiles {
       : `${this.origin()}/uploads/${MODEL_BUCKET}/${path}`;
   }
 
-  /** Where to PUT the file (for an hour), and the headers to send with it. */
+  /**
+   * Where to PUT the file, and the headers to send with it: locally for an hour; with Supabase for its fixed 2 hours, and only while no file
+   * is at the path (no upsert), so a file checked by the result route cannot be replaced through the same address afterwards.
+   */
   async uploadUrl(path: string): Promise<{ uploadUrl: string; headers: Record<string, string> }> {
     const headers = { 'Content-Type': MODEL_TYPE };
     const sb = this.supabase();
@@ -63,14 +66,12 @@ export class ModelFiles {
         headers,
       };
     }
-    // the same file sent again (a retried job) replaces the one already there
     const res = await fetch(`${sb.base}/storage/v1/object/upload/sign/${MODEL_BUCKET}/${path}`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${sb.key}`,
         apikey: sb.key,
         'Content-Type': 'application/json',
-        'x-upsert': 'true',
       },
       body: '{}',
     });
@@ -101,6 +102,37 @@ export class ModelFiles {
       (i) => i.name === name,
     );
     return item ? Number(item.metadata?.size ?? -1) : null;
+  }
+
+  /** The stored file's first bytes (at most `n`); null when it is not there. */
+  async head(path: string, n: number): Promise<Buffer | null> {
+    const sb = this.supabase();
+    if (!sb) {
+      const f = await open(join(localUploadDir(), MODEL_BUCKET, path)).catch(() => null);
+      if (!f) return null;
+      try {
+        const buf = Buffer.alloc(n);
+        const { bytesRead } = await f.read(buf, 0, n, 0);
+        return buf.subarray(0, bytesRead);
+      } finally {
+        await f.close();
+      }
+    }
+    // a ranged read of the public file: the API never downloads the whole model
+    const res = await fetch(this.publicUrl(path), { headers: { Range: `bytes=0-${n - 1}` } });
+    if (res.status === 400 || res.status === 404) return null;
+    if (!res.ok || !res.body) throw new AppError(`Model storage answered ${res.status}.`, 502);
+    const reader = res.body.getReader();
+    const chunks: Buffer[] = [];
+    let got = 0;
+    while (got < n) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(Buffer.from(value));
+      got += value.length;
+    }
+    await reader.cancel().catch(() => undefined);
+    return Buffer.concat(chunks).subarray(0, n);
   }
 
   /** Deletes a stored file; nothing happens when it is not there. */

@@ -461,6 +461,8 @@ export class ModelJobsService {
     if (!r) throw notYours();
     // another file asked for: the one sent before (if any) is not this job's any more
     if (job.upload && job.upload.path !== path) await this.dropFile(job.upload.path);
+    // the address cannot replace a file (no upsert): a copy sent before at this path (a make tried again) goes first
+    await this.files.remove(path);
     const { uploadUrl, headers } = await this.files.uploadUrl(path);
     return { uploadUrl, method: 'PUT' as const, headers, url: this.files.publicUrl(path) };
   }
@@ -489,6 +491,10 @@ export class ModelJobsService {
         `The stored model file has ${size} bytes, not the ${up.bytes} reported. Upload it again.`,
         409,
       );
+    // a GLB starts with "glTF"; storage only checks the Content-Type the upload declared
+    const head = await this.files.head(up.path, 4);
+    if (!head?.equals(Buffer.from('glTF')))
+      throw new AppError('The stored model file is not a GLB file. Upload the GLB again.', 409);
     const model: MadeModel = {
       url: modelUrl(url),
       label: made.label,

@@ -104,8 +104,8 @@ Staff can ask the photo computer for a product's 3D model. Nothing is shown to s
    engine, heightMm? }`): only when there are enough photos; 2 to 6 usable photos of this job (exactly 1 for a one-photo engine); an engine the
    photo computer offered as ready; the real height 5 to 3000 mm, or null.
 4. **Make.** The worker claims it again (phase `make`, with the chosen photos), makes the model, asks for an upload address (`…/upload` with the
-   file's size and sha256: a GLB of at most 30 MB) and puts the file straight into the public `product-models` bucket. The API never carries the
-   file. It then reports the model (`…/result`): the shop checks the file is in storage at its size, writes it as the product's model through the
+   file's size and sha256: a GLB of at most 30 MB) and puts the file straight into the public `product-models` bucket (the signed address works for Supabase's fixed 2 hours
+   and cannot replace a file once one is there). The API never carries the file. It then reports the model (`…/result`): the shop checks the file is in storage at its size and starts like a GLB, writes it as the product's model through the
    same rules as `PUT /admin/products/:id/model` (`kind` `ai`, the sentence the model carries, the height, **hidden**), and the job is `made`.
 5. **Show.** Staff preview it and show, hide or remove it with the product's model routes.
 

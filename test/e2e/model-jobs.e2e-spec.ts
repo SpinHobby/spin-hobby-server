@@ -399,6 +399,11 @@ describe('3D model jobs', () => {
     await put(up.uploadUrl, GLB.subarray(0, 1000)).expect(200);
     const wrong = await pc.result(job.id, { url: up.url }).expect(409);
     expect(wrong.body.error).toMatch(/1000 bytes, not the 2048/);
+    // bytes of the right size that are not a GLB
+    await put(up.uploadUrl, Buffer.alloc(GLB.length, 7)).expect(200);
+    expect((await pc.result(job.id, { url: up.url }).expect(409)).body.error).toMatch(
+      /not a GLB file/,
+    );
     // the right file, then a result for another address or file
     await put(up.uploadUrl).expect(200);
     expect(

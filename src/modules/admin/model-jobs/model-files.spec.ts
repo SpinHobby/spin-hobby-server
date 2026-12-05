@@ -14,7 +14,7 @@ describe('model files in Supabase Storage', () => {
     vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'service-key');
   };
 
-  it('gives a signed upload address in the public product-models bucket, replacing a file sent again', async () => {
+  it('gives a signed upload address in the public product-models bucket that cannot replace a file', async () => {
     supabase();
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
       Response.json({ url: `/object/upload/sign/product-models/${PATH}?token=t` }),
@@ -28,10 +28,27 @@ describe('model files in Supabase Storage', () => {
     expect(fetch.mock.calls[0][0]).toBe(
       `https://proj.supabase.co/storage/v1/object/upload/sign/product-models/${PATH}`,
     );
-    expect((fetch.mock.calls[0][1]!.headers as Record<string, string>)['x-upsert']).toBe('true');
+    expect(fetch.mock.calls[0][1]!.headers as Record<string, string>).not.toHaveProperty(
+      'x-upsert',
+    );
     expect(files.publicUrl(PATH)).toBe(
       `https://proj.supabase.co/storage/v1/object/public/product-models/${PATH}`,
     );
+  });
+
+  it("reads the stored file's first bytes with a ranged read of its public address", async () => {
+    supabase();
+    const fetch = vi.fn(
+      async (_url: string, _init?: RequestInit) =>
+        new Response(Buffer.from('glTF'), { status: 206 }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const files = new ModelFiles();
+    expect((await files.head(PATH, 4))!.toString()).toBe('glTF');
+    expect(fetch.mock.calls[0][0]).toBe(files.publicUrl(PATH));
+    expect(fetch.mock.calls[0][1]!.headers).toEqual({ Range: 'bytes=0-3' });
+    vi.stubGlobal('fetch', async () => new Response('', { status: 400 }));
+    expect(await files.head(PATH, 4)).toBeNull();
   });
 
   it('deletes a stored file, and takes a missing one as already gone', async () => {
