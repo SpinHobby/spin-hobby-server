@@ -5,6 +5,7 @@ import { Db, type Queryable } from '../../../database/db.service.js';
 import { StorageService } from '../../../integrations/storage/storage.service.js';
 import { AdminLog } from '../admin-log.service.js';
 import { modelKind, modelUrl } from '../products/product-model.js';
+import { ProductModelsService } from '../products/product-models.service.js';
 import { ModelFiles, modelPath } from './model-files.js';
 import {
   CANCELLABLE,
@@ -53,8 +54,11 @@ interface JobRow {
   updated_at: string;
 }
 
-/** The job as staff see it (the contract's ModelJob). */
-export const presentJob = (r: JobRow) => ({
+/**
+ * The job as staff see it (the contract's ModelJob). `productModelUrl` is the address of the product's stored model, if any: the made model
+ * carries `onProduct`, true when that is this job's model.
+ */
+export const presentJob = (r: JobRow, productModelUrl: string | null = null) => ({
   id: r.id,
   productId: r.square_item_id,
   status: r.status,
@@ -63,7 +67,9 @@ export const presentJob = (r: JobRow) => ({
   error: r.error,
   sources: r.sources,
   request: r.request,
-  model: r.model,
+  model: r.model
+    ? { ...r.model, laid: r.model.laid ?? null, onProduct: r.model.url === productModelUrl }
+    : null,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -87,7 +93,20 @@ export class ModelJobsService {
     private readonly storage: StorageService,
     private readonly files: ModelFiles,
     private readonly log: AdminLog,
+    private readonly models: ProductModelsService,
   ) {}
+
+  /** The job as staff see it, with `model.onProduct` worked out from the product's stored model now. */
+  private async present(r: JobRow, tx?: Queryable) {
+    const m = r.model
+      ? await this.db.one<{ model_url: string }>(
+          'select model_url from public.product_models where square_item_id = $1',
+          [r.square_item_id],
+          tx,
+        )
+      : null;
+    return presentJob(r, m?.model_url ?? null);
+  }
 
   private row(id: string, tx?: Queryable) {
     return this.db.one<JobRow>('select * from public.model_jobs where id = $1', [id], tx);
@@ -179,7 +198,7 @@ export class ModelJobsService {
     // the old job's model file, unless it is the product's model
     await this.dropFile(oldFile);
     if (created) await this.log.write(adminId, 'model_job.started', itemId, { job: job.id });
-    return presentJob(job);
+    return this.present(job);
   }
 
   /** The product's job; null when there has never been one. */
@@ -188,7 +207,7 @@ export class ModelJobsService {
       'select * from public.model_jobs where square_item_id = $1',
       [itemId],
     );
-    return r ? presentJob(r) : null;
+    return r ? this.present(r) : null;
   }
 
   /** Staff's Generate: only from `found` with enough photos (parseRequest has the rules). */
@@ -215,7 +234,7 @@ export class ModelJobsService {
       engine: request.engine,
       photos: request.photoIds.length,
     });
-    return presentJob(r);
+    return this.present(r);
   }
 
   /**
@@ -237,7 +256,7 @@ export class ModelJobsService {
     if (!r) throw new AppError('This job changed meanwhile. Look at it again.', 409);
     await this.dropFile(job.upload?.path);
     await this.log.write(adminId, 'model_job.cancelled', job.square_item_id, { job: jobId });
-    return presentJob(r);
+    return this.present(r);
   }
 
   /** A failed job goes back in the queue: to look again, or to make again when staff had asked to make it. */
@@ -253,7 +272,57 @@ export class ModelJobsService {
     if (!r) throw new AppError('This job changed meanwhile. Look at it again.', 409);
     await this.dropFile(job.upload?.path);
     await this.log.write(adminId, 'model_job.retried', job.square_item_id, { job: jobId });
-    return presentJob(r);
+    return this.present(r);
+  }
+
+  /**
+   * Staff's "Show on the website" for a made job (A1): this job's model becomes the product's model, replacing whatever is there, through
+   * the same rules as PUT /admin/products/:id/model; `hidden` defaults to false. Only from `made`. The job is locked while the product is
+   * written, so a Start that replaces the job at the same moment cannot delete the file the product now points to.
+   */
+  async use(adminId: string, jobId: string, body: unknown) {
+    const b = (body ?? {}) as Record<string, unknown>;
+    if (b.hidden !== undefined && b.hidden !== null && typeof b.hidden !== 'boolean')
+      throw new AppError('"hidden" must be true or false.');
+    const hidden = b.hidden === true;
+    const r = await this.db.transaction(async (tx) => {
+      const job = await this.db.one<JobRow>(
+        'select * from public.model_jobs where id = $1 for update',
+        [jobId],
+        tx,
+      );
+      if (!job) throw notFound('3D model job');
+      if (job.status !== 'made' || !job.model)
+        throw new AppError('Only a made model can be used on the product.', 409);
+      if (
+        !(await this.db.one(
+          'select 1 from public.catalog_products where square_item_id = $1',
+          [job.square_item_id],
+          tx,
+        ))
+      )
+        throw notFound('Product');
+      await this.models.write(
+        job.square_item_id,
+        {
+          url: job.model.url,
+          kind: modelKind('ai'),
+          label: job.model.label,
+          heightMm: job.model.heightMm,
+          posterUrl: null,
+          hidden,
+        },
+        tx,
+      );
+      return job;
+    });
+    await this.log.write(adminId, 'product.model_set', r.square_item_id, {
+      kind: modelKind('ai'),
+      heightMm: r.model!.heightMm,
+      hidden,
+      job: jobId,
+    });
+    return this.present(r);
   }
 
   // ---- the photo computer ---------------------------------------------------------------------------------------------------------
@@ -350,7 +419,10 @@ export class ModelJobsService {
         const make =
           as.phase === 'make' && next.request
             ? {
-                ...next.request,
+                photoIds: next.request.photoIds,
+                engine: next.request.engine,
+                heightMm: next.request.heightMm,
+                confirmed: next.request.confirmed === true,
                 photos: next.request.photoIds.map((id) => {
                   const p = next.sources?.photos.find((x) => x.id === id);
                   return { id, address: p?.address ?? null, from: p?.from ?? 'web' };
@@ -468,8 +540,9 @@ export class ModelJobsService {
   }
 
   /**
-   * The made model: the file must be in storage at the address it was given, with the size it said. The product's model is then written
-   * through the same rules as staff's PUT /admin/products/:id/model (kind 'ai', the label, the height, hidden), and the job is `made`.
+   * The made model: the file must be in storage at the address it was given, with the size it said. The job is then `made`, and the
+   * product's model is written through the same rules as staff's PUT /admin/products/:id/model (kind 'ai', the label, the height, hidden)
+   * ONLY when the product has no model or its model is hidden: a model shoppers can see stays until staff use this one (`use`).
    */
   async result(tokenId: string, jobId: string, body: unknown) {
     const made = parseResult(body);
@@ -503,11 +576,12 @@ export class ModelJobsService {
       heightMm: made.heightMm,
       seconds: made.seconds,
       bytes: made.bytes,
+      laid: made.laid,
     };
     const who = job.requested_by ?? job.created_by;
     // the size was checked above, outside any transaction; the job is locked and checked again here, so a cancel or a re-claim that landed
     // meanwhile writes nothing to the product
-    await this.db.transaction(async (tx) => {
+    const written = await this.db.transaction(async (tx) => {
       const now = await this.db.one<JobRow>(
         'select * from public.model_jobs where id = $1 for update',
         [jobId],
@@ -524,13 +598,19 @@ export class ModelJobsService {
         ))
       )
         throw notFound('Product');
-      // the same rules as staff's PUT /admin/products/:id/model (ProductModelsService.set), inside this transaction
-      await this.db.exec(
-        `insert into public.product_models (square_item_id, model_url, kind, label, height_mm, poster_url, hidden) values ($1, $2, $3, $4, $5, null, true)
-         on conflict (square_item_id) do update set model_url = excluded.model_url, kind = excluded.kind, label = excluded.label,
-           height_mm = excluded.height_mm, poster_url = excluded.poster_url, hidden = excluded.hidden`,
-        [job.square_item_id, model.url, modelKind('ai'), model.label, model.heightMm],
+      // the same rules as staff's PUT /admin/products/:id/model, inside this transaction; a shown model is left as it is
+      const row = await this.models.write(
+        job.square_item_id,
+        {
+          url: model.url,
+          kind: modelKind('ai'),
+          label: model.label,
+          heightMm: model.heightMm,
+          posterUrl: null,
+          hidden: true,
+        },
         tx,
+        true,
       );
       await this.db.exec(
         `update public.model_jobs set status = 'made', model = $2, error = null, progress = null, step = null, lease_until = null
@@ -538,9 +618,10 @@ export class ModelJobsService {
         [jobId, JSON.stringify(model)],
         tx,
       );
+      return Boolean(row);
     });
     // the person who asked has left the shop: written without a log line of theirs
-    if (who)
+    if (written && who)
       await this.log.write(who, 'product.model_set', job.square_item_id, {
         kind: modelKind('ai'),
         heightMm: model.heightMm,

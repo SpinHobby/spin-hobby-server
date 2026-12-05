@@ -41,7 +41,15 @@ const body = (over: Record<string, unknown> = {}) => ({
   wouldSay: 'Made by AI, guided by 4 photos from maker.example. No part of it is a photograph.',
   engines: [
     { id: 'multi', name: 'Multi-view', photos: 4, ready: true, why: null },
-    { id: 'single', name: 'One photo', photos: 1, ready: true, why: null },
+    {
+      id: 'single',
+      name: 'One photo',
+      photos: 1,
+      ready: true,
+      why: null,
+      wouldSay:
+        'Shape made by AI from 1 photo from maker.example. The front and the back are that site’s photos laid over the shape; the sides are the AI’s guess. It is not a 3D scan.',
+    },
     {
       id: 'big',
       name: 'Big engine',
@@ -137,6 +145,24 @@ describe('what the photo computer sends', () => {
     );
   });
 
+  it('takes each engine’s own sentence and the words staff must agree to, at most 400 characters (A2, A3)', () => {
+    const s = sources({
+      confirm:
+        'These photos are from a shop’s page (ninoma.com), matched by its title. Tick to say they show this exact product.',
+    });
+    expect(s.confirm).toMatch(/^These photos are from a shop’s page \(ninoma\.com\)/);
+    expect(s.engines.find((e) => e.id === 'single')!.wouldSay).toMatch(/^Shape made by AI/);
+    expect(s.engines.find((e) => e.id === 'multi')!.wouldSay).toBeNull();
+    expect(sources().confirm).toBeNull();
+    expect(sources({ confirm: '   ' }).confirm).toBeNull();
+    expect(sources({ confirm: 'x'.repeat(400) }).confirm).toHaveLength(400);
+    expect(() => sources({ confirm: 'x'.repeat(401) })).toThrow(/"confirm" must be at most 400/);
+    expect(() => sources({ confirm: true })).toThrow(/"confirm" must be a sentence/);
+    expect(() =>
+      sources({ engines: [{ id: 'single', photos: 1, ready: true, wouldSay: 'y'.repeat(401) }] }),
+    ).toThrow(/engines\.single\.wouldSay" must be at most 400/);
+  });
+
   it('drops a height it misread rather than losing the search', () => {
     expect(sources({ heightMm: 9000 })).toMatchObject({ heightMm: null, heightFrom: null });
     expect(sources({ heightMm: null })).toMatchObject({ heightMm: null, heightFrom: null });
@@ -170,7 +196,13 @@ describe('what the photo computer sends', () => {
       bytes: 2048,
       sha256: 'ef'.repeat(32),
     });
-    expect(made).toMatchObject({ engine: 'single', seconds: 82, heightMm: null, bytes: 2048 });
+    expect(made).toMatchObject({
+      engine: 'single',
+      seconds: 82,
+      heightMm: null,
+      bytes: 2048,
+      laid: null,
+    });
     expect(() =>
       parseResult({
         url: 'x',
@@ -183,6 +215,27 @@ describe('what the photo computer sends', () => {
       }),
     ).toThrow(/10 to 300/);
   });
+
+  it('reports which real photos were laid over the shape, or null (A3)', () => {
+    const report = (laid: unknown) =>
+      parseResult({
+        url: 'https://files.example/a.glb',
+        label: 'Shape made by AI from 1 photo from maker.example. It is not a 3D scan.',
+        engine: 'single',
+        photoIds: [id(1), id(2)],
+        heightMm: null,
+        seconds: 60,
+        bytes: 2048,
+        sha256: 'ef'.repeat(32),
+        laid,
+      }).laid;
+    expect(report({ front: true, back: true })).toEqual({ front: true, back: true });
+    expect(report({ front: true, back: false, extra: 1 })).toEqual({ front: true, back: false });
+    expect(report(null)).toBeNull();
+    expect(report(undefined)).toBeNull();
+    for (const bad of [{ front: true }, { front: 'yes', back: false }, [true, true], 'both'])
+      expect(() => report(bad), JSON.stringify(bad)).toThrow(/"laid" must be/);
+  });
 });
 
 describe('what staff ask to make', () => {
@@ -193,19 +246,65 @@ describe('what staff ask to make', () => {
       photoIds: [id(1), id(2), id(3)],
       engine: 'multi',
       heightMm: 180,
+      confirmed: false,
     });
     expect(
       parseRequest({ photoIds: [id(1), id(2)], engine: 'multi' }, sources()).heightMm,
     ).toBeNull();
   });
 
-  it('takes exactly 1 photo for a one-photo engine', () => {
-    expect(
-      parseRequest({ photoIds: [id(1)], engine: 'single', heightMm: null }, sources()).photoIds,
-    ).toEqual([id(1)]);
-    expect(() => parseRequest({ photoIds: [id(1), id(2)], engine: 'single' }, sources())).toThrow(
-      /exactly 1 photo/,
+  it('takes a front alone, or a front then one back, for a one-photo engine (A3)', () => {
+    // photo 1 is a front, photo 2 a back, photos 3 to 5 have no side
+    const s = sources({
+      photos: [...[1, 2, 3, 4, 5].map((n) => photo(n)), photo(7, { side: 'front' })],
+    });
+    const ask = (photoIds: string[]) => parseRequest({ photoIds, engine: 'single' }, s);
+    expect(ask([id(1)]).photoIds).toEqual([id(1)]);
+    expect(ask([id(1), id(2)]).photoIds).toEqual([id(1), id(2)]);
+    expect(() => ask([id(2)])).toThrow(/choose a photo of the front first/);
+    expect(() => ask([id(2), id(1)])).toThrow(/choose a photo of the front first/);
+    expect(() => ask([id(3)])).toThrow(/choose a photo of the front first/);
+    expect(() => ask([id(1), id(7)])).toThrow(
+      /second photo for One photo must be a photo of the back/,
     );
+    expect(() => ask([id(1), id(3)])).toThrow(/must be a photo of the back/);
+    expect(() => ask([id(1), id(2), id(3)])).toThrow(
+      /1 photo of the front; you may add 1 photo of the back/,
+    );
+    expect(() => ask([])).toThrow(/1 photo of the front/);
+    expect(() => ask([id(1), id(1)])).toThrow(/only once/);
+    // a back that cannot be used is refused like any other unusable photo
+    const unusableBack = sources({
+      photos: [photo(1), photo(2, { usable: false, why: 'the item is cut off' })],
+      chosen: [id(1)],
+    });
+    expect(() =>
+      parseRequest({ photoIds: [id(1), id(2)], engine: 'single' }, unusableBack),
+    ).toThrow(/cannot be used: the item is cut off/);
+  });
+
+  it('needs staff’s tick when the photos need a person’s word, and keeps it (A2)', () => {
+    const s = sources({
+      confirm:
+        'These photos are from a shop’s page (ninoma.com), matched by its title. Tick to say they show this exact product.',
+    });
+    const ask = (over: Record<string, unknown>) =>
+      parseRequest({ photoIds: [id(1), id(2)], engine: 'multi', ...over }, s);
+    expect(() => ask({})).toThrow(
+      /Tick the box to say these photos show this exact product.*ninoma\.com/,
+    );
+    expect(() => ask({ confirmed: false })).toThrow(/Tick the box/);
+    expect(() => ask({ confirmed: null })).toThrow(/Tick the box/);
+    expect(() => ask({ confirmed: 'yes' })).toThrow(/"confirmed" must be true or false/);
+    expect(ask({ confirmed: true }).confirmed).toBe(true);
+    // no sentence to agree to: Generate needs no tick, and keeps what was sent
+    expect(parseRequest({ photoIds: [id(1), id(2)], engine: 'multi' }, sources()).confirmed).toBe(
+      false,
+    );
+    expect(
+      parseRequest({ photoIds: [id(1), id(2)], engine: 'multi', confirmed: true }, sources())
+        .confirmed,
+    ).toBe(true);
   });
 
   it('refuses when there are not enough photos', () => {

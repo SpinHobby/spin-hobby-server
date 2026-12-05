@@ -101,7 +101,7 @@ export class GleamshelfModelJobsController {
     return { success: true, ...(await this.jobs.upload(tokenId, id, body)) };
   }
 
-  /** The made model, once its file is uploaded: it becomes the product's model, hidden, and the job is `made`. */
+  /** The made model, once its file is uploaded: the job is `made`; it becomes the product's model, hidden, unless the product shows one. */
   @Post(':id/result')
   @HttpCode(200)
   @UseGuards(GleamshelfTokenGuard)

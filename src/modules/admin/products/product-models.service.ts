@@ -1,9 +1,16 @@
 import { Injectable } from '@nestjs/common';
-import { notFound } from '../../../common/errors.js';
-import { Db } from '../../../database/db.service.js';
+import { AppError, notFound } from '../../../common/errors.js';
+import { Db, type Queryable } from '../../../database/db.service.js';
 import type { ProductModelRow } from '../../../database/rows.js';
 import { AdminLog } from '../admin-log.service.js';
-import type { ModelKind } from './product-model.js';
+import {
+  heightMm,
+  modelKind,
+  modelLabel,
+  modelUrl,
+  posterUrl,
+  type ModelKind,
+} from './product-model.js';
 
 /** A product's 3D model as staff see it (shoppers get the same without `hidden`, and only when it is not hidden). */
 export interface StaffProductModel {
@@ -25,6 +32,19 @@ const staffModel = (r: ProductModelRow): StaffProductModel => ({
   hidden: r.hidden,
   updatedAt: r.updated_at,
 });
+
+/** A model to write, checked by the same rules as staff's PUT /admin/products/:id/model (ProductModelDto). */
+export function checkedModel(model: Omit<StaffProductModel, 'updatedAt'>) {
+  if (typeof model.hidden !== 'boolean') throw new AppError('"hidden" must be true or false.');
+  return {
+    url: modelUrl(model.url),
+    kind: modelKind(model.kind),
+    label: modelLabel(model.label),
+    heightMm: heightMm(model.heightMm),
+    posterUrl: posterUrl(model.posterUrl),
+    hidden: model.hidden,
+  };
+}
 
 /**
  * Each product's 3D model (product_models): the address of its model file, what kind of model it is, the sentence shown with it and the
@@ -58,20 +78,37 @@ export class ProductModelsService {
       [itemId],
     );
     if (!product) throw notFound('Product');
-    const row = await this.db.one<ProductModelRow>(
-      `insert into public.product_models (square_item_id, model_url, kind, label, height_mm, poster_url, hidden)
-       values ($1, $2, $3, $4, $5, $6, $7)
-       on conflict (square_item_id) do update set model_url = excluded.model_url, kind = excluded.kind, label = excluded.label,
-         height_mm = excluded.height_mm, poster_url = excluded.poster_url, hidden = excluded.hidden
-       returning *`,
-      [itemId, model.url, model.kind, model.label, model.heightMm, model.posterUrl, model.hidden],
-    );
+    const row = await this.write(itemId, model);
     await this.log.write(adminId, 'product.model_set', itemId, {
       kind: model.kind,
       heightMm: model.heightMm,
       hidden: model.hidden,
     });
     return staffModel(row!);
+  }
+
+  /**
+   * Writes the product's model (checked by `checkedModel`), replacing what is there; with `overHiddenOnly`, only when the product has no
+   * model or its model is hidden (a shown model is left exactly as it is, and null is returned). The product must exist; no log line is
+   * written here. Used by `set` and by the 3D model jobs inside their own transactions.
+   */
+  async write(
+    itemId: string,
+    model: Omit<StaffProductModel, 'updatedAt'>,
+    tx?: Queryable,
+    overHiddenOnly = false,
+  ): Promise<ProductModelRow | null> {
+    const m = checkedModel(model);
+    return this.db.one<ProductModelRow>(
+      `insert into public.product_models (square_item_id, model_url, kind, label, height_mm, poster_url, hidden)
+       values ($1, $2, $3, $4, $5, $6, $7)
+       on conflict (square_item_id) do update set model_url = excluded.model_url, kind = excluded.kind, label = excluded.label,
+         height_mm = excluded.height_mm, poster_url = excluded.poster_url, hidden = excluded.hidden
+       ${overHiddenOnly ? 'where public.product_models.hidden' : ''}
+       returning *`,
+      [itemId, m.url, m.kind, m.label, m.heightMm, m.posterUrl, m.hidden],
+      tx,
+    );
   }
 
   /** Forgets the product's model (the file itself, kept elsewhere, is not touched). */

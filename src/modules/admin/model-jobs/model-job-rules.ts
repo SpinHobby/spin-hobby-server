@@ -79,6 +79,14 @@ const yesNo = (v: unknown, what: string): boolean => {
 };
 const yesNoOrNull = (v: unknown, what: string): boolean | null =>
   v === undefined || v === null ? null : yesNo(v, what);
+/** A sentence of at most `max` characters, or null: a longer one is refused rather than cut, since staff read and act on it. */
+const sentenceOrNull = (v: unknown, max: number, what: string): string | null => {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== 'string') throw new AppError(`"${what}" must be a sentence or null.`);
+  const t = v.replace(/\s+/g, ' ').trim();
+  if ([...t].length > max) throw new AppError(`"${what}" must be at most ${max} characters.`);
+  return t || null;
+};
 
 /** A photo's id within its job: the first 16 hex characters of the picture's sha256. */
 export const PHOTO_ID = /^[0-9a-f]{16}$/;
@@ -118,6 +126,8 @@ export interface ModelEngine {
   photos: number;
   ready: boolean;
   why: string | null;
+  /** The sentence a model from this engine would carry for Gleamshelf's own choice of photos (A3). */
+  wouldSay: string | null;
 }
 export interface ModelSources {
   photos: ModelSourcePhoto[];
@@ -129,7 +139,12 @@ export interface ModelSources {
   engines: ModelEngine[];
   heightMm: number | null;
   heightFrom: string | null;
+  /** Plain words staff must agree to before Generate (photos from a shop's page matched by its title only); null when none (A2). */
+  confirm: string | null;
 }
+
+/** The longest `confirm` and engine `wouldSay` sentence. */
+export const MAX_SENTENCE = 400;
 
 const FROM = ['maker', 'web', 'shop'] as const;
 
@@ -204,6 +219,7 @@ export function parseSources(body: unknown, thumbs: Record<string, string>): Mod
       photos: photosNeeded,
       ready: yesNo(e.ready, `engines.${id}.ready`),
       why: text(e.why, 300),
+      wouldSay: sentenceOrNull(e.wouldSay, MAX_SENTENCE, `engines.${id}.wouldSay`),
     };
   });
   let height: number | null;
@@ -223,6 +239,7 @@ export function parseSources(body: unknown, thumbs: Record<string, string>): Mod
     engines,
     heightMm: height,
     heightFrom: height === null ? null : text(b.heightFrom, 200),
+    confirm: sentenceOrNull(b.confirm, MAX_SENTENCE, 'confirm'),
   };
 }
 
@@ -232,11 +249,15 @@ export interface ModelRequest {
   photoIds: string[];
   engine: string;
   heightMm: number | null;
+  /** Staff ticked the job's `sources.confirm` sentence (false when there was none to tick, or on jobs from before it existed). */
+  confirmed: boolean;
 }
 
 /**
  * Staff's Generate, checked against what the job found: only when it found enough; an engine this photo computer offered as ready; 2 to 6
- * different usable photos of this job (exactly 1 for a one-photo engine); the real height 5 to 3000 mm, or null.
+ * different usable photos of this job, or for a one-photo engine a usable front alone or followed by ONE usable back (the back is laid
+ * over the shape, not used to make it); the real height 5 to 3000 mm, or null; and, when the photos need a person's word
+ * (`sources.confirm`), `confirmed` true.
  */
 export function parseRequest(body: unknown, sources: ModelSources | null): ModelRequest {
   if (!sources?.ready)
@@ -254,13 +275,21 @@ export function parseRequest(body: unknown, sources: ModelSources | null): Model
     throw new AppError(
       `${engine.name} is not ready on the photo computer${engine.why ? `: ${engine.why}` : '.'}`,
     );
+  if (b.confirmed !== undefined && b.confirmed !== null && typeof b.confirmed !== 'boolean')
+    throw new AppError('"confirmed" must be true or false.');
+  const confirmed = b.confirmed === true;
+  if (sources.confirm && !confirmed)
+    throw new AppError(
+      `Tick the box to say these photos show this exact product, then press Generate: ${sources.confirm}`,
+    );
   if (!Array.isArray(b.photoIds)) throw new AppError('Choose the photos to make the model from.');
   const ids = b.photoIds as unknown[];
-  const [min, max] = engine.photos === 1 ? [1, 1] : [MIN_CHOSEN, MAX_CHOSEN];
+  const one = engine.photos === 1;
+  const [min, max] = one ? [1, 2] : [MIN_CHOSEN, MAX_CHOSEN];
   if (ids.length < min || ids.length > max)
     throw new AppError(
-      min === max
-        ? `${engine.name} makes a model from exactly 1 photo.`
+      one
+        ? `${engine.name} makes a model from 1 photo of the front; you may add 1 photo of the back to lay over it.`
         : `Choose ${min} to ${max} photos.`,
     );
   const photoIds = ids.map(photoId);
@@ -274,7 +303,18 @@ export function parseRequest(body: unknown, sources: ModelSources | null): Model
         `Photo ${id} cannot be used${photo.why ? `: ${photo.why}` : '.'} Choose another.`,
       );
   }
-  return { photoIds, engine: engine.id, heightMm: heightMm(b.heightMm) };
+  if (one) {
+    const side = (i: number) => sources.photos.find((p) => p.id === photoIds[i])?.side;
+    if (side(0) !== 'front')
+      throw new AppError(
+        `${engine.name} makes the shape from a photo of the front: choose a photo of the front first.`,
+      );
+    if (photoIds.length === 2 && side(1) !== 'back')
+      throw new AppError(
+        `The second photo for ${engine.name} must be a photo of the back (it is laid over the back of the shape).`,
+      );
+  }
+  return { photoIds, engine: engine.id, heightMm: heightMm(b.heightMm), confirmed };
 }
 
 // ---- the made model -----------------------------------------------------------------------------------------------------------------
@@ -300,6 +340,18 @@ export interface MadeModel {
   heightMm: number | null;
   seconds: number;
   bytes: number;
+  /** Which real photos were laid over the shape (the "photo skin"); null when none was (A3). */
+  laid: { front: boolean; back: boolean } | null;
+  /** Worked out when the job is read, never stored: the product's stored model is this one (the same url) (A1). */
+  onProduct?: boolean;
+}
+
+function laidOrNull(v: unknown): MadeModel['laid'] {
+  if (v === undefined || v === null) return null;
+  const l = v as Record<string, unknown>;
+  if (typeof v !== 'object' || typeof l.front !== 'boolean' || typeof l.back !== 'boolean')
+    throw new AppError('"laid" must be { front: true or false, back: true or false } or null.');
+  return { front: l.front, back: l.back };
 }
 
 /** The photo computer's report of the model it made and uploaded; the file itself is checked by the service. */
@@ -320,6 +372,7 @@ export function parseResult(body: unknown): MadeModel & { sha256: string } {
     heightMm: heightMm(b.heightMm),
     seconds: Math.round(seconds),
     bytes,
+    laid: laidOrNull(b.laid),
     sha256,
   };
 }

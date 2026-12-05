@@ -5,6 +5,7 @@ import sharp from 'sharp';
 import { createHash } from 'node:crypto';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { ModelFiles } from '../../src/modules/admin/model-jobs/model-files.js';
+import { seedProduct } from '../support/harness.js';
 import { ORIGIN, startShop } from '../support/shop.js';
 
 /**
@@ -41,9 +42,20 @@ type Job = {
   progress: number | null;
   step: string | null;
   error: string | null;
-  sources: { photos: { id: string; thumbUrl: string }[]; ready: boolean } | null;
-  request: unknown;
-  model: { url: string; label: string; bytes: number } | null;
+  sources: {
+    photos: { id: string; thumbUrl: string }[];
+    ready: boolean;
+    confirm: string | null;
+    engines: { id: string; wouldSay: string | null }[];
+  } | null;
+  request: { photoIds: string[]; engine: string; confirmed: boolean } | null;
+  model: {
+    url: string;
+    label: string;
+    bytes: number;
+    laid: { front: boolean; back: boolean } | null;
+    onProduct: boolean;
+  } | null;
 };
 type Claimed = {
   id: string;
@@ -53,6 +65,7 @@ type Claimed = {
     photoIds: string[];
     engine: string;
     heightMm: number | null;
+    confirmed: boolean;
     photos: { id: string; address: string | null; from: string }[];
   } | null;
 };
@@ -172,14 +185,19 @@ const found = (thumbs: string[], over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-/** Takes a queued job through finding: progress, three small copies, then what it found. */
-async function find(pc: PhotoComputer, over: Record<string, unknown> = {}) {
+/** Takes a queued job through finding: progress, three small copies, then what it found (`over` may be worked out from the copies). */
+async function find(
+  pc: PhotoComputer,
+  over: Record<string, unknown> | ((thumbs: string[]) => Record<string, unknown>) = {},
+) {
   const job = (await pc.claim())!;
   expect(job.phase).toBe('find');
   await pc.progress(job.id, 30).expect(200);
   const thumbs: string[] = [];
   for (const n of [1, 2, 3]) thumbs.push(await pc.thumbOk(job.id, pid(n)));
-  await pc.sources(job.id, found(thumbs, over)).expect(200);
+  await pc
+    .sources(job.id, found(thumbs, typeof over === 'function' ? over(thumbs) : over))
+    .expect(200);
   return { job, thumbs };
 }
 
@@ -216,7 +234,7 @@ describe('3D model jobs', () => {
       .get('/admin/products/FIG1/model-job')
       .set({ Authorization: shopper.auth })
       .expect(403);
-    for (const what of ['generate', 'cancel', 'retry']) {
+    for (const what of ['generate', 'cancel', 'retry', 'use']) {
       await http.post(`/admin/model-jobs/${id}/${what}`).expect(401);
       await http
         .post(`/admin/model-jobs/${id}/${what}`)
@@ -326,7 +344,8 @@ describe('3D model jobs', () => {
     const cases: [unknown, RegExp][] = [
       [{ photoIds: [pid(1)], engine: 'magic' }, /single, multi/],
       [{ photoIds: [pid(1), pid(2)], engine: 'multi' }, /not ready.*bigger graphics card/],
-      [{ photoIds: [pid(1), pid(2)], engine: 'single' }, /exactly 1 photo/],
+      [{ photoIds: [pid(2), pid(1)], engine: 'single' }, /photo of the front first/],
+      [{ photoIds: [pid(1), pid(2), pid(3)], engine: 'single' }, /1 photo of the back/],
       [{ photoIds: [pid(3)], engine: 'single' }, /cannot be used: a scene/],
       [{ photoIds: [pid(9)], engine: 'single' }, /not one of the photos/],
       [{ photoIds: [pid(1)], engine: 'single', heightMm: 4 }, /5 to 3000/],
@@ -348,7 +367,7 @@ describe('3D model jobs', () => {
     }).expect(200);
     expect(res.body.job).toMatchObject({
       status: 'make_queued',
-      request: { photoIds: [pid(1)], engine: 'single', heightMm: 180 },
+      request: { photoIds: [pid(1)], engine: 'single', heightMm: 180, confirmed: false },
     });
     await generate(before.id, { photoIds: [pid(1)], engine: 'single' }).expect(409);
 
@@ -360,6 +379,7 @@ describe('3D model jobs', () => {
         photoIds: [pid(1)],
         engine: 'single',
         heightMm: 180,
+        confirmed: false,
         photos: [{ id: pid(1), address: 'https://maker.example/items/1.jpg', from: 'maker' }],
       },
     });
@@ -421,7 +441,7 @@ describe('3D model jobs', () => {
     expect(made).toMatchObject({
       status: 'made',
       progress: null,
-      model: { url: up.url, label: LABEL, bytes: GLB.length },
+      model: { url: up.url, label: LABEL, bytes: GLB.length, laid: null, onProduct: true },
     });
     // a website on this computer can load the file
     const file = await http.get(new URL(up.url).pathname).set('Origin', ORIGIN).expect(200);
@@ -679,5 +699,253 @@ describe('3D model jobs: races, files and limits', () => {
       [job.id],
     );
     expect(kept.rows[0].n).toBe(28);
+  });
+});
+
+describe('3D model jobs: a shown model is kept, the tick, and the back photo (contract amendments A1 to A3)', () => {
+  let pc3: PhotoComputer;
+  const BOX = {
+    url: 'https://files.example/box-model.glb',
+    kind: 'box',
+    label: 'Built from photos of the box’s faces.',
+    heightMm: 200,
+    posterUrl: null,
+  };
+  const ONE_SKIN =
+    'Shape made by AI from 1 photo from maker.example. The front and the back are that site’s photos laid over the shape; the sides are the AI’s guess. It is not a 3D scan.';
+  const CONFIRM =
+    'These photos are from a shop’s page (ninoma.com), matched by its title. Tick to say they show this exact product.';
+  const use = (jobId: string, body: unknown = {}) =>
+    http
+      .post(`/admin/model-jobs/${jobId}/use`)
+      .set(asStaff)
+      .send(body as object);
+  const staffModel = async (id: string) =>
+    (await http.get(`/admin/products/${id}/model`).set(asStaff).expect(200)).body.model as {
+      url: string;
+      kind: string;
+      label: string;
+      hidden: boolean;
+    } | null;
+  const setModel = (id: string, hidden: boolean) =>
+    http
+      .put(`/admin/products/${id}/model`)
+      .set(asStaff)
+      .send({ ...BOX, hidden })
+      .expect(200);
+  const fileThere = (url: string) => http.get(new URL(url).pathname);
+
+  /** Start, find, Generate, claim, upload and report: a made job of the product, and the claimed job the photo computer was given. */
+  async function make(
+    product: string,
+    o: {
+      photoIds?: string[];
+      laid?: unknown;
+      generate?: Record<string, unknown>;
+      sources?: Parameters<typeof find>[1];
+    } = {},
+  ) {
+    const photoIds = o.photoIds ?? [pid(1)];
+    await start(product).expect(200);
+    const { job } = await find(pc3, o.sources ?? {});
+    const asked = await generate(job.id, { photoIds, engine: 'single', ...o.generate });
+    expect(asked.status, asked.body.error).toBe(200);
+    const claimed = (await pc3.claim())!;
+    expect(claimed).toMatchObject({ id: job.id, phase: 'make' });
+    const up = (await pc3.upload(job.id).expect(200)).body as { uploadUrl: string; url: string };
+    await put(up.uploadUrl).expect(200);
+    await pc3
+      .result(job.id, {
+        url: up.url,
+        photoIds,
+        label: ONE_SKIN,
+        ...(o.laid === undefined ? {} : { laid: o.laid }),
+      })
+      .expect(200);
+    return { claimed, url: up.url, job: (await read(product))! };
+  }
+
+  it('keeps a shown box model at made; Use puts the new model on the product, shown unless asked hidden', async () => {
+    pc3 = await photoComputer('Third Mac');
+    for (const id of ['MDL1', 'MDL2', 'MDL3'])
+      await seedProduct(pglite, {
+        id,
+        name: `Model test ${id}`,
+        category: 'Keychains',
+        priceCents: 1500,
+      });
+    await setModel('MDL1', false);
+
+    const { job, url, claimed } = await make('MDL1', {
+      photoIds: [pid(1), pid(2)],
+      laid: { front: true, back: true },
+    });
+    // the photo computer was given the front then the back; no tick was needed
+    expect(claimed.make).toMatchObject({ photoIds: [pid(1), pid(2)], confirmed: false });
+    expect(job).toMatchObject({
+      status: 'made',
+      request: { photoIds: [pid(1), pid(2)], engine: 'single', confirmed: false },
+      model: { url, label: ONE_SKIN, laid: { front: true, back: true }, onProduct: false },
+    });
+    // the box model shoppers see is exactly as it was
+    expect(await staffModel('MDL1')).toMatchObject({ ...BOX, hidden: false });
+    expect((await onPage('MDL1')).model).toMatchObject({ url: BOX.url, kind: 'box' });
+
+    // refused: a hidden that is not true or false, a job that is not a job
+    expect((await use(job.id, { hidden: 'no' }).expect(400)).body.error).toMatch(
+      /"hidden" must be true or false/,
+    );
+    await use('00000000-0000-4000-8000-000000000000').expect(404);
+    await use('not-a-uuid').expect(400);
+    expect(await staffModel('MDL1')).toMatchObject({ url: BOX.url });
+
+    // Use: the job's model replaces the box model and is shown
+    const used = await use(job.id).expect(200);
+    expect(used.body).toMatchObject({
+      success: true,
+      job: { id: job.id, status: 'made', model: { url, onProduct: true } },
+    });
+    expect(await staffModel('MDL1')).toMatchObject({
+      url,
+      kind: 'ai',
+      label: ONE_SKIN,
+      heightMm: 180,
+      hidden: false,
+    });
+    expect((await onPage('MDL1')).model).toMatchObject({ url, kind: 'ai', label: ONE_SKIN });
+    // Use with hidden: kept, not shown
+    await use(job.id, { hidden: true }).expect(200);
+    expect(await staffModel('MDL1')).toMatchObject({ url, hidden: true });
+    expect((await onPage('MDL1')).model).toBeUndefined();
+    await use(job.id, { hidden: false }).expect(200);
+    expect((await read('MDL1'))!.model!.onProduct).toBe(true);
+    // a model put back by hand is no longer this job's
+    await setModel('MDL1', false);
+    expect((await read('MDL1'))!.model!.onProduct).toBe(false);
+    await use(job.id).expect(200);
+  });
+
+  it('writes the made model, hidden, when the product has no model or a hidden one', async () => {
+    const none = await make('MDL2');
+    expect(none.job.model).toMatchObject({ url: none.url, laid: null, onProduct: true });
+    expect(await staffModel('MDL2')).toMatchObject({ url: none.url, kind: 'ai', hidden: true });
+
+    await setModel('MDL3', true);
+    const hidden = await make('MDL3', { laid: { front: true, back: false } });
+    expect(hidden.job.model).toMatchObject({ laid: { front: true, back: false }, onProduct: true });
+    expect(await staffModel('MDL3')).toMatchObject({
+      url: hidden.url,
+      kind: 'ai',
+      label: ONE_SKIN,
+      hidden: true,
+    });
+    expect((await onPage('MDL3')).model).toBeUndefined();
+  });
+
+  it('refuses Use for a job that is not made', async () => {
+    await start('MDL2').expect(200);
+    const queued = (await read('MDL2'))!;
+    expect((await use(queued.id).expect(409)).body.error).toMatch(/Only a made model/);
+    await find(pc3);
+    await use(queued.id).expect(409); // found
+    await generate(queued.id, { photoIds: [pid(1)], engine: 'single' }).expect(200);
+    await use(queued.id).expect(409); // make_queued
+    expect((await pc3.claim())!.id).toBe(queued.id);
+    await use(queued.id).expect(409); // making
+    await http.post(`/admin/model-jobs/${queued.id}/cancel`).set(asStaff).expect(200);
+    await use(queued.id).expect(409); // cancelled
+    // the made model of the replaced job is still the product's
+    expect(await staffModel('MDL2')).toMatchObject({ kind: 'ai', hidden: true });
+  });
+
+  it('leaves the product unchanged when a cancel lands while the result is checked, and deletes that make’s file', async () => {
+    const before = await staffModel('MDL3');
+    await start('MDL3').expect(200);
+    const { job } = await find(pc3);
+    await generate(job.id, { photoIds: [pid(1)], engine: 'single' }).expect(200);
+    expect((await pc3.claim())!.id).toBe(job.id);
+    const up = (await pc3.upload(job.id).expect(200)).body as { uploadUrl: string; url: string };
+    await put(up.uploadUrl).expect(200);
+    const files = shop.app.get(ModelFiles);
+    const size = files.size.bind(files);
+    const spy = vi.spyOn(files, 'size').mockImplementationOnce(async (path: string) => {
+      await http.post(`/admin/model-jobs/${job.id}/cancel`).set(asStaff).expect(200);
+      return size(path);
+    });
+    await pc3.result(job.id, { url: up.url, label: ONE_SKIN }).expect(409);
+    spy.mockRestore();
+    expect((await read('MDL3'))!).toMatchObject({ status: 'cancelled', model: null });
+    // the product's hidden model (which a made job would have replaced) is untouched
+    expect(await staffModel('MDL3')).toEqual(before);
+    await fileThere(up.url).expect(404);
+  });
+
+  it('deletes the file of a made model that is not on the product when Start replaces its job', async () => {
+    // MDL1 shows the model of the job made in the first test
+    const shown = (await read('MDL1'))!;
+    expect(shown.model!.onProduct).toBe(true);
+    const second = await make('MDL1');
+    expect(second.job.model!.onProduct).toBe(false);
+    expect(await staffModel('MDL1')).toMatchObject({ url: shown.model!.url, hidden: false });
+    await fileThere(second.url).expect(200);
+    await start('MDL1').expect(200);
+    await fileThere(second.url).expect(404);
+    // the shown model's file is kept
+    await fileThere(shown.model!.url).expect(200);
+    await http
+      .post(`/admin/model-jobs/${(await read('MDL1'))!.id}/cancel`)
+      .set(asStaff)
+      .expect(200);
+  });
+
+  it('needs staff’s tick before Generate when the photos were matched by a shop page’s title, and passes it on', async () => {
+    const engines = (found([]).engines as Record<string, unknown>[]).map((e) =>
+      e.id === 'single' ? { ...e, wouldSay: ONE_SKIN } : e,
+    );
+    await start('MDL2').expect(200);
+    const { job } = await find(pc3, { confirm: CONFIRM, engines });
+    const seen = (await read('MDL2'))!;
+    expect(seen.sources).toMatchObject({ ready: true, confirm: CONFIRM });
+    expect(seen.sources!.engines).toEqual([
+      expect.objectContaining({ id: 'single', wouldSay: ONE_SKIN }),
+      expect.objectContaining({ id: 'multi', wouldSay: null }),
+    ]);
+    for (const confirmed of [undefined, false, null]) {
+      const res = await generate(job.id, {
+        photoIds: [pid(1)],
+        engine: 'single',
+        confirmed,
+      }).expect(400);
+      expect(res.body.error).toMatch(/Tick the box to say these photos show this exact product/);
+    }
+    expect((await read('MDL2'))!.status).toBe('found');
+    const ok = await generate(job.id, {
+      photoIds: [pid(1)],
+      engine: 'single',
+      confirmed: true,
+    }).expect(200);
+    expect(ok.body.job.request).toMatchObject({ confirmed: true });
+    expect((await pc3.claim())!.make).toMatchObject({ photoIds: [pid(1)], confirmed: true });
+    await http.post(`/admin/model-jobs/${job.id}/cancel`).set(asStaff).expect(200);
+  });
+
+  it('takes a front, or a front then one back, for a one-photo engine, and nothing else', async () => {
+    await start('MDL2').expect(200);
+    // photo 3 is a second, usable front
+    const { job } = await find(pc3, (thumbs) => ({
+      photos: [photo(1, thumbs[0]), photo(2, thumbs[1]), photo(3, thumbs[2], { side: 'front' })],
+    }));
+    const cases: [string[], RegExp][] = [
+      [[pid(2)], /photo of the front first/],
+      [[pid(2), pid(1)], /photo of the front first/],
+      [[pid(1), pid(3)], /second photo for One photo must be a photo of the back/],
+      [[pid(1), pid(2), pid(3)], /1 photo of the front; you may add 1 photo of the back/],
+    ];
+    for (const [photoIds, message] of cases) {
+      const res = await generate(job.id, { photoIds, engine: 'single' }).expect(400);
+      expect(res.body.error, photoIds.join(',')).toMatch(message);
+    }
+    await generate(job.id, { photoIds: [pid(3), pid(2)], engine: 'single' }).expect(200);
+    expect((await read('MDL2'))!.request).toMatchObject({ photoIds: [pid(3), pid(2)] });
   });
 });
