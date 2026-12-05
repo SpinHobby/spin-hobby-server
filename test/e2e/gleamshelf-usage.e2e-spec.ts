@@ -1,0 +1,292 @@
+import { afterAll, describe, expect, it } from 'vitest';
+import { RateLimitGuard } from '../../src/common/guards/rate-limit.guard.js';
+import { startShop } from '../support/shop.js';
+
+const PUBLISH = 'publish-key-for-the-tests-0123456789';
+process.env.GLEAMSHELF_PUBLISH_KEY = PUBLISH;
+const shop = await startShop();
+afterAll(() => shop.close());
+const { http, owner, staff, shopper, pglite } = shop;
+const asUs = { 'x-gleamshelf-publish-key': PUBLISH };
+
+const DAY = 86_400_000;
+/** The Monday of the week `weeksAgo` weeks before this one, as YYYY-MM-DD. */
+const monday = (weeksAgo = 0) => {
+  const now = new Date();
+  const d = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const back = (new Date(d).getUTCDay() + 6) % 7;
+  return new Date(d - back * DAY - weeksAgo * 7 * DAY).toISOString().slice(0, 10);
+};
+const week = (over: Record<string, unknown> = {}) => ({
+  week: monday(),
+  appVersion: '2026.12.04.1200-abc1234',
+  listings: 12,
+  photos: 40,
+  draftsSent: 9,
+  models: 1,
+  medianSecondsPerListing: 95,
+  ...over,
+});
+
+const newKey = async (name: string) =>
+  (await http.post('/gleamshelf/updates/keys').set(asUs).send({ shop: name }).expect(201)).body
+    .key as string;
+const keyA = await newKey('Spin Hobby');
+const keyB = await newKey('Corner Cards');
+const app = (key: string) => ({ Authorization: `Bearer ${key}` });
+
+const signup = (over: Record<string, unknown> = {}) => ({
+  email: 'Owner@Corner-Cards.example',
+  shopName: 'Corner Cards',
+  sells: 'Trading cards and keychains',
+  computer: 'windows',
+  consent: true,
+  ...over,
+});
+
+describe('Weekly counts from Gleamshelf apps', () => {
+  it('takes a week only with a real, unrevoked key', async () => {
+    await http.post('/gleamshelf/updates/usage').send(week()).expect(401);
+    await http.post('/gleamshelf/updates/usage').set(app('gsu_wrong')).send(week()).expect(401);
+    await http
+      .post('/gleamshelf/updates/usage')
+      .set(app(owner.auth.slice(7)))
+      .send(week())
+      .expect(401);
+  });
+
+  it('refuses anything that is not a count, or a week that is not a recent Monday', async () => {
+    const bad = [
+      { listings: -1 },
+      { listings: 1.5 },
+      { listings: '12' },
+      { photos: 500_001 },
+      { models: null },
+      { medianSecondsPerListing: 86_401 },
+      { draftsSent: undefined },
+      { week: '2026-12-01' }, // a Tuesday
+      { week: '2026-02-30' },
+      { week: 'last week' },
+      { week: monday(60) }, // more than a year ago
+      { week: monday(-3) }, // weeks ahead
+      { appVersion: 'Gleamshelf for Spin Hobby' },
+      { appVersion: '' },
+    ];
+    for (const over of bad) {
+      const res = await http.post('/gleamshelf/updates/usage').set(app(keyA)).send(week(over));
+      expect(res.status, JSON.stringify(over)).toBe(400);
+    }
+    expect((await pglite.query('select * from public.gleamshelf_usage_reports')).rows).toEqual([]);
+  });
+
+  it('keeps one row per shop per week: a later report for the same week replaces it', async () => {
+    const res = await http.post('/gleamshelf/updates/usage').set(app(keyA)).send(week());
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ saved: true, week: monday() });
+    await http
+      .post('/gleamshelf/updates/usage')
+      .set(app(keyA))
+      .send(week({ listings: 15, photos: 50, note: 'a title that must not be kept' }))
+      .expect(200);
+    const rows = await pglite.query<Record<string, unknown>>(
+      'select listings, photos from public.gleamshelf_usage_reports',
+    );
+    expect(rows.rows).toEqual([{ listings: 15, photos: 50 }]);
+    const columns = await pglite.query<{ column_name: string }>(
+      "select column_name from information_schema.columns where table_name = 'gleamshelf_usage_reports'",
+    );
+    expect(columns.rows.map((c) => c.column_name)).not.toContain('note');
+  });
+
+  it('gives the owner, and only the owner, the shops and totals per week', async () => {
+    await http
+      .post('/gleamshelf/updates/usage')
+      .set(app(keyB))
+      .send(
+        week({ listings: 3, photos: 6, draftsSent: 0, models: 0, medianSecondsPerListing: 205 }),
+      )
+      .expect(200);
+    await http
+      .post('/gleamshelf/updates/usage')
+      .set(app(keyB))
+      .send(week({ week: monday(1), listings: 0, photos: 2, medianSecondsPerListing: null }))
+      .expect(200);
+
+    await http.get('/gleamshelf/updates/usage').expect(401);
+    await http.get('/gleamshelf/updates/usage').set('Authorization', shopper.auth).expect(403);
+    await http.get('/gleamshelf/updates/usage').set('Authorization', staff.auth).expect(403);
+    await http.get('/gleamshelf/updates/usage').set(app(keyA)).expect(401);
+    const res = await http
+      .get('/gleamshelf/updates/usage')
+      .set('Authorization', owner.auth)
+      .expect(200);
+    expect(res.body).toEqual([
+      {
+        week: monday(),
+        shops: 2,
+        shopNames: ['Corner Cards', 'Spin Hobby'],
+        listings: 18,
+        photos: 56,
+        draftsSent: 9,
+        models: 1,
+        medianSecondsPerListing: 150,
+      },
+      {
+        week: monday(1),
+        shops: 1,
+        shopNames: ['Corner Cards'],
+        listings: 0,
+        photos: 2,
+        draftsSent: 9,
+        models: 1,
+        medianSecondsPerListing: null,
+      },
+    ]);
+    const one = await http
+      .get('/gleamshelf/updates/usage?weeks=1')
+      .set('Authorization', owner.auth)
+      .expect(200);
+    expect(one.body).toHaveLength(1);
+  });
+
+  it('stops taking reports from a revoked key', async () => {
+    const keys = (await http.get('/gleamshelf/updates/keys').set(asUs)).body as {
+      id: string;
+      shop: string;
+    }[];
+    const corner = keys.find((k) => k.shop === 'Corner Cards')!;
+    await http.delete(`/gleamshelf/updates/keys/${corner.id}`).set(asUs).expect(200);
+    await http.post('/gleamshelf/updates/usage').set(app(keyB)).send(week()).expect(401);
+  });
+});
+
+describe('Sign-ups from gleamshelf.com', () => {
+  it('keeps a sign-up with the consent words, and sends no email', async () => {
+    const res = await http.post('/gleamshelf/signups').send(signup()).expect(200);
+    expect(res.body).toEqual({ saved: true });
+    const rows = await pglite.query<Record<string, unknown>>(
+      'select email, shop_name, sells, computer, consent_text from public.gleamshelf_signups',
+    );
+    expect(rows.rows).toEqual([
+      {
+        email: 'owner@corner-cards.example',
+        shop_name: 'Corner Cards',
+        sells: 'Trading cards and keychains',
+        computer: 'windows',
+        consent_text: 'Email me the download and news about Gleamshelf. You can stop any time.',
+      },
+    ]);
+    const mail = await pglite.query('select * from public.email_queue');
+    expect(mail.rows).toEqual([]);
+  });
+
+  it('keeps the Japanese words for a sign-up from the Japanese form', async () => {
+    await http
+      .post('/gleamshelf/signups')
+      .send(signup({ email: 'owner@mise.example', shopName: '店', lang: 'ja' }))
+      .expect(200);
+    const rows = await pglite.query<Record<string, unknown>>(
+      "select consent_text from public.gleamshelf_signups where email = 'owner@mise.example'",
+    );
+    expect(rows.rows).toEqual([
+      {
+        consent_text:
+          'ダウンロードと Gleamshelf のお知らせをメールで受け取る。いつでも止められます。',
+      },
+    ]);
+    await pglite.query("delete from public.gleamshelf_signups where email = 'owner@mise.example'");
+  });
+
+  it('replaces a sign-up from the same address instead of adding another', async () => {
+    await http
+      .post('/gleamshelf/signups')
+      .send(
+        signup({
+          email: 'owner@corner-cards.example',
+          computer: 'both',
+          shopName: 'Corner Cards & Co',
+        }),
+      )
+      .expect(200);
+    const rows = await pglite.query<Record<string, unknown>>(
+      'select shop_name, computer from public.gleamshelf_signups',
+    );
+    expect(rows.rows).toEqual([{ shop_name: 'Corner Cards & Co', computer: 'both' }]);
+  });
+
+  it('refuses a form without the ticked box, a bad address, an unknown computer or overlong text', async () => {
+    const bad = [
+      { consent: false },
+      { consent: 'true' },
+      { consent: undefined },
+      { email: 'not an address' },
+      { computer: 'linux' },
+      { lang: 'fr' },
+      { lang: 'constructor' },
+      { shopName: '' },
+      { shopName: 'x'.repeat(121) },
+      { sells: 'x'.repeat(201) },
+    ];
+    for (const over of bad) {
+      const res = await http
+        .post('/gleamshelf/signups')
+        .send(signup({ email: 'new@shop.example', ...over }));
+      expect(res.status, JSON.stringify(over)).toBe(400);
+    }
+    const count = await pglite.query<{ n: number }>(
+      'select count(*)::int as n from public.gleamshelf_signups',
+    );
+    expect(count.rows[0].n).toBe(1);
+  });
+
+  it('lets only the owner read the list', async () => {
+    await http.get('/gleamshelf/signups').expect(401);
+    await http.get('/gleamshelf/signups').set('Authorization', shopper.auth).expect(403);
+    await http.get('/gleamshelf/signups').set('Authorization', staff.auth).expect(403);
+    const res = await http.get('/gleamshelf/signups').set('Authorization', owner.auth).expect(200);
+    expect(res.body).toEqual([
+      expect.objectContaining({
+        email: 'owner@corner-cards.example',
+        shopName: 'Corner Cards & Co',
+        computer: 'both',
+      }),
+    ]);
+  });
+
+  it('answers gleamshelf.com on the sign-up form only', async () => {
+    const site = { Origin: 'https://gleamshelf.com' };
+    const ok = await http.post('/gleamshelf/signups').set(site).send(signup()).expect(200);
+    expect(ok.headers['access-control-allow-origin']).toBe('https://gleamshelf.com');
+    const preflight = await http
+      .options('/gleamshelf/signups')
+      .set({ ...site, 'Access-Control-Request-Method': 'POST' });
+    expect(preflight.status).toBe(204);
+    await http.get('/products').set(site).expect(403);
+    await http.get('/gleamshelf/updates/usage').set(site).expect(403);
+    await http
+      .post('/gleamshelf/signups')
+      .set({ Origin: 'https://evil.example' })
+      .send(signup())
+      .expect(403);
+  });
+
+  it('limits sign-ups to 5 an hour per address', async () => {
+    const guard = shop.app.get(RateLimitGuard);
+    process.env.THROTTLE_DISABLED = 'false';
+    guard.reset();
+    try {
+      for (let i = 0; i < 5; i++)
+        await http
+          .post('/gleamshelf/signups')
+          .send(signup({ email: `shop${i}@example.com` }))
+          .expect(200);
+      await http
+        .post('/gleamshelf/signups')
+        .send(signup({ email: 'shop6@example.com' }))
+        .expect(429);
+    } finally {
+      process.env.THROTTLE_DISABLED = 'true';
+      guard.reset();
+    }
+  });
+});

@@ -7,6 +7,9 @@ import { GleamshelfUpdatesService } from './gleamshelf-updates.service.js';
 
 export const PUBLISH_HEADER = 'x-gleamshelf-publish-key';
 
+/** The request of an app that showed a real key: which key, so its reports are kept under it. */
+export type KeyedRequest = Request & { gleamshelfKeyId?: string };
+
 const bearer = (req: Request) => {
   const header = req.headers.authorization ?? '';
   return header.startsWith('Bearer ') ? header.slice(7).trim() : '';
@@ -18,8 +21,11 @@ export class UpdateKeyGuard implements CanActivate {
   constructor(private readonly updates: GleamshelfUpdatesService) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const key = bearer(context.switchToHttp().getRequest<Request>());
-    if (!key || !(await this.updates.authenticate(key))) throw unauthorized();
+    const req = context.switchToHttp().getRequest<KeyedRequest>();
+    const key = bearer(req);
+    const found = key ? await this.updates.authenticate(key) : null;
+    if (!found) throw unauthorized();
+    req.gleamshelfKeyId = found.id;
     return true;
   }
 }

@@ -4,7 +4,12 @@ import type { NextFunction, Request, Response } from 'express';
 import helmet from 'helmet';
 import { requestContext } from './common/middleware/request-context.js';
 import { AppValidationPipe } from './common/validation/validation.pipe.js';
-import { apiPrefix, isProduction, originAllowed } from './config/app.config.js';
+import {
+  apiPrefix,
+  gleamshelfSiteOrigin,
+  isProduction,
+  originAllowed,
+} from './config/app.config.js';
 import { localUploadDir } from './config/storage.config.js';
 
 /** Shared by main.ts and the e2e tests so both run the exact same HTTP stack. */
@@ -18,11 +23,18 @@ export function configureApp(app: INestApplication) {
   const localDev = !isProduction();
   const allowed = (origin: string) =>
     originAllowed(origin) ||
+    gleamshelfSiteOrigin(origin) ||
     (localDev && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin));
+  // The Gleamshelf website may only reach its sign-up form (the post and the browser's preflight for it).
   // Browsers on unknown origins are refused outright (requests without an Origin header, like webhooks, pass).
   app.use((req: Request, res: Response, next: NextFunction) => {
     const origin = req.headers.origin;
-    if (origin && !allowed(origin)) {
+    const wrongRoute =
+      origin &&
+      gleamshelfSiteOrigin(origin) &&
+      !originAllowed(origin) &&
+      !/\/gleamshelf\/signups\/?$/.test(req.path);
+    if (origin && (!allowed(origin) || wrongRoute)) {
       res.status(403).json({ success: false, error: 'Origin is not allowed.' });
       return;
     }
