@@ -72,12 +72,13 @@ export const COMPUTERS = ['mac', 'windows', 'both'] as const;
 export type Computer = (typeof COMPUTERS)[number];
 
 /**
- * The words of the box on gleamshelf.com's sign-up form, in each language the form is shown in. Keep apps/web's copy (SIGNUP_WORDS in
- * apps/web/src/Signup.tsx) in step: the row stores the words the person saw, picked by the form's `lang`.
+ * The words of the news box on gleamshelf.com's sign-up form (not pre-ticked, and not needed to get the download), in each language the
+ * form is shown in. Keep apps/web's copy (SIGNUP_WORDS in apps/web/src/Signup.tsx) in step: a row with news stores the words the person
+ * ticked, picked by the form's `lang`.
  */
 export const SIGNUP_CONSENT = {
-  en: 'Email me the download and news about Gleamshelf. You can stop any time.',
-  ja: 'ダウンロードと Gleamshelf のお知らせをメールで受け取る。いつでも止められます。',
+  en: 'Also email me news about Gleamshelf. You can stop any time.',
+  ja: 'Gleamshelf のお知らせもメールで受け取る。いつでも止められます。',
 } as const;
 export type SignupLang = keyof typeof SIGNUP_CONSENT;
 
@@ -99,11 +100,13 @@ export class SignupDto {
   })
   computer!: Computer;
 
+  /** The person ticked the news box. Asking for the download never needs it; left out is false. */
   @Rule((v) => {
-    if (v !== true) throw new AppError('Tick the box so we can email you the download.');
+    if (v === undefined || v === null) return false;
+    if (typeof v !== 'boolean') throw new AppError('"news" must be true or false.');
     return v;
   })
-  consent!: true;
+  news = false;
 
   /** The language the form was shown in, so the row keeps the words the person ticked. English when left out. */
   @Rule((v) => {

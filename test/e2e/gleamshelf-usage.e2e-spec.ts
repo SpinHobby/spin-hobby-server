@@ -40,7 +40,7 @@ const signup = (over: Record<string, unknown> = {}) => ({
   shopName: 'Corner Cards',
   sells: 'Trading cards and keychains',
   computer: 'windows',
-  consent: true,
+  news: true,
   ...over,
 });
 
@@ -161,11 +161,11 @@ describe('Weekly counts from Gleamshelf apps', () => {
 });
 
 describe('Sign-ups from gleamshelf.com', () => {
-  it('keeps a sign-up with the consent words, and sends no email', async () => {
+  it('keeps a sign-up that asked for news with the words of the news box, and sends no email', async () => {
     const res = await http.post('/gleamshelf/signups').send(signup()).expect(200);
     expect(res.body).toEqual({ saved: true });
     const rows = await pglite.query<Record<string, unknown>>(
-      'select email, shop_name, sells, computer, consent_text from public.gleamshelf_signups',
+      'select email, shop_name, sells, computer, news, consent_text from public.gleamshelf_signups',
     );
     expect(rows.rows).toEqual([
       {
@@ -173,7 +173,8 @@ describe('Sign-ups from gleamshelf.com', () => {
         shop_name: 'Corner Cards',
         sells: 'Trading cards and keychains',
         computer: 'windows',
-        consent_text: 'Email me the download and news about Gleamshelf. You can stop any time.',
+        news: true,
+        consent_text: 'Also email me news about Gleamshelf. You can stop any time.',
       },
     ]);
     const mail = await pglite.query('select * from public.email_queue');
@@ -190,11 +191,59 @@ describe('Sign-ups from gleamshelf.com', () => {
     );
     expect(rows.rows).toEqual([
       {
-        consent_text:
-          'ダウンロードと Gleamshelf のお知らせをメールで受け取る。いつでも止められます。',
+        consent_text: 'Gleamshelf のお知らせもメールで受け取る。いつでも止められます。',
       },
     ]);
     await pglite.query("delete from public.gleamshelf_signups where email = 'owner@mise.example'");
+  });
+
+  it('takes a sign-up for the download alone: news false, no consent words, the same answer', async () => {
+    const words = async (email: string) =>
+      (
+        await pglite.query<Record<string, unknown>>(
+          'select news, consent_text from public.gleamshelf_signups where email = $1',
+          [email],
+        )
+      ).rows;
+    for (const over of [{ news: undefined }, { news: false }, { news: null }]) {
+      const res = await http
+        .post('/gleamshelf/signups')
+        .send(signup({ email: 'download@only.example', ...over }))
+        .expect(200);
+      expect(res.body, JSON.stringify(over)).toEqual({ saved: true });
+      expect(await words('download@only.example')).toEqual([{ news: false, consent_text: null }]);
+    }
+    // a form from before this, still sending the old box, is not taken as asking for news
+    await http
+      .post('/gleamshelf/signups')
+      .send(signup({ email: 'download@only.example', news: undefined, consent: true }))
+      .expect(200);
+    expect(await words('download@only.example')).toEqual([{ news: false, consent_text: null }]);
+    // signing up again with news keeps the words; without it again forgets them
+    await http
+      .post('/gleamshelf/signups')
+      .send(signup({ email: 'download@only.example', lang: 'ja' }))
+      .expect(200);
+    expect(await words('download@only.example')).toEqual([
+      {
+        news: true,
+        consent_text: 'Gleamshelf のお知らせもメールで受け取る。いつでも止められます。',
+      },
+    ]);
+    await http
+      .post('/gleamshelf/signups')
+      .send(signup({ email: 'download@only.example', news: false }))
+      .expect(200);
+    expect(await words('download@only.example')).toEqual([{ news: false, consent_text: null }]);
+    // the table keeps words exactly when there is news
+    await expect(
+      pglite.query(
+        "update public.gleamshelf_signups set consent_text = null, news = true where email = 'download@only.example'",
+      ),
+    ).rejects.toThrow(/gleamshelf_signups_news_words/);
+    await pglite.query(
+      "delete from public.gleamshelf_signups where email = 'download@only.example'",
+    );
   });
 
   it('replaces a sign-up from the same address instead of adding another', async () => {
@@ -214,11 +263,10 @@ describe('Sign-ups from gleamshelf.com', () => {
     expect(rows.rows).toEqual([{ shop_name: 'Corner Cards & Co', computer: 'both' }]);
   });
 
-  it('refuses a form without the ticked box, a bad address, an unknown computer or overlong text', async () => {
+  it('refuses a news answer that is not true or false, a bad address, an unknown computer or overlong text', async () => {
     const bad = [
-      { consent: false },
-      { consent: 'true' },
-      { consent: undefined },
+      { news: 'true' },
+      { news: 1 },
       { email: 'not an address' },
       { computer: 'linux' },
       { lang: 'fr' },
@@ -249,6 +297,8 @@ describe('Sign-ups from gleamshelf.com', () => {
         email: 'owner@corner-cards.example',
         shopName: 'Corner Cards & Co',
         computer: 'both',
+        news: true,
+        consentText: 'Also email me news about Gleamshelf. You can stop any time.',
       }),
     ]);
   });

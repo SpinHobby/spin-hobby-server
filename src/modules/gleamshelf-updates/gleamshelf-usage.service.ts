@@ -82,14 +82,25 @@ export class GleamshelfUsageService {
     }));
   }
 
-  /** One row per address: signing up again replaces the shop's details and the consent's time. */
+  /**
+   * One row per address: signing up again replaces the shop's details, the news choice and the time. The consent words are kept only
+   * with news (the words of the box the person ticked); asking for the download alone keeps none. The answer is the same either way.
+   */
   async signup(s: SignupDto) {
+    const news = s.news === true;
     await this.db.exec(
-      `insert into public.gleamshelf_signups (email, shop_name, sells, computer, consent_text)
-       values ($1, $2, $3, $4, $5)
+      `insert into public.gleamshelf_signups (email, shop_name, sells, computer, news, consent_text)
+       values ($1, $2, $3, $4, $5, $6)
        on conflict (email) do update set shop_name = excluded.shop_name, sells = excluded.sells,
-         computer = excluded.computer, consent_text = excluded.consent_text, consented_at = now()`,
-      [s.email, s.shopName, s.sells, s.computer, SIGNUP_CONSENT[s.lang ?? 'en']],
+         computer = excluded.computer, news = excluded.news, consent_text = excluded.consent_text, consented_at = now()`,
+      [
+        s.email,
+        s.shopName,
+        s.sells,
+        s.computer,
+        news,
+        news ? SIGNUP_CONSENT[s.lang ?? 'en'] : null,
+      ],
     );
     return { saved: true };
   }
@@ -101,11 +112,12 @@ export class GleamshelfUsageService {
       shop_name: string;
       sells: string;
       computer: string;
-      consent_text: string;
+      news: boolean;
+      consent_text: string | null;
       consented_at: string;
       created_at: string;
     }>(
-      `select id, email, shop_name, sells, computer, consent_text, consented_at, created_at
+      `select id, email, shop_name, sells, computer, news, consent_text, consented_at, created_at
        from public.gleamshelf_signups order by consented_at desc limit 1000`,
     );
     return rows.map((r) => ({
@@ -114,6 +126,7 @@ export class GleamshelfUsageService {
       shopName: r.shop_name,
       sells: r.sells,
       computer: r.computer,
+      news: r.news,
       consentText: r.consent_text,
       consentedAt: r.consented_at,
       createdAt: r.created_at,

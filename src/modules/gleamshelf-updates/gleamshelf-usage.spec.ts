@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { count, weekMonday } from './dto/usage.dto.js';
+import { AppValidationPipe } from '../../common/validation/validation.pipe.js';
+import { count, SignupDto, weekMonday } from './dto/usage.dto.js';
 import { weeksParam } from './gleamshelf-updates.controller.js';
 import { median } from './gleamshelf-usage.service.js';
 
@@ -53,5 +54,36 @@ describe('weeksParam', () => {
     expect(weeksParam('0')).toBe(1);
     expect(weeksParam('500')).toBe(104);
     expect(weeksParam('soon')).toBe(12);
+  });
+});
+
+describe('SignupDto', () => {
+  const pipe = new AppValidationPipe();
+  const form = (over: Record<string, unknown> = {}) =>
+    pipe.transform(
+      {
+        email: 'owner@shop.example',
+        shopName: 'Corner Cards',
+        sells: 'Trading cards',
+        computer: 'mac',
+        ...over,
+      },
+      { type: 'body', metatype: SignupDto },
+    ) as Promise<SignupDto>;
+
+  it('asks for the download without news: news is false unless the box was ticked', async () => {
+    expect((await form()).news).toBe(false);
+    expect((await form({ news: null })).news).toBe(false);
+    expect((await form({ news: false })).news).toBe(false);
+    expect((await form({ news: true })).news).toBe(true);
+    // the old box's field is not news
+    expect(await form({ consent: true })).toMatchObject({ news: false });
+  });
+
+  it('refuses a news answer that is not true or false', async () => {
+    for (const bad of ['true', 1, 'yes'])
+      await expect(form({ news: bad }), String(bad)).rejects.toThrow(
+        /"news" must be true or false/,
+      );
   });
 });
