@@ -151,8 +151,8 @@ The website's "Get the app" form posts here. Nothing is emailed from this server
 
 | Route | Who | What |
 | --- | --- | --- |
-| `POST /gleamshelf/signups` | anyone (5 an hour per address) | `{ email, shopName, sells, computer: 'mac' \| 'windows' \| 'both', consent: true }`; without the ticked box it is refused |
-| `GET /gleamshelf/signups` | owner | newest first, with the words of the box each person ticked (`SIGNUP_CONSENT` in `dto/usage.dto.ts`) and when |
+| `POST /gleamshelf/signups` | anyone (5 an hour per address) | `{ email, shopName, sells, computer: 'mac' \| 'windows' \| 'both', consent: true, lang?: 'en' \| 'ja' }`; without the ticked box it is refused |
+| `GET /gleamshelf/signups` | owner | newest first, with the words of the box each person ticked, in the form's language (`SIGNUP_CONSENT` in `dto/usage.dto.ts`), and when |
 
 One row per email address (lowercased): signing up again replaces the shop's details and the consent's time. Tables:
 `gleamshelf_usage_reports`, `gleamshelf_signups` (migration `20261204150000_gleamshelf_usage.sql`), readable only by the service role.

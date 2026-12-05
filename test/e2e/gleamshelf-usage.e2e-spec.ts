@@ -180,6 +180,23 @@ describe('Sign-ups from gleamshelf.com', () => {
     expect(mail.rows).toEqual([]);
   });
 
+  it('keeps the Japanese words for a sign-up from the Japanese form', async () => {
+    await http
+      .post('/gleamshelf/signups')
+      .send(signup({ email: 'owner@mise.example', shopName: '店', lang: 'ja' }))
+      .expect(200);
+    const rows = await pglite.query<Record<string, unknown>>(
+      "select consent_text from public.gleamshelf_signups where email = 'owner@mise.example'",
+    );
+    expect(rows.rows).toEqual([
+      {
+        consent_text:
+          'ダウンロードと Gleamshelf のお知らせをメールで受け取る。いつでも止められます。',
+      },
+    ]);
+    await pglite.query("delete from public.gleamshelf_signups where email = 'owner@mise.example'");
+  });
+
   it('replaces a sign-up from the same address instead of adding another', async () => {
     await http
       .post('/gleamshelf/signups')
@@ -204,6 +221,8 @@ describe('Sign-ups from gleamshelf.com', () => {
       { consent: undefined },
       { email: 'not an address' },
       { computer: 'linux' },
+      { lang: 'fr' },
+      { lang: 'constructor' },
       { shopName: '' },
       { shopName: 'x'.repeat(121) },
       { sells: 'x'.repeat(201) },

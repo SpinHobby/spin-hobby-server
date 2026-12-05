@@ -71,9 +71,15 @@ export class UsageReportDto {
 export const COMPUTERS = ['mac', 'windows', 'both'] as const;
 export type Computer = (typeof COMPUTERS)[number];
 
-/** The words of the box on gleamshelf.com's sign-up form. Keep apps/web's copy in step: the row stores the words agreed to. */
-export const SIGNUP_CONSENT =
-  'Email me the download and news about Gleamshelf. You can stop any time.';
+/**
+ * The words of the box on gleamshelf.com's sign-up form, in each language the form is shown in. Keep apps/web's copy (SIGNUP_WORDS in
+ * apps/web/src/Signup.tsx) in step: the row stores the words the person saw, picked by the form's `lang`.
+ */
+export const SIGNUP_CONSENT = {
+  en: 'Email me the download and news about Gleamshelf. You can stop any time.',
+  ja: 'ダウンロードと Gleamshelf のお知らせをメールで受け取る。いつでも止められます。',
+} as const;
+export type SignupLang = keyof typeof SIGNUP_CONSENT;
 
 /** gleamshelf.com's "Get the app" form. */
 export class SignupDto {
@@ -98,4 +104,13 @@ export class SignupDto {
     return v;
   })
   consent!: true;
+
+  /** The language the form was shown in, so the row keeps the words the person ticked. English when left out. */
+  @Rule((v) => {
+    if (v === undefined) return 'en';
+    if (typeof v !== 'string' || !Object.hasOwn(SIGNUP_CONSENT, v))
+      throw new AppError('The form language must be en or ja.');
+    return v;
+  })
+  lang?: SignupLang;
 }

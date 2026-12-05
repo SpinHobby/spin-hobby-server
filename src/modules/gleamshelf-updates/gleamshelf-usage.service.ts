@@ -89,7 +89,7 @@ export class GleamshelfUsageService {
        values ($1, $2, $3, $4, $5)
        on conflict (email) do update set shop_name = excluded.shop_name, sells = excluded.sells,
          computer = excluded.computer, consent_text = excluded.consent_text, consented_at = now()`,
-      [s.email, s.shopName, s.sells, s.computer, SIGNUP_CONSENT],
+      [s.email, s.shopName, s.sells, s.computer, SIGNUP_CONSENT[s.lang ?? 'en']],
     );
     return { saved: true };
   }
