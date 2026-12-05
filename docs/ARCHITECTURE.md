@@ -231,7 +231,7 @@ Staff can give a product a 3D model to turn round on its page and see at real si
 
 - **Shoppers:** the `storefront_products` view's last column `model` is `{ url, kind, label, heightMm, posterUrl }` for a product whose model is not hidden, else null; every public product (`GET /products`, `GET /square/catalog/:id`, ...) then has `model`, and has no `model` key otherwise. The model is never one of `images`.
 - **Staff** (`AdminProductModelsController`, `ProductModelsService`): `GET /admin/products/:id/model` (the model with `hidden`, or null), `PUT /admin/products/:id/model` with `{ url, kind, label, heightMm?, posterUrl?, hidden? }` (the whole model each time; left out is null / not hidden) and `DELETE /admin/products/:id/model`. Addresses must be `https://` and at most 2,000 characters (outside production `http://localhost` and `http://127.0.0.1` too, for local testing; staging runs as production), `url`'s path must end in `.glb`, `label` is 10 to 300 characters, `heightMm` a whole number from 5 to 3000 or null. The rules are in `admin/products/product-model.ts`.
-- **Made by the photo computer:** staff can ask Gleamshelf to find photos of the item and make an `ai` model, written here hidden; see "3D models of products" in `docs/GLEAMSHELF.md`.
+- **Made by the photo computer:** staff can ask Gleamshelf to find photos of the item and make an `ai` model, written here hidden when the product has no model or a hidden one (a shown model stays until staff use the new one with `POST /admin/model-jobs/:jobId/use`); see "3D models of products" in `docs/GLEAMSHELF.md`.
 
 ### Polishing product photos (`POST /cashier/polish`)
 

@@ -99,26 +99,40 @@ Staff can ask the photo computer for a product's 3D model. Nothing is shown to s
    from the catalog: name, barcode, series, character, maker, product line, product type and the shop's own photos, main photo first). It looks for
    photos of the item from different sides (the maker's, the web's, the shop's), sends a small copy of each (`…/thumb`: a JPEG of at most 512 px and
    300 KB, kept in the image storage under `model-jobs/`) and then what it found (`…/sources`: every photo with what it shows and whether it can be
-   used, whether there are enough, which photos it would use, and the engines this computer can run). The job is then `found`.
+   used, whether there are enough, which photos it would use, the engines this computer can run with the sentence each would put on the model
+   (`engines[].wouldSay`, at most 400 characters), and `confirm`: plain words staff must agree to, or null). `confirm` is set when the photos
+   were found on a shop's page and matched by its title only (such photos are `from: 'web'` with their site, never `maker`). The job is then `found`.
 3. **Generate.** Staff look at the photos and the verdict, and press "Generate" (`POST /admin/model-jobs/:jobId/generate` with `{ photoIds,
-   engine, heightMm? }`): only when there are enough photos; 2 to 6 usable photos of this job (exactly 1 for a one-photo engine); an engine the
-   photo computer offered as ready; the real height 5 to 3000 mm, or null.
+   engine, heightMm?, confirmed? }`): only when there are enough photos; 2 to 6 usable photos of this job, or for a one-photo engine a usable
+   front alone or followed by ONE usable back (the engine makes the shape from the front; the photo computer lays the real photos over it); an
+   engine the photo computer offered as ready; the real height 5 to 3000 mm, or null; and, when `sources.confirm` is set, `confirmed: true`
+   (staff ticked a box that is not pre-ticked; pressing Generate alone is not their word). `request.confirmed` keeps it, and the claimed
+   job's `make.confirmed` passes it to the photo computer.
 4. **Make.** The worker claims it again (phase `make`, with the chosen photos), makes the model, asks for an upload address (`…/upload` with the
    file's size and sha256: a GLB of at most 30 MB) and puts the file straight into the public `product-models` bucket (the signed address works for Supabase's fixed 2 hours
-   and cannot replace a file once one is there). The API never carries the file. It then reports the model (`…/result`): the shop checks the file is in storage at its size and starts like a GLB, writes it as the product's model through the
-   same rules as `PUT /admin/products/:id/model` (`kind` `ai`, the sentence the model carries, the height, **hidden**), and the job is `made`.
-5. **Show.** Staff preview it and show, hide or remove it with the product's model routes.
+   and cannot replace a file once one is there). The API never carries the file. It then reports the model (`…/result`, which may carry
+   `laid: { front, back }` or null: which real photos were laid over the shape, kept in the job's `model`): the shop checks the file is in storage at its size and starts like a GLB (before any transaction), then, in one transaction
+   with the job's row locked (`select … for update`), checks the job is still this computer's and making, marks it `made`, and writes it as the
+   product's model through the same rules as `PUT /admin/products/:id/model` (`kind` `ai`, the sentence the model carries, the height,
+   **hidden**) ONLY when the product has no model or its model is hidden. A model shoppers can see is left exactly as it is; the new one stays
+   with the job. A cancel that lands meanwhile therefore leaves the product unchanged.
+5. **Show.** Staff preview it. "Show on the website" is `POST /admin/model-jobs/:jobId/use` with `{ hidden?: boolean }` (default false): only
+   from `made`, it writes this job's model as the product's model, replacing whatever is there, through the same rules as the by-hand route
+   (the job's row is locked meanwhile, so a Start at the same moment cannot delete the file). The job's `model.onProduct`, worked out each time
+   the job is read, says whether the product's stored model is this one (the same `url`). Hiding and removing stay with the product's model routes.
 
 States: `queued` -> `finding` -> `found` -> `make_queued` -> `making` -> `made`; `failed` (with `error`) and `cancelled` (by staff). A claim leases
 the job for 60 minutes, each report renews it, a lease that runs out puts it back in the queue of its phase, and the third failure is final.
 **Retry** (`POST /admin/model-jobs/:jobId/retry`) puts a failed job back: to look again, or to make again if staff had asked to make it.
 **Cancel** (`POST /admin/model-jobs/:jobId/cancel`) stops any job that is not made; the photo computer's next report is refused. Its small
-copies stay, so staff can still look at what was found, until Start replaces the job. Starting, generating and retrying wake a waiting photo computer (`GET /gleamshelf/wait`).
+copies stay, so staff can still look at what was found, until Start replaces the job. A model file that is not the product's model is deleted
+when its job is cancelled, retried or replaced by Start (a made model not on the product included). Starting, generating and retrying wake a waiting photo computer (`GET /gleamshelf/wait`).
 
 | Route | Who | What |
 | --- | --- | --- |
 | `POST /admin/products/:id/model-job`, `GET …/model-job` | staff | start (or the working job), read (`job` null when there has never been one) |
 | `POST /admin/model-jobs/:jobId/generate`, `…/cancel`, `…/retry` | staff | make the model, cancel, try a failed job again |
+| `POST /admin/model-jobs/:jobId/use` | staff | `{ hidden?: boolean }`: a made job's model becomes the product's model (`{ success, job }`) |
 | `POST /gleamshelf/model-jobs/claim` | the app's token | the next job, or `job: null` |
 | `POST /gleamshelf/model-jobs/:id/progress`, `…/thumb`, `…/sources` | the app's token | `{ progress, step }`; a small copy (`thumb` file, `photoId` field); what it found |
 | `POST /gleamshelf/model-jobs/:id/upload`, `…/result`, `…/fail` | the app's token | an upload address and the file's public `url`; the made model; `{ error }` |
@@ -192,11 +206,14 @@ The website's "Get the app" form posts here. Nothing is emailed from this server
 
 | Route | Who | What |
 | --- | --- | --- |
-| `POST /gleamshelf/signups` | anyone (5 an hour per address) | `{ email, shopName, sells, computer: 'mac' \| 'windows' \| 'both', consent: true, lang?: 'en' \| 'ja' }`; without the ticked box it is refused |
-| `GET /gleamshelf/signups` | owner | newest first, with the words of the box each person ticked, in the form's language (`SIGNUP_CONSENT` in `dto/usage.dto.ts`), and when |
+| `POST /gleamshelf/signups` | anyone (5 an hour per address) | `{ email, shopName, sells, computer: 'mac' \| 'windows' \| 'both', news?: boolean, lang?: 'en' \| 'ja' }` → `{ saved: true }`, the same answer with or without news |
+| `GET /gleamshelf/signups` | owner | newest first: the shop's details, `news`, and with news the words of the news box the person ticked, in the form's language (`SIGNUP_CONSENT` in `dto/usage.dto.ts`), and when |
 
-One row per email address (lowercased): signing up again replaces the shop's details and the consent's time. Tables:
-`gleamshelf_usage_reports`, `gleamshelf_signups` (migration `20261204150000_gleamshelf_usage.sql`), readable only by the service role.
+Asking for the download never needs agreeing to news (the owner's decision): `news` is its own box, not pre-ticked, false when left out.
+A sign-up without news is kept with `news` false and no consent words; with news, the words of the box are kept. One row per email address
+(lowercased): signing up again replaces the shop's details, the news choice and the time. Tables: `gleamshelf_usage_reports`,
+`gleamshelf_signups` (migrations `20261204150000_gleamshelf_usage.sql` and `20261205100000_gleamshelf_signup_news.sql`), readable only by
+the service role.
 
 Browsers: `https://gleamshelf.com`, `https://www.gleamshelf.com` and `GLEAMSHELF_SITE_ORIGINS` (its previews) may call the sign-up route
 and nothing else (`app.setup.ts`).
