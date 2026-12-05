@@ -88,6 +88,47 @@ Most products came from Square with no description. The photo computer can write
 
 Table: `describe_jobs` (migration `20261022120000_describe_jobs.sql`).
 
+## 3D models of products (model jobs)
+
+Staff can ask the photo computer for a product's 3D model. Nothing is shown to shoppers until a person has looked at the model and shown it.
+
+1. **Start.** On a product, staff press "Start 3D" (`POST /admin/products/:id/model-job`). The shop queues a job, or returns the one already
+   working for that product. A product has one job at a time: starting again replaces a `found`, `made`, `failed` or `cancelled` job (its small
+   copies are deleted; the product's model is not touched). Without a paired photo computer the answer is a plain refusal.
+2. **Find.** `npm run worker` claims it (`POST /gleamshelf/model-jobs/claim` with the feature `model3d`, phase `find`; the job carries the product
+   from the catalog: name, barcode, series, character, maker, product line, product type and the shop's own photos, main photo first). It looks for
+   photos of the item from different sides (the maker's, the web's, the shop's), sends a small copy of each (`…/thumb`: a JPEG of at most 512 px and
+   300 KB, kept in the image storage under `model-jobs/`) and then what it found (`…/sources`: every photo with what it shows and whether it can be
+   used, whether there are enough, which photos it would use, and the engines this computer can run). The job is then `found`.
+3. **Generate.** Staff look at the photos and the verdict, and press "Generate" (`POST /admin/model-jobs/:jobId/generate` with `{ photoIds,
+   engine, heightMm? }`): only when there are enough photos; 2 to 6 usable photos of this job (exactly 1 for a one-photo engine); an engine the
+   photo computer offered as ready; the real height 5 to 3000 mm, or null.
+4. **Make.** The worker claims it again (phase `make`, with the chosen photos), makes the model, asks for an upload address (`…/upload` with the
+   file's size and sha256: a GLB of at most 30 MB) and puts the file straight into the public `product-models` bucket (the signed address works for Supabase's fixed 2 hours
+   and cannot replace a file once one is there). The API never carries the file. It then reports the model (`…/result`): the shop checks the file is in storage at its size and starts like a GLB, writes it as the product's model through the
+   same rules as `PUT /admin/products/:id/model` (`kind` `ai`, the sentence the model carries, the height, **hidden**), and the job is `made`.
+5. **Show.** Staff preview it and show, hide or remove it with the product's model routes.
+
+States: `queued` -> `finding` -> `found` -> `make_queued` -> `making` -> `made`; `failed` (with `error`) and `cancelled` (by staff). A claim leases
+the job for 60 minutes, each report renews it, a lease that runs out puts it back in the queue of its phase, and the third failure is final.
+**Retry** (`POST /admin/model-jobs/:jobId/retry`) puts a failed job back: to look again, or to make again if staff had asked to make it.
+**Cancel** (`POST /admin/model-jobs/:jobId/cancel`) stops any job that is not made; the photo computer's next report is refused. Its small
+copies stay, so staff can still look at what was found, until Start replaces the job. Starting, generating and retrying wake a waiting photo computer (`GET /gleamshelf/wait`).
+
+| Route | Who | What |
+| --- | --- | --- |
+| `POST /admin/products/:id/model-job`, `GET …/model-job` | staff | start (or the working job), read (`job` null when there has never been one) |
+| `POST /admin/model-jobs/:jobId/generate`, `…/cancel`, `…/retry` | staff | make the model, cancel, try a failed job again |
+| `POST /gleamshelf/model-jobs/claim` | the app's token | the next job, or `job: null` |
+| `POST /gleamshelf/model-jobs/:id/progress`, `…/thumb`, `…/sources` | the app's token | `{ progress, step }`; a small copy (`thumb` file, `photoId` field); what it found |
+| `POST /gleamshelf/model-jobs/:id/upload`, `…/result`, `…/fail` | the app's token | an upload address and the file's public `url`; the made model; `{ error }` |
+
+Without Supabase (`npm run dev:local`) the upload address points at this API (`PUT /gleamshelf/model-jobs/files/:job/:name`, signed, for an hour),
+the file is kept in `LOCAL_UPLOAD_DIR`, and its `url` is under `/uploads/product-models/`, which a website on the same computer can load.
+
+Table: `model_jobs` (migration `20261205090000_model_jobs.sql`, which also makes the `product-models` bucket). The rules are in
+`admin/model-jobs/model-job-rules.ts`.
+
 ## Not done yet
 
 - A badge in the sidebar with the number of drafts and of new photos waiting to be checked.

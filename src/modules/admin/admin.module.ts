@@ -12,6 +12,10 @@ import { ProductBackgroundsService } from './products/product-backgrounds.servic
 import { ProductPhotosController } from './products/product-photos.controller.js';
 import { AdminProductModelsController } from './products/admin-product-models.controller.js';
 import { ProductModelsService } from './products/product-models.service.js';
+import { AdminModelJobsController } from './model-jobs/admin-model-jobs.controller.js';
+import { GleamshelfModelJobsController } from './model-jobs/gleamshelf-model-jobs.controller.js';
+import { ModelJobsService } from './model-jobs/model-jobs.service.js';
+import { ModelFiles } from './model-jobs/model-files.js';
 import { Module } from '@nestjs/common';
 import { GoogleDriveModule } from '../../integrations/google-drive/google-drive.module.js';
 import { AdminAccountsController } from './accounts/admin-accounts.controller.js';
@@ -121,10 +125,14 @@ import { AssistantModule } from '../assistant/assistant.module.js';
     AdminDescribeJobsController,
     AdminBarcodesController,
     GleamshelfController,
+    AdminModelJobsController,
+    GleamshelfModelJobsController,
   ],
   providers: [
     AdminLog,
     ProductModelsService,
+    ModelJobsService,
+    ModelFiles,
     AdminAuditService,
     AdminAccountsService,
     ImportsService,
