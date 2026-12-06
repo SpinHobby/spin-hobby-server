@@ -51,7 +51,7 @@ export const GROUPS: Record<string, { status?: string[]; sale?: boolean; pattern
 // Everything a shopper might type to find a product, as one text, so a search's words can match across fields.
 // Folded like the search words (lower case, no accents, punctuation as spaces): see foldSearch in search.ts.
 const SEARCH_TEXT =
-  searchableSql(`concat_ws(' ', name, series, character, manufacturer, jan_code, category,
+  searchableSql(`concat_ws(' ', name, series, character, manufacturer, product_line, product_type, product_version, jan_code, category,
   (select path from cat_paths where cat_paths.id = sp.category_id))`);
 /** How many products, and how many series or categories, the search box offers while typing. */
 const SUGGEST_PRODUCTS = 6;
@@ -89,6 +89,63 @@ const POPULARITY_JOINS = `left join interest pi on pi.product_id = sp.id
   left join series_sold pss on pss.sold_series = sp.series`;
 const POPULARITY_SCORE =
   'coalesce(pi.points, 0) + coalesce(ps.points, 0) + coalesce(pss.points, 0)';
+
+/**
+ * The weekly ranking. Most of the shop is one of a kind, so a sale usually means that item is gone: what a sale says is that its
+ * series sells. So sales are counted for the series (or, for a product with no series, its character; with neither, it stands alone),
+ * each series takes one place, shown by something a shopper can buy now, and anything that cannot be bought comes after every
+ * product that can. Order: sales of the series in the last 7 days, then in the last RANKING_FALLBACK_DAYS (so a quiet week still
+ * has a list), then the best `sales_stats.rank` of any product in it (the older per-product ranking, where one is set).
+ */
+const RANKING_WEEK_DAYS = 7;
+const RANKING_FALLBACK_DAYS = 60;
+/** How many places /products/ranking can page through. */
+export const RANKING_MAX = 60;
+/** The home page's weekly ranking: how many places it shows. */
+const HOME_RANKING = 5;
+/**
+ * The group a product's sales count for: its series, else its character, else the product alone (never its shop category: unrelated
+ * products in one category would pool their sales).
+ */
+const rankingGroup = (series: string, character: string, id: string) =>
+  `case when nullif(btrim(${series}), '') is not null then 's:' || lower(btrim(${series}))
+        when nullif(btrim(${character}), '') is not null then 'c:' || lower(btrim(${character}))
+        else 'i:' || ${id} end`;
+const RANKING_SQL = `with sold as (
+  select ${rankingGroup('m.series', 'm.character', 'p.square_item_id')} as grp,
+         oi.square_item_id as id,
+         coalesce(sum(oi.quantity) filter (where o.paid_at > now() - interval '${RANKING_WEEK_DAYS} days'), 0)::int as week,
+         sum(oi.quantity)::int as recent
+    from public.order_items oi
+    join public.orders o on o.id = oi.order_id
+    join public.catalog_products p on p.square_item_id = oi.square_item_id
+    left join public.product_metadata m on m.square_item_id = p.square_item_id
+   where o.paid_at > now() - interval '${RANKING_FALLBACK_DAYS} days'
+     and o.status in ('paid', 'preorder_reserved', 'fulfilled', 'shipped')
+   group by 1, 2
+), groups as (
+  select grp, sum(week)::int as week, sum(recent)::int as recent from sold group by grp
+), items as (
+  select sp.*, ${rankingGroup('sp.series', 'sp.character', 'sp.id')} as grp,
+         sp.status in ('in', 'low', 'pre') as buyable,
+         coalesce(s.week, 0) as own_week
+    from public.storefront_products sp
+    left join sold s on s.id = sp.id
+   -- a product without a price is never shown on the shop, here neither
+   where sp.price_cents > 0
+), best as (
+  select grp, min(rank) as best_rank from items where rank is not null group by grp
+), picked as (
+  -- one product per group: one that can be bought, the one that sold this week, the best ranked, the newest
+  select distinct on (i.grp) i.* from items i
+   where exists (select 1 from groups g where g.grp = i.grp) or exists (select 1 from best b where b.grp = i.grp)
+   order by i.grp, i.buyable desc, i.own_week desc, i.rank asc nulls last, i.created_at desc, i.id
+)
+select p.* from picked p
+  left join groups g on g.grp = p.grp
+  left join best b on b.grp = p.grp
+ order by p.buyable desc, coalesce(g.week, 0) desc, coalesce(g.recent, 0) desc, b.best_rank asc nulls last, p.id
+ limit $1`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -357,7 +414,7 @@ export class CatalogService {
   private async words(): Promise<Set<string>> {
     if (!this.vocab || Date.now() - this.vocab.at > VOCAB_TTL_MS) {
       const rows = await this.db.many<{ text: string }>(
-        `select concat_ws(' ', name, series, character, manufacturer, category) as text from public.storefront_products`,
+        `select concat_ws(' ', name, series, character, manufacturer, product_line, product_type, product_version, category) as text from public.storefront_products`,
       );
       this.vocab = {
         words: vocabulary([...rows.map((r) => r.text), ...(await this.synonyms()).terms.keys()]),
@@ -472,9 +529,7 @@ export class CatalogService {
       this.db.many<StorefrontProductRow>(
         "select * from public.storefront_products where status = 'pre' order by order_by_date asc nulls last, id limit 12",
       ),
-      this.db.many<StorefrontProductRow>(
-        'select * from public.storefront_products where rank is not null order by rank, id limit 5',
-      ),
+      this.ranking(HOME_RANKING),
       this.db.many<StorefrontProductRow>(
         "select * from public.storefront_products where status in ('in','low') order by created_at desc, id limit 5",
       ),
@@ -506,7 +561,7 @@ export class CatalogService {
       slides: await this.withBackdrops(ads),
       featuredItems: featured.map(publicProduct),
       preorders: preorders.map(publicProduct),
-      ranking: ranking.map(publicProduct),
+      ranking,
       newInStock: newInStock.map(publicProduct),
       recentlySold: sold.map(publicProduct),
       // "Shop by series": the series with the most to buy now, each with a photo of its newest product
@@ -517,6 +572,17 @@ export class CatalogService {
       promos: { closingSoon: promo?.closing_soon ?? 0, maxDiscountPct: promo?.max_discount ?? 0 },
       freeShippingThresholdCents: Math.round(free * 100),
     };
+  }
+
+  /**
+   * The weekly ranking, best first (see RANKING_SQL): one product per series, buyable ones first. Each product's `rank` is its place
+   * in this list, so the number shown beside it matches the order.
+   */
+  async ranking(limit: number) {
+    const rows = await this.db.many<StorefrontProductRow>(RANKING_SQL, [
+      Math.min(Math.max(limit, 0), RANKING_MAX),
+    ]);
+    return rows.map((row, i) => publicProduct({ ...row, rank: i + 1 }));
   }
 
   /**

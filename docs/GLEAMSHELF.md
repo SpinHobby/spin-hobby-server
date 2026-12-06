@@ -11,7 +11,8 @@ shop's own computer. This is how its drafts reach the admin. Nothing it sends is
 2. **Run photos.** `npm run batch -- <photos> --out <folder> --write-listing` (it uses this shop's categories and series for the listings once connected).
 3. **Send them.** `npm run push -- <folder>` (`--dry-run` shows what would be sent). One draft per source photo: sending the same photo again replaces the
    draft while nobody has handled it.
-4. **Review.** Admin, Imports. Each draft has the cleaned photo, title, description, category, series, whether the product was found online, and flags
+4. **Review.** Admin, Imports. Each draft has the cleaned photo, title, description, category, series, maker and product line (when the box or a
+   product page gives them; the line is in the title too, the maker only in its field, both saved with the product), the product type ("Prize Figure", "Plush", "Keychain": worked out by the app, never guessed; `product_metadata.product_type`), the character's name alone and the version on the box ("Rem", "Flower Dress": `product_metadata.character` and `product_version`), whether the product was found online, and flags
    worth a look. A person types the **price and stock** (Gleamshelf never guesses them), then adds it or rejects it.
 
 ## What "add" does
@@ -71,16 +72,90 @@ Tables: `photo_backgrounds`, `product_cutouts`, and `cutout_url` on `photo_jobs`
 
 Most products came from Square with no description. The photo computer can write them, for free, on the shop's own computer.
 
-1. **Send.** Admin, **Descriptions**: "Describe every product without one" (or pick products). Each product with a photo becomes a job
-   (`POST /admin/describe-jobs`, `{ missing: true }` or `{ ids }`); a product is in the queue once.
+1. **Send.** Admin, **Descriptions**: "Describe every product without one", or Admin, **Products**: tick products and **Redo with Gleamshelf**
+   (title, description, series, maker, category). Each product with a photo becomes a job (`POST /admin/describe-jobs`, `{ missing: true }` or
+   `{ ids }`, with `parts`: some of `title`, `description`, `details` (series, maker and product line), `category`, kept on the job so the review ticks them
+   first); a product is in the queue once.
 2. **Work.** `npm run worker` takes the jobs that need the vision model and web search (`POST /gleamshelf/describe-jobs/claim` with the feature `describe`):
-   it reads the product's main photo, looks the product up with the shop's own product name as extra search words, and sends back a proposed description,
-   series, maker and category (`/gleamshelf/describe-jobs/:id/result`, JSON). Nothing is written to the product.
+   it reads the product's main photo, looks the product up with the shop's own product name as extra search words, and sends back a proposed title,
+   description, series, maker and category (`/gleamshelf/describe-jobs/:id/result`, JSON; apps from before November 2026 send no title). Nothing is
+   written to the product.
 3. **Review.** Each proposal shows the photo, the current description and the proposed one (editable), with the sources and what the lookup found.
-   **Apply** writes the description to Square (only the description: the item is read and sent back as it was) and the series and maker to the product;
+   **Apply** writes the parts a person ticks (`POST /admin/describe-jobs/:id/apply`, each of `title`, `description`, `series`, `manufacturer`,
+   `category_id` optional, at least one): the title and description to Square (only those: the item is read and sent back as it was), the series,
+   maker and shop category to the product;
    **Skip** leaves the product as it is; **Ask again** queues it once more.
 
 Table: `describe_jobs` (migration `20261022120000_describe_jobs.sql`).
+
+## 3D models of products (model jobs)
+
+Staff can ask the photo computer for a product's 3D model. Nothing is shown to shoppers until a person has looked at the model and shown it.
+
+1. **Start.** On a product, staff press "Start 3D" (`POST /admin/products/:id/model-job`). The shop queues a job, or returns the one already
+   working for that product. A product has one job at a time: starting again replaces a `found`, `made`, `failed` or `cancelled` job (its small
+   copies are deleted; the product's model is not touched). Without a paired photo computer the answer is a plain refusal.
+   **The product's page (A4).** When the lookup does not find the maker's page, or finds the wrong one, staff who have the page can give its
+   address: Start takes an optional body `{ page?: string | null }`. It must be a public `https://` address of at most 500 characters, with no
+   user name or password, a host name (not an IP address, not `localhost`, `.local` or `.internal`) and no port other than 443; it is stored
+   without its fragment. Anything else is refused with 400 and "Give the full address of the product's page, starting with https://." A page
+   given while a job of the product is working (also when another Start for the product wins at the same moment) is refused with 409 and "A
+   3D job is already running for this product. Cancel it first, then give the page." The job's `page` (null when none was given) is in the
+   staff job and the claimed job; Retry keeps it, and starting again without a page clears it.
+2. **Find.** `npm run worker` claims it (`POST /gleamshelf/model-jobs/claim` with the feature `model3d`, phase `find`; the job carries the product
+   from the catalog: name, barcode, series, character, maker, product line, product type and the shop's own photos, main photo first). It looks for
+   photos of the item from different sides (the maker's, the web's, the shop's), sends a small copy of each (`…/thumb`: a JPEG of at most 512 px and
+   300 KB, kept in the image storage under `model-jobs/`) and then what it found (`…/sources`: every photo with what it shows and whether it can be
+   used, whether there are enough, which photos it would use, the engines this computer can run with the sentence each would put on the model
+   (`engines[].wouldSay`, at most 400 characters), and `confirm`: plain words staff must agree to, or null). `confirm` is set when the photos
+   were found on a shop's page and matched by its title only (such photos are `from: 'web'` with their site, never `maker`). The job is then `found`.
+   With a page given by staff the photo computer searches nothing: it opens that page, takes its product pictures and asks the vision model
+   which one shows the product in the shop's photo. The photos are `from: 'maker'` when the page is on a maker's site Gleamshelf knows, else
+   `from: 'web'` with their site; `confirm` is set when the page is not on a known maker's site, and when the vision model could not tell that
+   the page's pictures show this product (the pictures are still sent, so a person decides). A page that cannot be opened, is not a public
+   https address or has no product picture still ends `found`, with the shop's own photos and a note in plain words, so staff can give another
+   page. A server from before A4 ignores the body and answers with a job that has no `page` key; the admin says so.
+3. **Generate.** Staff look at the photos and the verdict, and press "Generate" (`POST /admin/model-jobs/:jobId/generate` with `{ photoIds,
+   engine, heightMm?, confirmed? }`): only when there are enough photos; 2 to 6 usable photos of this job, or for a one-photo engine a usable
+   front alone or followed by ONE usable back (the engine makes the shape from the front; the photo computer lays the real photos over it); an
+   engine the photo computer offered as ready; the real height 5 to 3000 mm, or null; and, when `sources.confirm` is set, `confirmed: true`
+   (staff ticked a box that is not pre-ticked; pressing Generate alone is not their word). `request.confirmed` keeps it, and the claimed
+   job's `make.confirmed` passes it to the photo computer.
+4. **Make.** The worker claims it again (phase `make`, with the chosen photos), makes the model, asks for an upload address (`…/upload` with the
+   file's size and sha256: a GLB of at most 30 MB) and puts the file straight into the public `product-models` bucket (the signed address works for Supabase's fixed 2 hours
+   and cannot replace a file once one is there). The API never carries the file. It then reports the model (`…/result`, which may carry
+   `laid: { front, back }` or null: which real photos were laid over the shape, kept in the job's `model`): the shop checks the file is in storage at its size and starts like a GLB (before any transaction), then, in one transaction
+   with the job's row locked (`select … for update`), checks the job is still this computer's and making, marks it `made`, and writes it as the
+   product's model through the same rules as `PUT /admin/products/:id/model` (`kind` `ai`, the sentence the model carries, the height,
+   **hidden**) ONLY when the product has no model or its model is hidden. A model shoppers can see is left exactly as it is; the new one stays
+   with the job. A cancel that lands meanwhile therefore leaves the product unchanged.
+5. **Show.** Staff preview it. "Show on the website" is `POST /admin/model-jobs/:jobId/use` with `{ hidden?: boolean }` (default false): only
+   from `made`, it writes this job's model as the product's model, replacing whatever is there, through the same rules as the by-hand route
+   (the job's row is locked meanwhile, so a Start at the same moment cannot delete the file). The job's `model.onProduct`, worked out each time
+   the job is read, says whether the product's stored model is this one (the same `url`). Hiding and removing stay with the product's model routes.
+
+States: `queued` -> `finding` -> `found` -> `make_queued` -> `making` -> `made`; `failed` (with `error`) and `cancelled` (by staff). A claim leases
+the job for 60 minutes, each report renews it, a lease that runs out puts it back in the queue of its phase, and the third failure is final.
+**Retry** (`POST /admin/model-jobs/:jobId/retry`) puts a failed job back: to look again, or to make again if staff had asked to make it.
+**Cancel** (`POST /admin/model-jobs/:jobId/cancel`) stops any job that is not made; the photo computer's next report is refused. Its small
+copies stay, so staff can still look at what was found, until Start replaces the job. A model file that is not the product's model is deleted
+when its job is cancelled, retried or replaced by Start (a made model not on the product included). Starting, generating and retrying wake a waiting photo computer (`GET /gleamshelf/wait`).
+
+| Route | Who | What |
+| --- | --- | --- |
+| `POST /admin/products/:id/model-job`, `GET …/model-job` | staff | start with `{ page? }` (or the working job), read (`job` null when there has never been one) |
+| `POST /admin/model-jobs/:jobId/generate`, `…/cancel`, `…/retry` | staff | make the model, cancel, try a failed job again |
+| `POST /admin/model-jobs/:jobId/use` | staff | `{ hidden?: boolean }`: a made job's model becomes the product's model (`{ success, job }`) |
+| `POST /gleamshelf/model-jobs/claim` | the app's token | the next job, or `job: null` |
+| `POST /gleamshelf/model-jobs/:id/progress`, `…/thumb`, `…/sources` | the app's token | `{ progress, step }`; a small copy (`thumb` file, `photoId` field); what it found |
+| `POST /gleamshelf/model-jobs/:id/upload`, `…/result`, `…/fail` | the app's token | an upload address and the file's public `url`; the made model; `{ error }` |
+
+Without Supabase (`npm run dev:local`) the upload address points at this API (`PUT /gleamshelf/model-jobs/files/:job/:name`, signed, for an hour),
+the file is kept in `LOCAL_UPLOAD_DIR`, and its `url` is under `/uploads/product-models/`, which a website on the same computer can load.
+
+Table: `model_jobs` (migration `20261205090000_model_jobs.sql`, which also makes the `product-models` bucket; `page` from
+`20261205110000_model_jobs_page.sql`). The rules are in
+`admin/model-jobs/model-job-rules.ts`.
 
 ## Not done yet
 
@@ -120,4 +195,40 @@ Each shop's Mac app (gleamshelf `installer/`) asks here whether there is a newer
 | `POST /gleamshelf/updates/releases/:tag/withdraw`, `GET /gleamshelf/updates/releases` | publish key | takes a bad release back (the one before is offered again); the list |
 
 A published release is never replaced: a new build has a new tag. Without Supabase (`npm run dev:local`), the parts are kept in `LOCAL_UPLOAD_DIR` and served by this API, behind the same kind of signed link.
+
+### Weekly counts (only when a shop switches them on)
+
+The app keeps its own weekly counts on the shop's computer (gleamshelf `apps/local/src/usage.ts`, `npm run usage`). Sending them is off
+by default; the shop owner switches "Share weekly counts with Gleamshelf" on in the app, after seeing exactly what would be sent. Then the
+app sends one report a week with its update key:
+
+- Counts only: the week (the date of its Monday), the app's version, listings made, photos cleaned, drafts sent to a shop, 3D models
+  made, and the median seconds per listing (`null` in a week with no listing). Never photos, titles, product names, prices or customer
+  data: there is no field for them, and any other field is dropped, never stored.
+- Each count is a whole number with an upper bound (`USAGE_LIMITS` in `dto/usage.dto.ts`); the week must be a Monday within the last year.
+- One row per key per week: a later report for the same week replaces the earlier one. Revoking a key stops its reports; deleting it
+  removes them.
+
+| Route | Who | What |
+| --- | --- | --- |
+| `POST /gleamshelf/updates/usage` | an app, `Authorization: Bearer gsu_...` (10 an hour per address) | `{ week, appVersion, listings, photos, draftsSent, models, medianSecondsPerListing }` → `{ saved: true, week }` |
+| `GET /gleamshelf/updates/usage?weeks=12` | owner | newest week first: `{ week, shops, shopNames, listings, photos, draftsSent, models, medianSecondsPerListing }` (the totals of the shops that reported; the median is the middle of the shops' own medians). `shopNames` are the names the keys were made for |
+
+### Sign-ups from gleamshelf.com
+
+The website's "Get the app" form posts here. Nothing is emailed from this server; the owner reads the list and sends the download.
+
+| Route | Who | What |
+| --- | --- | --- |
+| `POST /gleamshelf/signups` | anyone (5 an hour per address) | `{ email, shopName, sells, computer: 'mac' \| 'windows' \| 'both', news?: boolean, lang?: 'en' \| 'ja' }` → `{ saved: true }`, the same answer with or without news |
+| `GET /gleamshelf/signups` | owner | newest first: the shop's details, `news`, and with news the words of the news box the person ticked, in the form's language (`SIGNUP_CONSENT` in `dto/usage.dto.ts`), and when |
+
+Asking for the download never needs agreeing to news (the owner's decision): `news` is its own box, not pre-ticked, false when left out.
+A sign-up without news is kept with `news` false and no consent words; with news, the words of the box are kept. One row per email address
+(lowercased): signing up again replaces the shop's details, the news choice and the time. Tables: `gleamshelf_usage_reports`,
+`gleamshelf_signups` (migrations `20261204150000_gleamshelf_usage.sql` and `20261205100000_gleamshelf_signup_news.sql`), readable only by
+the service role.
+
+Browsers: `https://gleamshelf.com`, `https://www.gleamshelf.com` and `GLEAMSHELF_SITE_ORIGINS` (its previews) may call the sign-up route
+and nothing else (`app.setup.ts`).
 

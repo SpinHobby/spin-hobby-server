@@ -104,3 +104,41 @@ order?": the items with a link to each one's reviews, the order number (a guest 
 
 There is no "delivered" email: the shop does not hear from the carrier when a parcel arrives, so this email is also the one that
 asks whether it did.
+
+## New since your last order (win-back)
+
+A shopper whose last order was 90 days ago (`WIN_BACK_DAYS`, never under 30) gets one email, "New at Spin Hobby since your last
+order": up to four things that came in after that order and are in stock now, series they bought from first, then the newest, and a
+link to New arrivals (`win-back.service.ts`, run by the reminders scheduler every 15 minutes). No discount, no points, no money off.
+
+- **It is off unless `WIN_BACK=on` and `SHOP_MAILING_ADDRESS` is set.** It is a marketing email the shopper did not ask for. The
+  server's start-up log says whether it is on, and why not.
+- Only to someone who bought within the last two years (Canada's anti-spam law calls that an existing business relationship; a
+  refunded order does not count as a purchase, though it does count as their last order).
+- At most once a year, never while an order is open (checking out, paid, a reserved pre-order, or packed: `fulfilled`), never to an
+  address that said stop, and not at all when nothing new is in stock (sold-out, hidden, retired, pre-order and unpriced products are
+  never shown).
+- A signed-in customer's addresses count as one person: an open or recent order, a win-back email, or a stop under any address of the
+  same account counts for all of them.
+- A stop is for good. Every stop link (cart reminder `/reminders/stop`, review request `/reviews/stop`, win-back `/win-back/stop`)
+  writes the address to `marketing_stops`, which nothing clears. Ticking the cart-reminder box later clears `email_opt_outs` (cart
+  reminders and review requests come again: a new yes to those) but never brings this email back. The migration copies everyone in
+  `email_opt_outs` into `marketing_stops`. That copy cannot reach anyone who said stop and then ticked the cart box before this
+  shipped: the cart box already took them out of `email_opt_outs`, so their stop is not carried over. The win-back stop link
+  also stops review requests and cart reminders. Emails about an order
+  still come.
+- At most 20 a round. It never queues (`deliver(..., { queue: false })`): when Resend's limit for news is near, or Resend answers
+  "wait" (429), the email is not sent, its record is removed and the round stops; that shopper is picked up again in a later round. A
+  queued email would go out later without these checks, after the shopper may have stopped or ordered, showing things that have sold.
+  Turning it on writes, 20 a round, to everyone whose last order was between 90 days and two years ago, as far as the daily limit
+  allows.
+- Each email is recorded before it is sent, under one lock key for the whole feature with a re-check, so a crash, a slow round or two
+  servers during a deploy never send twice. If sending then fails outright (the provider refuses it, or an error), the record stays
+  and a warning is logged: that shopper misses this email for a year rather than being retried every 15 minutes.
+
+Known gaps, by choice for now:
+
+- `fulfilled` counts as open. Nothing sets it on its own; an order marked fulfilled and never marked shipped keeps that shopper from
+  ever getting this email. Mark such orders shipped.
+- "Came in since their last order" is the date the product was listed. A pre-order listed before their order that arrived in stock
+  after it is never shown to them.
