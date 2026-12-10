@@ -6,15 +6,28 @@ import {
   type HealthRow,
 } from './character-health.js';
 
+/** How long a report is reused, so opening product after product does not rescan the catalogue each time. */
+const CACHE_MS = 60_000;
+
 /**
  * Read-only counts about product characters, for deciding whether a "faces" row can be built. Admin only and it changes nothing, so it
- * has no env switch: shoppers never reach it.
+ * has no env switch (decided on purpose: shoppers never reach it, and staff-only reads need no gate). It scans the whole catalogue and
+ * the product edit drawer asks for it on every open, so the answer is kept for a minute.
  */
 @Injectable()
 export class CharacterHealthService {
+  private cached: { at: number; report: CharacterHealthReport } | null = null;
+
   constructor(private readonly db: Db) {}
 
   async report(): Promise<CharacterHealthReport> {
+    if (this.cached && Date.now() - this.cached.at < CACHE_MS) return this.cached.report;
+    const report = await this.build();
+    this.cached = { at: Date.now(), report };
+    return report;
+  }
+
+  private async build(): Promise<CharacterHealthReport> {
     // "buyable" is the storefront's own idea: a price, a photo, and status in/low (what the "new" group shows). Weeks start on Monday in
     // the shop's time zone. The face point is looked up for the first photo only, the one a face crop would be cut from.
     const [rows, week] = await Promise.all([

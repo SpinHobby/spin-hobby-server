@@ -23,8 +23,16 @@ export const FINDS_EVENTS = [
 /** Every name the server counts. Anything else is dropped, so a newer or older website never costs a batch its known steps. */
 export const ACCEPTED_EVENTS: readonly string[] = [...EVENTS, ...FINDS_EVENTS];
 export type AnalyticsEvent = FunnelEvent | (typeof FINDS_EVENTS)[number];
-/** Steps whose count is also kept per product. */
-const PER_PRODUCT = new Set<AnalyticsEvent>(['product_view', 'add_to_cart']);
+/**
+ * Steps whose count is also kept per product. The top-products list reads only views and carts, so the extra rows do not change it;
+ * they let the owner see which add-on and "sold, similar" items get clicked.
+ */
+const PER_PRODUCT = new Set<AnalyticsEvent>([
+  'product_view',
+  'add_to_cart',
+  'reach_add',
+  'sold_similar_click',
+]);
 const SALE_STATUSES = ['paid', 'preorder_reserved', 'fulfilled', 'shipped', 'refunded'];
 
 /** An error a shopper's browser ran into, sent by the website (truncated, never with personal data). */
