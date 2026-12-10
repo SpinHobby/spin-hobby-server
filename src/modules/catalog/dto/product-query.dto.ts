@@ -21,7 +21,7 @@ export class ProductQuery {
   @IsOptional()
   status?: string | null;
 
-  /** `featured`, `new`, `release`, `price_asc`, `price_desc` or `pop`. */
+  /** `featured`, `new`, `release`, `price_asc`, `price_desc`, `pop` or `variety` (one item of every series in turn, kinds mixed, buyable first, sold out last). */
   @IsOptional()
   sort?: string | null;
 

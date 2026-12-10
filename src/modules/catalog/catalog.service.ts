@@ -38,6 +38,35 @@ const SORTS: Record<string, string> = {
   pop: 'rank asc nulls last, id',
 };
 
+/**
+ * sort=variety: show the width of the shop. A new opt-in sort value, so nothing changes for callers that do not send it and
+ * no environment switch is needed.
+ * One statement: this CTE is computed over the FILTERED rows only (it repeats the same where clause, with the same parameters),
+ * and the list then joins it and orders by `pos`, so the other sorts' SQL is untouched.
+ *  - tier: buyable (BUYABLE_SQL) first, then pre-orders, then anything else, then sold out / closed last.
+ *  - round: each item is numbered inside its series (an item with no series is a group of its own) by the "featured" order, so
+ *    round 1 holds one item of every series, round 2 the second item of every series, and so on.
+ *  - kind: inside one round the items are numbered inside their top-level shop category (Square category if it has none) and
+ *    ordered by that number, so neighbours differ in kind until a kind runs out. Kinds and series are then ordered by a hash of
+ *    their name, which is arbitrary but fixed, so the order never changes between page requests; id is the final tie-break and
+ *    pos is a unique row number, so offset paging never repeats or skips an item.
+ */
+const varietySql = (filter: string) => `variety as (
+  select id, row_number() over (order by tier, round, kind_no, md5(kind), md5(series_key), id) as pos from (
+    select id, tier, round, series_key, kind,
+           row_number() over (partition by tier, round, kind order by md5(series_key), id) as kind_no from (
+      select id, tier, series_key, kind,
+             row_number() over (partition by tier, series_key order by is_featured desc, case when is_featured then sort_order end, created_at desc, id) as round from (
+        select sp.id, sp.is_featured, sp.sort_order, sp.created_at,
+               case when ${BUYABLE_SQL} then 0 when sp.status = 'pre' then 1 when sp.status in ('out', 'closed') then 3 else 2 end as tier,
+               coalesce(nullif(lower(btrim(sp.series)), ''), 'id:' || sp.id) as series_key,
+               coalesce((select cp.lineage[1]::text from cat_paths cp where cp.id = sp.category_id), lower(coalesce(sp.category, ''))) as kind
+          from public.storefront_products sp ${filter}
+      ) a
+    ) b
+  ) c
+)`;
+
 /** What a shopper can buy now: priced, with a photo, in stock or low (pre-orders are not included). One rule for the list filter and the count. */
 export const BUYABLE_SQL =
   "price_cents > 0 and cardinality(images) > 0 and status in ('in', 'low')";
@@ -329,6 +358,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     let order = SORTS[query.sort ?? 'new'] ?? SORTS.new;
     const listParams = [...params];
     let popular = '';
+    let joins = '';
+    let listFilter = filter;
     // a search shown "Featured" puts names with the whole phrase first, then names that start with it
     if (q && (query.sort ?? 'featured') === 'featured') {
       listParams.push(likePattern(q), likePattern(q).slice(1));
@@ -337,12 +368,18 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       order = `(name ilike $${listParams.length - 1}) desc, (name ilike $${listParams.length}) desc, ${score}(status in ('out', 'closed')), ${POPULARITY_SCORE} desc, ${order}`;
       popular = `, ${POPULAR}`;
     }
+    if (query.sort === 'variety') {
+      popular = `, ${varietySql(filter)}`;
+      joins = 'join variety on variety.id = sp.id';
+      listFilter = ''; // already applied inside the variety CTE
+      order = 'variety.pos';
+    }
     if (fuzzy) order = `(${exact}) desc, ${order}`;
     const [rows, count] = await Promise.all([
       this.db.many<StorefrontProductRow>(
         `${CATEGORY_PATHS}${popular} select sp.* from public.storefront_products sp
-          ${popular ? POPULARITY_JOINS : ''}
-          ${filter} order by ${order} limit ${limit} offset ${offset}`,
+          ${joins || (popular ? POPULARITY_JOINS : '')}
+          ${listFilter} order by ${order} limit ${limit} offset ${offset}`,
         listParams,
       ),
       this.db.one<{ total: number; exact: number }>(
