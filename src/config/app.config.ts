@@ -163,6 +163,12 @@ export const rewardsAllowed = () => {
  */
 export const homeCountsEnabled = () => env('HOME_COUNTS') === 'on';
 
+/**
+ * Whether layout answers include the newer homepage blocks (`fresh`, `under35`). `FINDS_BLOCKS=on` turns it on; anything else leaves
+ * them out, as before. Turn it on only once a website that knows them is live (an older one fails on a block it has no label for).
+ */
+export const findsBlocksEnabled = () => env('FINDS_BLOCKS') === 'on';
+
 /** The shop's Discord invite and Instagram, linked from the welcome email (the website has its own copy in src/v3/links.ts). */
 export const discordUrl = () => env('DISCORD_URL') ?? 'https://discord.gg/7wGWc7AGcd';
 export const instagramUrl = () => env('INSTAGRAM_URL') ?? 'https://www.instagram.com/spinhobby';

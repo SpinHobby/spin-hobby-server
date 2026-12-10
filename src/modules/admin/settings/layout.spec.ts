@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { DEFAULT_LAYOUT, LAYOUT_SECTIONS, storefrontLayout } from './layout.js';
+import { afterEach, describe, expect, it } from 'vitest';
+import { DEFAULT_LAYOUT, LAYOUT_SECTIONS, shopperLayout, storefrontLayout } from './layout.js';
 
 describe('storefrontLayout', () => {
   it('is the default layout when nothing is stored', () => {
@@ -64,10 +64,10 @@ describe('storefrontLayout', () => {
     const layout = storefrontLayout({
       sections: old.map((id) => ({ id, visible: id !== 'trust' })),
     });
-    expect(layout.sections.map((s) => s.id)).toEqual([...old, 'under35', 'fresh']);
+    expect(layout.sections.map((s) => s.id)).toEqual([...old, 'fresh', 'under35']);
     expect(layout.sections.find((s) => s.id === 'trust')).toEqual({ id: 'trust', visible: false });
-    expect(layout.sections.at(-2)).toEqual({ id: 'under35', visible: true });
-    expect(layout.sections.at(-1)).toEqual({ id: 'fresh', visible: true });
+    expect(layout.sections.at(-1)).toEqual({ id: 'under35', visible: true });
+    expect(layout.sections.at(-2)).toEqual({ id: 'fresh', visible: true });
     // the same layout, merged again, comes out the same
     expect(storefrontLayout(layout)).toEqual(layout);
   });
@@ -105,5 +105,45 @@ describe('storefrontLayout', () => {
     expect(layout.sections.find((s) => s.id === 'sold')).toEqual({ id: 'sold', visible: false });
     expect(layout.sections.at(-1)).toEqual({ id: 'fresh', visible: true });
     expect(storefrontLayout(layout)).toEqual(layout);
+  });
+
+  it('puts the two newer blocks in the same default order as the website: fresh, then under35, ahead of the shop', () => {
+    const ids = LAYOUT_SECTIONS as readonly string[];
+    expect(ids.indexOf('fresh')).toBe(ids.indexOf('under35') - 1);
+    expect(ids.indexOf('under35')).toBe(ids.indexOf('shop') - 1);
+  });
+});
+
+describe('shopperLayout (what the website is sent)', () => {
+  const before = [
+    'hero',
+    'trust',
+    'preorders',
+    'lists',
+    'series',
+    'recent',
+    'shop',
+    'sold',
+    'about',
+    'events',
+  ];
+  afterEach(() => {
+    delete process.env.FINDS_BLOCKS;
+  });
+
+  it('leaves the newer blocks out unless FINDS_BLOCKS=on: the same ten blocks as before', () => {
+    delete process.env.FINDS_BLOCKS;
+    expect(shopperLayout(null).sections.map((s) => s.id)).toEqual(before);
+    const saved = storefrontLayout({ sections: [{ id: 'fresh', visible: false }] });
+    expect(shopperLayout(saved).sections.map((s) => s.id)).not.toContain('fresh');
+    expect(shopperLayout(saved).sections.map((s) => s.id)).not.toContain('under35');
+    process.env.FINDS_BLOCKS = 'off';
+    expect(shopperLayout(null).sections).toHaveLength(10);
+  });
+
+  it('includes them when FINDS_BLOCKS=on', () => {
+    process.env.FINDS_BLOCKS = 'on';
+    expect(shopperLayout(null)).toEqual(DEFAULT_LAYOUT);
+    expect(shopperLayout(null).sections).toHaveLength(12);
   });
 });

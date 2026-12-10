@@ -155,6 +155,31 @@ describe('since filter', () => {
   });
 });
 
+describe('since filter and bulk imports', () => {
+  it('leaves out products created in a minute that made ten or more (an import), keeps the rest', async () => {
+    const at = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    for (let i = 0; i < 10; i++) {
+      await seedProduct(pglite, {
+        category: 'Prize Figures',
+        series: 'Import Batch',
+        id: `M${i}`,
+        name: `Imported ${i}`,
+        priceCents: 1000,
+        stock: 0,
+        image: `https://img/M${i}.jpg`,
+      });
+      await pglite.query(
+        'update public.catalog_products set square_created_at = $2 where square_item_id = $1',
+        [`M${i}`, at],
+      );
+    }
+    expect(ids(await http.get('/products?series=import-batch&limit=60')).sort()).toHaveLength(10);
+    expect(ids(await http.get('/products?series=import-batch&since=7&limit=60'))).toEqual([]);
+    // a real arrival the same days is still there
+    expect(ids(await http.get('/products?series=buyable-test&since=7&limit=60'))).toContain('B1');
+  });
+});
+
 describe('homepage buyableCount', () => {
   it('is left out while HOME_COUNTS is off', async () => {
     delete process.env.HOME_COUNTS;

@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { inventoryEvents } from '../../common/inventory-events.js';
 import { homeCountsEnabled } from '../../config/app.config.js';
 import { AppError } from '../../common/errors.js';
 import { likePattern } from '../../common/validation/rules.js';
@@ -42,6 +43,8 @@ export const BUYABLE_SQL =
   "price_cents > 0 and cardinality(images) > 0 and status in ('in', 'low')";
 /** How long the homepage's live counts are kept before they are read again. */
 const HOME_COUNTS_TTL_MS = 60_000;
+/** This many products first added in the same minute count as a bulk import, not as new arrivals. */
+export const MANY_AT_ONCE = 10;
 
 /** Storefront menu sections. Category groups match by keyword on the shop category path or Square category. */
 export const GROUPS: Record<string, { status?: string[]; sale?: boolean; pattern?: string }> = {
@@ -208,8 +211,21 @@ const DEFAULT_EVENTS = [
 }));
 
 @Injectable()
-export class CatalogService {
+export class CatalogService implements OnModuleInit, OnModuleDestroy {
+  private unsubscribe: (() => void) | null = null;
+
   constructor(private readonly db: Db) {}
+
+  onModuleInit() {
+    // a sale or restock changes what can be bought: count again at the next visit
+    this.unsubscribe = inventoryEvents.on(() => {
+      this.buyableCache = null;
+    });
+  }
+
+  onModuleDestroy() {
+    this.unsubscribe?.();
+  }
 
   async productPage(query: ProductQuery, suggesting = false) {
     const limit = Math.min(Math.max(Number(query.limit ?? 24) || 24, 1), 60);
@@ -260,8 +276,15 @@ export class CatalogService {
       add((n) => `price_cents < ${n}`, Math.round(max * 100));
     if (query.buyable === 'true') where.push(BUYABLE_SQL);
     // first added within the last N days (the DTO has already checked it is a whole number, 1 to 60)
-    if (query.since != null)
+    // A minute in which MANY_AT_ONCE or more products were created is an import or a re-sync, not new stock: those are left out.
+    if (query.since != null) {
       add((n) => `created_at >= now() - (${n}::int * interval '1 day')`, Number(query.since));
+      add(
+        (n) =>
+          `(select count(*) from public.storefront_products q where date_trunc('minute', q.created_at) = date_trunc('minute', sp.created_at)) < ${n}::int`,
+        MANY_AT_ONCE,
+      );
+    }
     const seriesSlug = query.series?.trim().toLowerCase().slice(0, 100);
     if (seriesSlug) add((n) => `series = any(${n}::text[])`, await this.seriesNamed(seriesSlug));
     const q = query.q?.trim().slice(0, 100);
@@ -529,6 +552,15 @@ export class CatalogService {
     return count;
   }
 
+  /** The count is a nice-to-have: if it can't be read, the rest of the homepage is still sent without it. */
+  private async buyableCountField(): Promise<{ buyableCount?: number }> {
+    try {
+      return { buyableCount: await this.buyableCount() };
+    } catch {
+      return {};
+    }
+  }
+
   async homepage() {
     const [
       slides,
@@ -596,7 +628,7 @@ export class CatalogService {
       // Numbers for the two promo cards beside the hero.
       promos: { closingSoon: promo?.closing_soon ?? 0, maxDiscountPct: promo?.max_discount ?? 0 },
       freeShippingThresholdCents: Math.round(free * 100),
-      ...(homeCountsEnabled() ? { buyableCount: await this.buyableCount() } : {}),
+      ...(homeCountsEnabled() ? await this.buyableCountField() : {}),
     };
   }
 
