@@ -219,10 +219,10 @@ const api = spawn(process.execPath, [nestCli, 'start', '--watch'], {
     ALLOWED_ORIGINS: 'http://localhost:5173,http://localhost:4173',
     // checkout completes with a test payment (no money) when no payment keys are set
     DEV_TEST_PAYMENTS: 'true',
-    // the homepage's live counts (buyableCount) are on for local runs
-    HOME_COUNTS: 'on',
-    // the newer homepage blocks (fresh, under35) are in the layout for local runs
-    FINDS_BLOCKS: 'on',
+    // the homepage's live counts (buyableCount) are on for local runs; HOME_COUNTS=off in the shell gives the live site's shape
+    HOME_COUNTS: process.env.HOME_COUNTS ?? 'on',
+    // the newer homepage blocks (fresh, under35) are in the layout for local runs; FINDS_BLOCKS=off leaves them out
+    FINDS_BLOCKS: process.env.FINDS_BLOCKS ?? 'on',
     // links and pictures in emails (mascots, icons) point at the local website, which has them before the live site does
     STOREFRONT_URL: setting('DEV_STOREFRONT_URL') || 'http://localhost:3000',
     // every email goes to the local Mailpit inbox, even with a Resend key in .env
