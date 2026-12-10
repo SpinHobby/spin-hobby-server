@@ -45,18 +45,21 @@ const SORTS: Record<string, string> = {
  * and the list then joins it and orders by `pos`, so the other sorts' SQL is untouched.
  *  - tier: buyable (BUYABLE_SQL) first, then pre-orders, then anything else, then sold out / closed last.
  *  - round: each item is numbered inside its series (an item with no series is a group of its own) by the "featured" order, so
- *    round 1 holds one item of every series, round 2 the second item of every series, and so on.
- *  - kind: inside one round the items are numbered inside their top-level shop category (Square category if it has none) and
+ *    round 1 holds the first item of every series. An item's place is then its fraction of the way through its series
+ *    ((round - 1) / series size): a series of 6 puts its items at 0, 1/6, 2/6 ... and a series of 2 at 0 and 1/2, so a big
+ *    series is spread across the whole list instead of piling up at the end once the small series run out.
+ *  - kind: inside one place (same tier and fraction) the items are numbered inside their top-level shop category (Square category if it has none) and
  *    ordered by that number, so neighbours differ in kind until a kind runs out. Kinds and series are then ordered by a hash of
  *    their name, which is arbitrary but fixed, so the order never changes between page requests; id is the final tie-break and
  *    pos is a unique row number, so offset paging never repeats or skips an item.
  */
 const varietySql = (filter: string) => `variety as (
-  select id, row_number() over (order by tier, round, kind_no, md5(kind), md5(series_key), id) as pos from (
-    select id, tier, round, series_key, kind,
-           row_number() over (partition by tier, round, kind order by md5(series_key), id) as kind_no from (
+  select id, row_number() over (order by tier, frac, kind_no, md5(kind), md5(series_key), id) as pos from (
+    select id, tier, frac, series_key, kind,
+           row_number() over (partition by tier, frac, kind order by md5(series_key), id) as kind_no from (
       select id, tier, series_key, kind,
-             row_number() over (partition by tier, series_key order by is_featured desc, case when is_featured then sort_order end, created_at desc, id) as round from (
+             round((row_number() over (partition by tier, series_key order by is_featured desc, case when is_featured then sort_order end, created_at desc, id) - 1)::numeric
+                   / count(*) over (partition by tier, series_key), 6) as frac from (
         select sp.id, sp.is_featured, sp.sort_order, sp.created_at,
                case when ${BUYABLE_SQL} then 0 when sp.status = 'pre' then 1 when sp.status in ('out', 'closed') then 3 else 2 end as tier,
                coalesce(nullif(lower(btrim(sp.series)), ''), 'id:' || sp.id) as series_key,
@@ -355,20 +358,22 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         : 'true';
 
     const filter = where.length ? `where ${where.join(' and ')}` : '';
-    let order = SORTS[query.sort ?? 'new'] ?? SORTS.new;
+    // a search keeps its own best-match order: variety is for browsing, so with a search it falls back to featured
+    const sort = q && query.sort === 'variety' ? 'featured' : query.sort;
+    let order = SORTS[sort ?? 'new'] ?? SORTS.new;
     const listParams = [...params];
     let popular = '';
     let joins = '';
     let listFilter = filter;
     // a search shown "Featured" puts names with the whole phrase first, then names that start with it
-    if (q && (query.sort ?? 'featured') === 'featured') {
+    if (q && (sort ?? 'featured') === 'featured') {
       listParams.push(likePattern(q), likePattern(q).slice(1));
       const score = nameScores.length ? `(${nameScores.join(' + ')}) desc, ` : '';
       // then what can still be bought, then what sells and gets looked at most, so equally good matches show the popular one first
       order = `(name ilike $${listParams.length - 1}) desc, (name ilike $${listParams.length}) desc, ${score}(status in ('out', 'closed')), ${POPULARITY_SCORE} desc, ${order}`;
       popular = `, ${POPULAR}`;
     }
-    if (query.sort === 'variety') {
+    if (sort === 'variety') {
       popular = `, ${varietySql(filter)}`;
       joins = 'join variety on variety.id = sp.id';
       listFilter = ''; // already applied inside the variety CTE

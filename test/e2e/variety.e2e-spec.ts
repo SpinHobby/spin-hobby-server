@@ -15,7 +15,7 @@ const list = async (qs: string) =>
   };
 const ids = (r: { items: Item[] }) => r.items.map((p) => p.id);
 
-const KINDS = ['Prize Figures', 'Plush', 'Badges'];
+const KINDS = ['Prizes', 'Plush', 'Badges'];
 const SERIES_COUNT = 30; // more than 24, so the first 24 can all be different series
 const buyable = (id: string, series: string | null, category: string, priceCents = 1500) =>
   seedProduct(pglite, {
@@ -40,6 +40,10 @@ beforeAll(async () => {
         1000 + s * 10 + i,
       );
   }
+  for (let i = 0; i < 12; i++)
+    await buyable(`BIG-${i}`, 'Big Run', KINDS[i % KINDS.length], 5000 + i);
+  await buyable('LATE-0', 'Late Plush', 'Badges', 4000);
+  await buyable('LATE-1', 'Late Plush', 'Plush', 4001);
   await buyable('LOOSE1', null, 'Plush');
   await buyable('LOOSE2', null, 'Badges');
   await seedProduct(pglite, {
@@ -122,14 +126,18 @@ describe('sort=variety', () => {
   it('composes with buyable=true and with category', async () => {
     const b = await list('sort=variety&buyable=true&limit=60');
     expect(ids(b).some((i) => ['PRE1', 'OUT1', 'OUT2'].includes(i))).toBe(false);
-    expect(b.total).toBe(SERIES_COUNT * 2 + 4 + 2);
+    expect(b.total).toBe(SERIES_COUNT * 2 + 4 + 2 + 2 + 12);
     const c = await list('sort=variety&buyable=true&category=Plush&limit=60');
     expect(c.items.length).toBeGreaterThan(0);
     expect(c.items.every((p) => p.category === 'Plush')).toBe(true);
     expect(c.total).toBe(c.items.length);
-    // rounds are counted over the filtered rows: the first plush of every series comes before any second one
+    // positions are counted over the filtered rows: the first plush of every series comes before any second one
     const keys = c.items.map((p) => p.series ?? `id:${p.id}`);
     expect(new Set(keys.slice(0, 5)).size).toBe(5);
+    // Late Plush has a badge first and a plush second: its plush is its first plush, so it is in the first round of the plush list
+    const firstRound = new Set(keys.slice(0, new Set(keys).size));
+    expect(firstRound.size).toBe(new Set(keys).size);
+    expect(ids(c).indexOf('LATE-1')).toBeLessThan(new Set(keys).size);
     const s = await list('sort=variety&series=variety-series-0&limit=60');
     expect(s.items.every((p) => p.series === 'Variety Series 0')).toBe(true);
     expect(s.total).toBe(6);
@@ -143,5 +151,33 @@ describe('sort=variety', () => {
     const plain = await list('limit=60');
     expect(ids(await list('sort=nonsense&limit=60'))).toEqual(ids(plain));
     expect(ids(await list('sort=new&limit=60'))).toEqual(ids(plain));
+  });
+});
+
+describe('sort=variety with one big series', () => {
+  it('spreads a big series across the list instead of ending in a run', async () => {
+    let page = await list('sort=variety&buyable=true&limit=50');
+    const all = [...page.items];
+    while (page.cursor) {
+      page = await list(`sort=variety&buyable=true&limit=50&cursor=${page.cursor}`);
+      all.push(...page.items);
+    }
+    const big = all.map((p) => p.series === 'Big Run');
+    expect(big.filter(Boolean)).toHaveLength(12);
+    let run = 0;
+    let longest = 0;
+    for (const b of big) {
+      run = b ? run + 1 : 0;
+      longest = Math.max(longest, run);
+    }
+    expect(longest).toBeLessThanOrEqual(2);
+    // not bunched in the last third either
+    const last = big.slice(Math.floor((big.length * 2) / 3)).filter(Boolean).length;
+    expect(last).toBeLessThanOrEqual(5);
+  });
+
+  it('ignores variety when there is a search, so the best match stays first', async () => {
+    const r = await list('sort=variety&q=BIG-3&limit=10');
+    expect(ids(r)[0]).toBe('BIG-3');
   });
 });
