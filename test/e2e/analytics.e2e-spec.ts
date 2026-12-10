@@ -56,8 +56,14 @@ describe('site analytics', () => {
     expect(Object.keys(rows[0]).sort()).toEqual(['count', 'day', 'event', 'product_id']);
   });
 
-  it('refuses unknown steps and oversized batches', async () => {
-    await send([{ name: 'purchase' }]).expect(400);
+  it('drops unknown steps and keeps the known ones; refuses empty and oversized batches', async () => {
+    await send([{ name: 'purchase' }]).expect(204);
+    await send([{ name: 'purchase' }, { name: 'sold_open' }]).expect(204);
+    const { rows } = await pglite.query<{ count: number }>(
+      "select count from public.analytics_daily where event = 'sold_open'",
+    );
+    expect(rows).toEqual([{ count: 1 }]);
+    expect((await summary()).totals).not.toHaveProperty('sold_open'); // not part of the funnel
     await send([]).expect(400);
     await send(Array.from({ length: 21 }, () => ({ name: 'visit' }))).expect(400);
   });
