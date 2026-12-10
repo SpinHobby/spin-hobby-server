@@ -103,6 +103,58 @@ describe('buyable filter', () => {
   });
 });
 
+describe('since filter', () => {
+  const DAY = 86_400_000;
+  const stamp = (id: string, offsetMs: number) =>
+    pglite.query(
+      'update public.catalog_products set square_created_at = $2 where square_item_id = $1',
+      [id, new Date(Date.now() + offsetMs).toISOString()],
+    );
+
+  beforeAll(async () => {
+    // the other three are 30 days old; B1 is 3 days old, B2 is just inside 7 days, B3 is just outside 7 days, X1 (sold out) is new
+    await stamp('B1', -3 * DAY);
+    await stamp('B2', -7 * DAY + 60_000);
+    await stamp('B3', -7 * DAY - 60_000);
+    await stamp('X1', -1 * DAY);
+    for (const id of ['X2', 'X3', 'X4']) await stamp(id, -30 * DAY);
+  });
+
+  it('keeps items first added within N days, and the day boundary is exact', async () => {
+    const res = await http
+      .get('/products?series=buyable-test&since=7&sort=new&limit=60')
+      .expect(200);
+    expect(ids(res)).toEqual(['X1', 'B1', 'B2']);
+    expect(res.body.total).toBe(3);
+    expect(ids(await http.get('/products?series=buyable-test&since=3&limit=60'))).toEqual(['X1']);
+    expect(ids(await http.get('/products?series=buyable-test&since=1&limit=60'))).toEqual([]);
+    expect(ids(await http.get('/products?series=buyable-test&since=8&limit=60'))).toContain('B3');
+  });
+
+  it('composes with buyable and sorts newest first', async () => {
+    expect(ids(await http.get('/products?buyable=true&since=7&sort=new&limit=60'))).toEqual([
+      'B1',
+      'B2',
+    ]);
+    expect(ids(await http.get('/products?buyable=true&since=14&sort=new&limit=60'))).toEqual([
+      'B1',
+      'B2',
+      'B3',
+    ]);
+  });
+
+  it('is no filter when left out, and does not add a date to the list items', async () => {
+    const res = await http.get('/products?series=buyable-test&limit=60').expect(200);
+    expect(res.body.total).toBe(7);
+    expect(res.body.items[0]).not.toHaveProperty('createdAt');
+  });
+
+  it('refuses a value that is not a whole number of days from 1 to 60', async () => {
+    for (const bad of ['0', '61', '-1', '7.5', 'abc', ''])
+      await http.get(`/products?since=${bad}`).expect(400);
+  });
+});
+
 describe('homepage buyableCount', () => {
   it('is left out while HOME_COUNTS is off', async () => {
     delete process.env.HOME_COUNTS;

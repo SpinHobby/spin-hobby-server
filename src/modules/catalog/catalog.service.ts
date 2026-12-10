@@ -259,6 +259,9 @@ export class CatalogService {
     if (query.max != null && query.max !== '' && Number.isFinite(max) && max >= 0)
       add((n) => `price_cents < ${n}`, Math.round(max * 100));
     if (query.buyable === 'true') where.push(BUYABLE_SQL);
+    // first added within the last N days (the DTO has already checked it is a whole number, 1 to 60)
+    if (query.since != null)
+      add((n) => `created_at >= now() - (${n}::int * interval '1 day')`, Number(query.since));
     const seriesSlug = query.series?.trim().toLowerCase().slice(0, 100);
     if (seriesSlug) add((n) => `series = any(${n}::text[])`, await this.seriesNamed(seriesSlug));
     const q = query.q?.trim().slice(0, 100);

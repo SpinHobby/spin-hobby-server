@@ -1,4 +1,4 @@
-import { IsIn, IsOptional } from 'class-validator';
+import { IsIn, IsOptional, Matches } from 'class-validator';
 
 /**
  * The filters, sort and paging of a product list. Every field is optional and lenient on purpose: a bad
@@ -60,4 +60,12 @@ export class ProductQuery {
   @IsOptional()
   @IsIn(['true', 'false'], { message: 'buyable must be true or false.' })
   buyable?: string | null;
+
+  /**
+   * A whole number of days, 1 to 60: keeps only products first added within that many days (the storefront's `created_at`, which is
+   * Square's first-made date, kept through restocks and re-syncs). Combines with the other filters. Left out: no such filter.
+   */
+  @IsOptional()
+  @Matches(/^([1-9]|[1-5][0-9]|60)$/, { message: 'since must be a whole number of days, 1 to 60.' })
+  since?: string | null;
 }
