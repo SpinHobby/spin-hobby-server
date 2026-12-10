@@ -2,6 +2,8 @@ import { ChannelPhotosService } from './products/channel-photos.service.js';
 import { RewardsModule } from '../rewards/rewards.module.js';
 import { PhotoFramesService } from './products/photo-frames.service.js';
 import { PhotoFocusService } from './products/photo-focus.service.js';
+import { CharacterHealthController } from './products/character-health.controller.js';
+import { CharacterHealthService } from './products/character-health.service.js';
 import { AdminRequestsController } from './requests/admin-requests.controller.js';
 import { AdminRequestsService } from './requests/admin-requests.service.js';
 import { WebsitePhotosService } from './products/website-photos.service.js';
@@ -104,6 +106,7 @@ import { AssistantModule } from '../assistant/assistant.module.js';
     AdminAccountsController,
     AdminDashboardController,
     AdminProductsController,
+    CharacterHealthController,
     AdminOrdersController,
     AdminCategoriesController,
     AdminMerchController,
@@ -155,6 +158,7 @@ import { AssistantModule } from '../assistant/assistant.module.js';
     ChannelPhotosService,
     PhotoFramesService,
     PhotoFocusService,
+    CharacterHealthService,
     AdminRequestsService,
     WebsitePhotosService,
     AdminMerchService,
