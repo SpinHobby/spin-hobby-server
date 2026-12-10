@@ -8,6 +8,7 @@ export const LAYOUT_SECTIONS = [
   'lists',
   'series',
   'recent',
+  'under35',
   'shop',
   'sold',
   'about',

@@ -157,6 +157,12 @@ export const rewardsAllowed = () => {
   return v ? v === 'on' : !isProduction() || isStaging();
 };
 
+/**
+ * Whether the homepage carries live counts (`buyableCount`). `HOME_COUNTS=on` turns it on; anything else, or nothing, leaves it off,
+ * and the homepage answer is then exactly what it was before.
+ */
+export const homeCountsEnabled = () => env('HOME_COUNTS') === 'on';
+
 /** The shop's Discord invite and Instagram, linked from the welcome email (the website has its own copy in src/v3/links.ts). */
 export const discordUrl = () => env('DISCORD_URL') ?? 'https://discord.gg/7wGWc7AGcd';
 export const instagramUrl = () => env('INSTAGRAM_URL') ?? 'https://www.instagram.com/spinhobby';

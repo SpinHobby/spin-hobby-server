@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { homeCountsEnabled } from '../../config/app.config.js';
 import { AppError } from '../../common/errors.js';
 import { likePattern } from '../../common/validation/rules.js';
 import { Db } from '../../database/db.service.js';
@@ -35,6 +36,12 @@ const SORTS: Record<string, string> = {
   price_desc: 'price_cents desc, id',
   pop: 'rank asc nulls last, id',
 };
+
+/** What a shopper can buy now: priced, with a photo, in stock or low (pre-orders are not included). One rule for the list filter and the count. */
+export const BUYABLE_SQL =
+  "price_cents > 0 and cardinality(images) > 0 and status in ('in', 'low')";
+/** How long the homepage's live counts are kept before they are read again. */
+const HOME_COUNTS_TTL_MS = 60_000;
 
 /** Storefront menu sections. Category groups match by keyword on the shop category path or Square category. */
 export const GROUPS: Record<string, { status?: string[]; sale?: boolean; pattern?: string }> = {
@@ -251,6 +258,7 @@ export class CatalogService {
       add((n) => `price_cents >= ${n}`, Math.round(min * 100));
     if (query.max != null && query.max !== '' && Number.isFinite(max) && max >= 0)
       add((n) => `price_cents < ${n}`, Math.round(max * 100));
+    if (query.buyable === 'true') where.push(BUYABLE_SQL);
     const seriesSlug = query.series?.trim().toLowerCase().slice(0, 100);
     if (seriesSlug) add((n) => `series = any(${n}::text[])`, await this.seriesNamed(seriesSlug));
     const q = query.q?.trim().slice(0, 100);
@@ -504,6 +512,20 @@ export class CatalogService {
       .map((r) => ({ id: r.id, parentId: r.parent_id, name: r.name, sortOrder: r.sort_order }));
   }
 
+  private buyableCache: { count: number; at: number } | null = null;
+
+  /** How many products can be bought now (BUYABLE_SQL), kept for a minute so the homepage doesn't count on every visit. */
+  private async buyableCount(): Promise<number> {
+    const c = this.buyableCache;
+    if (c && Date.now() - c.at < HOME_COUNTS_TTL_MS) return c.count;
+    const row = await this.db.one<{ n: number }>(
+      `select count(*)::int as n from public.storefront_products where ${BUYABLE_SQL}`,
+    );
+    const count = row?.n ?? 0;
+    this.buyableCache = { count, at: Date.now() };
+    return count;
+  }
+
   async homepage() {
     const [
       slides,
@@ -571,6 +593,7 @@ export class CatalogService {
       // Numbers for the two promo cards beside the hero.
       promos: { closingSoon: promo?.closing_soon ?? 0, maxDiscountPct: promo?.max_discount ?? 0 },
       freeShippingThresholdCents: Math.round(free * 100),
+      ...(homeCountsEnabled() ? { buyableCount: await this.buyableCount() } : {}),
     };
   }
 

@@ -1,4 +1,4 @@
-import { IsOptional } from 'class-validator';
+import { IsIn, IsOptional } from 'class-validator';
 
 /**
  * The filters, sort and paging of a product list. Every field is optional and lenient on purpose: a bad
@@ -52,4 +52,12 @@ export class ProductQuery {
   /** Comma-separated product ids (e.g. the shopper's wishlist). */
   @IsOptional()
   ids?: string | null;
+
+  /**
+   * `true` keeps only what a shopper can buy now: priced above zero, with a photo, in stock or low (pre-orders are not included).
+   * Combines with the other filters. `false` or left out: no such filter.
+   */
+  @IsOptional()
+  @IsIn(['true', 'false'], { message: 'buyable must be true or false.' })
+  buyable?: string | null;
 }

@@ -36,4 +36,38 @@ describe('storefrontLayout', () => {
     expect(() => storefrontLayout({ announcementBar: 'yes' })).toThrow();
     expect(() => storefrontLayout('grid')).toThrow();
   });
+
+  it('accepts the Under $35 block in a saved layout', () => {
+    const layout = storefrontLayout({
+      sections: [
+        { id: 'under35', visible: false },
+        { id: 'hero', visible: true },
+      ],
+    });
+    expect(layout.sections[0]).toEqual({ id: 'under35', visible: false });
+    expect(layout.sections.map((s) => s.id).sort()).toEqual([...LAYOUT_SECTIONS].sort());
+  });
+
+  it('merges a layout saved before the Under $35 block: order and visibility kept, the new block added at the end, shown', () => {
+    const old = [
+      'shop',
+      'hero',
+      'trust',
+      'preorders',
+      'lists',
+      'series',
+      'recent',
+      'sold',
+      'about',
+      'events',
+    ];
+    const layout = storefrontLayout({
+      sections: old.map((id) => ({ id, visible: id !== 'trust' })),
+    });
+    expect(layout.sections.map((s) => s.id)).toEqual([...old, 'under35']);
+    expect(layout.sections.find((s) => s.id === 'trust')).toEqual({ id: 'trust', visible: false });
+    expect(layout.sections.at(-1)).toEqual({ id: 'under35', visible: true });
+    // the same layout, merged again, comes out the same
+    expect(storefrontLayout(layout)).toEqual(layout);
+  });
 });
