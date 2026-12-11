@@ -54,6 +54,36 @@ export class UpdateProductDto {
   @Rule(clearable)
   manufacturer?: string | null;
 
+  /** The product line ("Relax Time", "Luminasta"); blank clears it. */
+  @Provided()
+  @Rule((value) => {
+    const line = clearable(value);
+    if (typeof line === 'string' && line.trim().length > 120)
+      throw new AppError('The product line is too long (120 characters at most).');
+    return typeof line === 'string' ? line.trim() || null : line;
+  })
+  product_line?: string | null;
+
+  /** What kind of product it is ("Prize Figure", "Plush", "Keychain"); blank clears it. */
+  @Provided()
+  @Rule((value) => {
+    const kind = clearable(value);
+    if (typeof kind === 'string' && kind.trim().length > 60)
+      throw new AppError('The product type is too long (60 characters at most).');
+    return typeof kind === 'string' ? kind.trim() || null : kind;
+  })
+  product_type?: string | null;
+
+  /** The version its box names ("Flower Dress", "SUMMER ver."); blank clears it. */
+  @Provided()
+  @Rule((value) => {
+    const version = clearable(value);
+    if (typeof version === 'string' && version.trim().length > 80)
+      throw new AppError('The version is too long (80 characters at most).');
+    return typeof version === 'string' ? version.trim() || null : version;
+  })
+  product_version?: string | null;
+
   @Provided()
   @Rule(clearable)
   jan_code?: string | null;

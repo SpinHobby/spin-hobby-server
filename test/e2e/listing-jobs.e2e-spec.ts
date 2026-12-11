@@ -161,6 +161,43 @@ describe('a photo computer', () => {
     });
   });
 
+  it("keeps where a listing job's clean photo came from, so the admin labels a real photo as real", async () => {
+    const w = await worker('Source PC');
+    const names = ['own.jpg', 'maker-shot.jpg', 'base.jpg', 'odd.jpg', 'older.jpg'];
+    await upload(names).expect(200);
+    const jobs: Record<string, { id: string }> = {};
+    for (let job = await w.claim(); job; job = await w.claim()) jobs[job.fileName] = job;
+    const sent: Record<string, unknown> = {
+      'own.jpg': 'own',
+      'maker-shot.jpg': 'maker',
+      'base.jpg': 'base',
+      'odd.jpg': 'real', // not a value the shop knows: dropped, so it is shown as not known
+      'older.jpg': undefined, // an app from before listing jobs said it
+    };
+    const ids: Record<string, string> = {};
+    for (const [i, name] of names.entries()) {
+      await w
+        .submit(
+          jobs[name].id,
+          draft({ sourceKey: `listing-source-clean-${i}`, cleanFrom: sent[name] }),
+          { flags: [], seconds: 30 },
+          true,
+        )
+        .expect(200);
+      ids[name] = (await list()).jobs.find((j) => j.id === jobs[name].id)!.draftId!;
+    }
+    const inbox = (await http.get('/admin/imports').set(asStaff).expect(200)).body.imports as {
+      id: string;
+      details: { cleanFrom: string | null };
+    }[];
+    const from = (name: string) => inbox.find((d) => d.id === ids[name])!.details.cleanFrom;
+    expect(from('own.jpg')).toBe('own');
+    expect(from('maker-shot.jpg')).toBe('maker');
+    expect(from('base.jpg')).toBe('base');
+    expect(from('odd.jpg')).toBeNull();
+    expect(from('older.jpg')).toBeNull();
+  });
+
   it('sends back a draft, which lands in the Imports inbox, and the job is done', async () => {
     const w = await worker('Result PC');
     await upload(['finished.jpg']).expect(200);

@@ -87,11 +87,26 @@ export function allowedOrigins(): string[] {
 }
 
 /**
+ * The Gleamshelf website (gleamshelf.com), plus GLEAMSHELF_SITE_ORIGINS (comma separated, `*` as in ALLOWED_ORIGINS) for its
+ * previews. It may only post its sign-up form (app.setup.ts): it is not a storefront, so it is not in allowedOrigins().
+ */
+export function gleamshelfSiteOrigin(origin: string): boolean {
+  return matchesOrigin(
+    ['https://gleamshelf.com', 'https://www.gleamshelf.com', ...envList('GLEAMSHELF_SITE_ORIGINS')],
+    origin,
+  );
+}
+
+/**
  * Whether a browser origin may call the API. ALLOWED_ORIGINS entries may use `*` for one
  * subdomain label, e.g. `https://*--spinhobby.netlify.app` for Netlify deploy previews.
  */
 export function originAllowed(origin: string): boolean {
-  return allowedOrigins().some((entry) => {
+  return matchesOrigin(allowedOrigins(), origin);
+}
+
+function matchesOrigin(entries: string[], origin: string): boolean {
+  return entries.some((entry) => {
     if (!entry.includes('*')) return entry === origin;
     const pattern = entry
       .split('*')

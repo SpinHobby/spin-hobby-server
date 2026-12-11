@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { AppError } from '../../../common/errors.js';
 import { Db } from '../../../database/db.service.js';
 import { AdminLog } from '../admin-log.service.js';
-import { STANDARD_TREE, suggestCategory } from './standard-tree.js';
+import { placeInShop, STANDARD_TREE, suggestCategory } from './standard-tree.js';
 
 interface CategoryRow {
   id: string;
@@ -96,19 +96,12 @@ export class CategorySortingService {
 
   /**
    * A suggested category for each product without one (or every product when `all`), from its name and Square
-   * category. Suggestions point at a category the shop has with that name, preferring the one in the ready-made tree.
+   * category, placed in the shop's own categories: the one of that kind when the shop has it, under any name a shop
+   * uses for it, and otherwise the wider one above it ("Figures" for a figure nobody can call bishoujo or not).
    */
   async suggestions(all: boolean) {
     const categories = await this.all();
-    const idFor = (name: string) => {
-      const matches = categories.filter((c) => key(c.name) === key(name));
-      const parentName = STANDARD_TREE.find((t) => t.children.includes(name))?.name;
-      const standard = matches.find((c) => {
-        const parent = categories.find((p) => p.id === c.parent_id);
-        return parent && parentName && key(parent.name) === key(parentName);
-      });
-      return (standard ?? matches[0])?.id ?? null;
-    };
+    const nameOf = (id: string) => categories.find((c) => c.id === id)?.name ?? '';
     const products = await this.db.many<{
       id: string;
       name: string;
@@ -127,16 +120,21 @@ export class CategorySortingService {
     );
     const items = products.map((p) => {
       const s = suggestCategory(p.name, p.square_category);
-      const suggestedId = s?.category ? idFor(s.category) : null;
+      const placed = s && placeInShop(s, `${p.name} ${p.square_category ?? ''}`, categories);
       return {
         id: p.id,
         name: p.name,
         image: p.image,
         squareCategory: p.square_category,
         currentCategoryId: p.category_id,
-        suggestedCategoryId: suggestedId,
-        choices: (s?.choices ?? []).map(idFor).filter((id): id is string => !!id),
-        reason: s?.reason ?? null,
+        suggestedCategoryId: placed?.id ?? null,
+        choices: placed?.choices ?? [],
+        // (says so when the shop has no category of that exact kind, so the wider one is no surprise)
+        reason: !s
+          ? null
+          : placed && !placed.exact && s.category
+            ? `${s.reason}: a kind of ${s.category}, which you keep under ${nameOf(placed.id)}`
+            : s.reason,
       };
     });
     return { items, total: items.length };
