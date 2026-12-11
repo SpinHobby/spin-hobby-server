@@ -55,6 +55,11 @@ import { AdminDashboardController } from './dashboard/admin-dashboard.controller
 import { AdminDashboardService } from './dashboard/admin-dashboard.service.js';
 import { AdminEventsController } from './events/admin-events.controller.js';
 import { AdminEventsService } from './events/admin-events.service.js';
+import {
+  AdminBoothPhotosController,
+  BoothPhotosController,
+} from './events/booth-photos.controller.js';
+import { BoothPhotosService } from './events/booth-photos.service.js';
 import { AdminReviewsController } from './reviews/admin-reviews.controller.js';
 import {
   AdminSearchController,
@@ -114,6 +119,8 @@ import { AssistantModule } from '../assistant/assistant.module.js';
     AdminHomepageController,
     AdminRequestsController,
     AdminEventsController,
+    AdminBoothPhotosController,
+    BoothPhotosController,
     AdminReviewsController,
     AdminSearchController,
     AdminSynonymsController,
@@ -168,6 +175,7 @@ import { AssistantModule } from '../assistant/assistant.module.js';
     AdminSettingsService,
     AdminHomepageService,
     AdminEventsService,
+    BoothPhotosService,
     AdminReviewsService,
     AdminSearchService,
     AdminSquareService,
