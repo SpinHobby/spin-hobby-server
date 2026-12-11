@@ -49,15 +49,18 @@ const SORTS: Record<string, string> = {
  *    ((round - 1) / series size): a series of 6 puts its items at 0, 1/6, 2/6 ... and a series of 2 at 0 and 1/2, so a big
  *    series is spread across the whole list instead of piling up at the end once the small series run out.
  *  - kind: inside one place (same tier and fraction) the items are numbered inside their top-level shop category (Square category if it has none) and
- *    ordered by that number, so neighbours differ in kind until a kind runs out. Kinds and series are then ordered by a hash of
- *    their name, which is arbitrary but fixed, so the order never changes between page requests; id is the final tie-break and
- *    pos is a unique row number, so offset paging never repeats or skips an item.
+ *    ordered by that number, so neighbours differ in kind until a kind runs out. Where two series share a place the bigger
+ *    series always goes first (the same way every time, so a big series and a smaller one never line up as three of the big one
+ *    in a row); kinds and series are then ordered by a hash of their name, which is arbitrary but fixed, so the order never
+ *    changes between page requests; id is the final tie-break and pos is a unique row number, so offset paging never repeats
+ *    or skips an item.
  */
 const varietySql = (filter: string) => `variety as (
-  select id, row_number() over (order by tier, frac, kind_no, md5(kind), md5(series_key), id) as pos from (
-    select id, tier, frac, series_key, kind,
-           row_number() over (partition by tier, frac, kind order by md5(series_key), id) as kind_no from (
+  select id, row_number() over (order by tier, frac, kind_no, size desc, md5(kind), md5(series_key), id) as pos from (
+    select id, tier, frac, series_key, kind, size,
+           row_number() over (partition by tier, frac, kind order by size desc, md5(series_key), id) as kind_no from (
       select id, tier, series_key, kind,
+             count(*) over (partition by tier, series_key) as size,
              round((row_number() over (partition by tier, series_key order by is_featured desc, case when is_featured then sort_order end, created_at desc, id) - 1)::numeric
                    / count(*) over (partition by tier, series_key), 6) as frac from (
         select sp.id, sp.is_featured, sp.sort_order, sp.created_at,
