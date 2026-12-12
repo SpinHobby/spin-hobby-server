@@ -1,4 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { inventoryEvents } from '../../common/inventory-events.js';
+import { homeCountsEnabled } from '../../config/app.config.js';
 import { AppError } from '../../common/errors.js';
 import { likePattern } from '../../common/validation/rules.js';
 import { Db } from '../../database/db.service.js';
@@ -35,6 +37,49 @@ const SORTS: Record<string, string> = {
   price_desc: 'price_cents desc, id',
   pop: 'rank asc nulls last, id',
 };
+
+/**
+ * sort=variety: show the width of the shop. A new opt-in sort value, so nothing changes for callers that do not send it and
+ * no environment switch is needed.
+ * One statement: this CTE is computed over the FILTERED rows only (it repeats the same where clause, with the same parameters),
+ * and the list then joins it and orders by `pos`, so the other sorts' SQL is untouched.
+ *  - tier: buyable (BUYABLE_SQL) first, then pre-orders, then anything else, then sold out / closed last.
+ *  - round: each item is numbered inside its series (an item with no series is a group of its own) by the "featured" order, so
+ *    round 1 holds the first item of every series. An item's place is then its fraction of the way through its series
+ *    ((round - 1) / series size): a series of 6 puts its items at 0, 1/6, 2/6 ... and a series of 2 at 0 and 1/2, so a big
+ *    series is spread across the whole list instead of piling up at the end once the small series run out.
+ *  - kind: inside one place (same tier and fraction) the items are numbered inside their top-level shop category (Square category if it has none) and
+ *    ordered by that number, so neighbours differ in kind until a kind runs out. Where two series share a place the bigger
+ *    series always goes first (the same way every time, so a big series and a smaller one never line up as three of the big one
+ *    in a row); kinds and series are then ordered by a hash of their name, which is arbitrary but fixed, so the order never
+ *    changes between page requests; id is the final tie-break and pos is a unique row number, so offset paging never repeats
+ *    or skips an item.
+ */
+const varietySql = (filter: string) => `variety as (
+  select id, row_number() over (order by tier, frac, kind_no, size desc, md5(kind), md5(series_key), id) as pos from (
+    select id, tier, frac, series_key, kind, size,
+           row_number() over (partition by tier, frac, kind order by size desc, md5(series_key), id) as kind_no from (
+      select id, tier, series_key, kind,
+             count(*) over (partition by tier, series_key) as size,
+             round((row_number() over (partition by tier, series_key order by is_featured desc, case when is_featured then sort_order end, created_at desc, id) - 1)::numeric
+                   / count(*) over (partition by tier, series_key), 6) as frac from (
+        select sp.id, sp.is_featured, sp.sort_order, sp.created_at,
+               case when ${BUYABLE_SQL} then 0 when sp.status = 'pre' then 1 when sp.status in ('out', 'closed') then 3 else 2 end as tier,
+               coalesce(nullif(lower(btrim(sp.series)), ''), 'id:' || sp.id) as series_key,
+               coalesce((select cp.lineage[1]::text from cat_paths cp where cp.id = sp.category_id), lower(coalesce(sp.category, ''))) as kind
+          from public.storefront_products sp ${filter}
+      ) a
+    ) b
+  ) c
+)`;
+
+/** What a shopper can buy now: priced, with a photo, in stock or low (pre-orders are not included). One rule for the list filter and the count. */
+export const BUYABLE_SQL =
+  "price_cents > 0 and cardinality(images) > 0 and status in ('in', 'low')";
+/** How long the homepage's live counts are kept before they are read again. */
+const HOME_COUNTS_TTL_MS = 60_000;
+/** This many products first added in the same minute count as a bulk import, not as new arrivals. */
+export const MANY_AT_ONCE = 10;
 
 /** Storefront menu sections. Category groups match by keyword on the shop category path or Square category. */
 export const GROUPS: Record<string, { status?: string[]; sale?: boolean; pattern?: string }> = {
@@ -201,8 +246,21 @@ const DEFAULT_EVENTS = [
 }));
 
 @Injectable()
-export class CatalogService {
+export class CatalogService implements OnModuleInit, OnModuleDestroy {
+  private unsubscribe: (() => void) | null = null;
+
   constructor(private readonly db: Db) {}
+
+  onModuleInit() {
+    // a sale or restock changes what can be bought: count again at the next visit
+    this.unsubscribe = inventoryEvents.on(() => {
+      this.buyableCache = null;
+    });
+  }
+
+  onModuleDestroy() {
+    this.unsubscribe?.();
+  }
 
   async productPage(query: ProductQuery, suggesting = false) {
     const limit = Math.min(Math.max(Number(query.limit ?? 24) || 24, 1), 60);
@@ -251,6 +309,17 @@ export class CatalogService {
       add((n) => `price_cents >= ${n}`, Math.round(min * 100));
     if (query.max != null && query.max !== '' && Number.isFinite(max) && max >= 0)
       add((n) => `price_cents < ${n}`, Math.round(max * 100));
+    if (query.buyable === 'true') where.push(BUYABLE_SQL);
+    // first added within the last N days (the DTO has already checked it is a whole number, 1 to 60)
+    // A minute in which MANY_AT_ONCE or more products were created is an import or a re-sync, not new stock: those are left out.
+    if (query.since != null) {
+      add((n) => `created_at >= now() - (${n}::int * interval '1 day')`, Number(query.since));
+      add(
+        (n) =>
+          `(select count(*) from public.storefront_products q where date_trunc('minute', q.created_at) = date_trunc('minute', sp.created_at)) < ${n}::int`,
+        MANY_AT_ONCE,
+      );
+    }
     const seriesSlug = query.series?.trim().toLowerCase().slice(0, 100);
     if (seriesSlug) add((n) => `series = any(${n}::text[])`, await this.seriesNamed(seriesSlug));
     const q = query.q?.trim().slice(0, 100);
@@ -292,23 +361,33 @@ export class CatalogService {
         : 'true';
 
     const filter = where.length ? `where ${where.join(' and ')}` : '';
-    let order = SORTS[query.sort ?? 'new'] ?? SORTS.new;
+    // a search keeps its own best-match order: variety is for browsing, so with a search it falls back to featured
+    const sort = q && query.sort === 'variety' ? 'featured' : query.sort;
+    let order = SORTS[sort ?? 'new'] ?? SORTS.new;
     const listParams = [...params];
     let popular = '';
+    let joins = '';
+    let listFilter = filter;
     // a search shown "Featured" puts names with the whole phrase first, then names that start with it
-    if (q && (query.sort ?? 'featured') === 'featured') {
+    if (q && (sort ?? 'featured') === 'featured') {
       listParams.push(likePattern(q), likePattern(q).slice(1));
       const score = nameScores.length ? `(${nameScores.join(' + ')}) desc, ` : '';
       // then what can still be bought, then what sells and gets looked at most, so equally good matches show the popular one first
       order = `(name ilike $${listParams.length - 1}) desc, (name ilike $${listParams.length}) desc, ${score}(status in ('out', 'closed')), ${POPULARITY_SCORE} desc, ${order}`;
       popular = `, ${POPULAR}`;
     }
+    if (sort === 'variety') {
+      popular = `, ${varietySql(filter)}`;
+      joins = 'join variety on variety.id = sp.id';
+      listFilter = ''; // already applied inside the variety CTE
+      order = 'variety.pos';
+    }
     if (fuzzy) order = `(${exact}) desc, ${order}`;
     const [rows, count] = await Promise.all([
       this.db.many<StorefrontProductRow>(
         `${CATEGORY_PATHS}${popular} select sp.* from public.storefront_products sp
-          ${popular ? POPULARITY_JOINS : ''}
-          ${filter} order by ${order} limit ${limit} offset ${offset}`,
+          ${joins || (popular ? POPULARITY_JOINS : '')}
+          ${listFilter} order by ${order} limit ${limit} offset ${offset}`,
         listParams,
       ),
       this.db.one<{ total: number; exact: number }>(
@@ -504,6 +583,29 @@ export class CatalogService {
       .map((r) => ({ id: r.id, parentId: r.parent_id, name: r.name, sortOrder: r.sort_order }));
   }
 
+  private buyableCache: { count: number; at: number } | null = null;
+
+  /** How many products can be bought now (BUYABLE_SQL), kept for a minute so the homepage doesn't count on every visit. */
+  private async buyableCount(): Promise<number> {
+    const c = this.buyableCache;
+    if (c && Date.now() - c.at < HOME_COUNTS_TTL_MS) return c.count;
+    const row = await this.db.one<{ n: number }>(
+      `select count(*)::int as n from public.storefront_products where ${BUYABLE_SQL}`,
+    );
+    const count = row?.n ?? 0;
+    this.buyableCache = { count, at: Date.now() };
+    return count;
+  }
+
+  /** The count is a nice-to-have: if it can't be read, the rest of the homepage is still sent without it. */
+  private async buyableCountField(): Promise<{ buyableCount?: number }> {
+    try {
+      return { buyableCount: await this.buyableCount() };
+    } catch {
+      return {};
+    }
+  }
+
   async homepage() {
     const [
       slides,
@@ -571,6 +673,7 @@ export class CatalogService {
       // Numbers for the two promo cards beside the hero.
       promos: { closingSoon: promo?.closing_soon ?? 0, maxDiscountPct: promo?.max_discount ?? 0 },
       freeShippingThresholdCents: Math.round(free * 100),
+      ...(homeCountsEnabled() ? await this.buyableCountField() : {}),
     };
   }
 

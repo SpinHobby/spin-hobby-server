@@ -2,6 +2,8 @@ import { ChannelPhotosService } from './products/channel-photos.service.js';
 import { RewardsModule } from '../rewards/rewards.module.js';
 import { PhotoFramesService } from './products/photo-frames.service.js';
 import { PhotoFocusService } from './products/photo-focus.service.js';
+import { CharacterHealthController } from './products/character-health.controller.js';
+import { CharacterHealthService } from './products/character-health.service.js';
 import { AdminRequestsController } from './requests/admin-requests.controller.js';
 import { AdminRequestsService } from './requests/admin-requests.service.js';
 import { WebsitePhotosService } from './products/website-photos.service.js';
@@ -53,6 +55,11 @@ import { AdminDashboardController } from './dashboard/admin-dashboard.controller
 import { AdminDashboardService } from './dashboard/admin-dashboard.service.js';
 import { AdminEventsController } from './events/admin-events.controller.js';
 import { AdminEventsService } from './events/admin-events.service.js';
+import {
+  AdminBoothPhotosController,
+  BoothPhotosController,
+} from './events/booth-photos.controller.js';
+import { BoothPhotosService } from './events/booth-photos.service.js';
 import { AdminReviewsController } from './reviews/admin-reviews.controller.js';
 import {
   AdminSearchController,
@@ -104,6 +111,7 @@ import { AssistantModule } from '../assistant/assistant.module.js';
     AdminAccountsController,
     AdminDashboardController,
     AdminProductsController,
+    CharacterHealthController,
     AdminOrdersController,
     AdminCategoriesController,
     AdminMerchController,
@@ -111,6 +119,8 @@ import { AssistantModule } from '../assistant/assistant.module.js';
     AdminHomepageController,
     AdminRequestsController,
     AdminEventsController,
+    AdminBoothPhotosController,
+    BoothPhotosController,
     AdminReviewsController,
     AdminSearchController,
     AdminSynonymsController,
@@ -155,6 +165,7 @@ import { AssistantModule } from '../assistant/assistant.module.js';
     ChannelPhotosService,
     PhotoFramesService,
     PhotoFocusService,
+    CharacterHealthService,
     AdminRequestsService,
     WebsitePhotosService,
     AdminMerchService,
@@ -164,6 +175,7 @@ import { AssistantModule } from '../assistant/assistant.module.js';
     AdminSettingsService,
     AdminHomepageService,
     AdminEventsService,
+    BoothPhotosService,
     AdminReviewsService,
     AdminSearchService,
     AdminSquareService,

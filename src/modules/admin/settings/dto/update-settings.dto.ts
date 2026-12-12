@@ -50,7 +50,7 @@ export class UpdateSettingsDto {
   @Rule(storefrontLayout)
   storefront_layout?: StorefrontLayout;
 
-  /** The storefront's look: classic, water-glass, sakura, matcha or manga (themes.ts). */
+  /** The storefront's look: classic, water-glass, sakura, matcha, manga or clover (themes.ts). */
   @Provided()
   @Rule(themeId)
   storefront_theme?: StorefrontTheme;

@@ -5,9 +5,34 @@ import { Db } from '../../database/db.service.js';
 
 const SHOP_TIME_ZONE = 'America/Toronto';
 export const EVENTS = ['visit', 'product_view', 'add_to_cart', 'checkout_view'] as const;
-export type AnalyticsEvent = (typeof EVENTS)[number];
-/** Steps whose count is also kept per product. */
-const PER_PRODUCT = new Set<AnalyticsEvent>(['product_view', 'add_to_cart']);
+/** The shopping steps in the dashboard's funnel. */
+export type FunnelEvent = (typeof EVENTS)[number];
+/** Counted for the Finds and Faces pages; stored like the funnel steps but not part of the funnel summary. */
+export const FINDS_EVENTS = [
+  'face_pick',
+  'corner_view',
+  'toast_cart_click',
+  'reach_add',
+  'follow_submit',
+  'sold_open',
+  'home_click_fresh',
+  'home_click_under35',
+  'home_click_faces',
+  'sold_similar_click',
+] as const;
+/** Every name the server counts. Anything else is dropped, so a newer or older website never costs a batch its known steps. */
+export const ACCEPTED_EVENTS: readonly string[] = [...EVENTS, ...FINDS_EVENTS];
+export type AnalyticsEvent = FunnelEvent | (typeof FINDS_EVENTS)[number];
+/**
+ * Steps whose count is also kept per product. The top-products list reads only views and carts, so the extra rows do not change it;
+ * they let the owner see which add-on and "sold, similar" items get clicked.
+ */
+const PER_PRODUCT = new Set<AnalyticsEvent>([
+  'product_view',
+  'add_to_cart',
+  'reach_add',
+  'sold_similar_click',
+]);
 const SALE_STATUSES = ['paid', 'preorder_reserved', 'fulfilled', 'shipped', 'refunded'];
 
 /** An error a shopper's browser ran into, sent by the website (truncated, never with personal data). */
@@ -59,7 +84,7 @@ export class AnalyticsService {
       throw new AppError('days must be from 1 to 365.');
     const since = `(now() at time zone '${SHOP_TIME_ZONE}')::date - ${days - 1}`;
     const [steps, orders, top] = await Promise.all([
-      this.db.many<{ day: string; event: AnalyticsEvent; count: number }>(
+      this.db.many<{ day: string; event: string; count: number }>(
         `select day::text as day, event, sum(count)::int as count from public.analytics_daily
           where day >= ${since} group by day, event order by day`,
       ),
@@ -84,11 +109,11 @@ export class AnalyticsService {
       ),
     ]);
     const totals = Object.fromEntries(EVENTS.map((e) => [e, 0])) as Record<
-      AnalyticsEvent | 'paid',
+      FunnelEvent | 'paid',
       number
     >;
     totals.paid = 0;
-    const byDay = new Map<string, Record<AnalyticsEvent | 'paid', number>>();
+    const byDay = new Map<string, Record<FunnelEvent | 'paid', number>>();
     const dayRow = (day: string) => {
       let row = byDay.get(day);
       if (!row) {
@@ -98,8 +123,9 @@ export class AnalyticsService {
       return row;
     };
     for (const s of steps) {
-      totals[s.event] += s.count;
-      dayRow(s.day)[s.event] += s.count;
+      if (!(EVENTS as readonly string[]).includes(s.event)) continue; // Finds and Faces counts are not in the funnel
+      totals[s.event as FunnelEvent] += s.count;
+      dayRow(s.day)[s.event as FunnelEvent] += s.count;
     }
     for (const o of orders) {
       totals.paid += o.count;

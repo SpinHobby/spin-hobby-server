@@ -1,4 +1,4 @@
-import { IsOptional } from 'class-validator';
+import { IsIn, IsOptional, Matches } from 'class-validator';
 
 /**
  * The filters, sort and paging of a product list. Every field is optional and lenient on purpose: a bad
@@ -21,7 +21,7 @@ export class ProductQuery {
   @IsOptional()
   status?: string | null;
 
-  /** `featured`, `new`, `release`, `price_asc`, `price_desc` or `pop`. */
+  /** `featured`, `new`, `release`, `price_asc`, `price_desc`, `pop` or `variety` (one item of every series in turn, kinds mixed, buyable first, sold out last). */
   @IsOptional()
   sort?: string | null;
 
@@ -52,4 +52,20 @@ export class ProductQuery {
   /** Comma-separated product ids (e.g. the shopper's wishlist). */
   @IsOptional()
   ids?: string | null;
+
+  /**
+   * `true` keeps only what a shopper can buy now: priced above zero, with a photo, in stock or low (pre-orders are not included).
+   * Combines with the other filters. `false` or left out: no such filter.
+   */
+  @IsOptional()
+  @IsIn(['true', 'false'], { message: 'buyable must be true or false.' })
+  buyable?: string | null;
+
+  /**
+   * A whole number of days, 1 to 60: keeps only products first added within that many days (the storefront's `created_at`, which is
+   * Square's first-made date, kept through restocks and re-syncs). Combines with the other filters. Left out: no such filter.
+   */
+  @IsOptional()
+  @Matches(/^([1-9]|[1-5][0-9]|60)$/, { message: 'since must be a whole number of days, 1 to 60.' })
+  since?: string | null;
 }

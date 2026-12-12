@@ -292,6 +292,17 @@ export interface StoreEventRow {
   updated_at: string;
 }
 
+export interface BoothPhotoRow {
+  id: string;
+  image_url: string;
+  caption: string | null;
+  event_name: string | null;
+  is_visible: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface GlossaryTermRow {
   id: string;
   term: string;

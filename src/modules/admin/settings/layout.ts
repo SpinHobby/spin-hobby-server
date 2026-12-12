@@ -1,4 +1,5 @@
 import { AppError } from '../../../common/errors.js';
+import { findsBlocksEnabled } from '../../../config/app.config.js';
 
 /** The homepage's blocks, top to bottom by default. `shop` is the product grid, which is never hidden. */
 export const LAYOUT_SECTIONS = [
@@ -8,12 +9,17 @@ export const LAYOUT_SECTIONS = [
   'lists',
   'series',
   'recent',
+  'fresh',
+  'under35',
   'shop',
   'sold',
   'about',
   'events',
 ] as const;
 export type LayoutSection = (typeof LAYOUT_SECTIONS)[number];
+
+/** Blocks added after the first release: left out of every answer unless FINDS_BLOCKS=on (see shopperLayout). Same order as the website's default. */
+const NEW_SECTIONS: readonly LayoutSection[] = ['fresh', 'under35'];
 
 const VIEWS = ['grid', 'compact', 'list'] as const;
 const COLUMNS = ['auto', 3, 4, 5, 6] as const;
@@ -95,4 +101,15 @@ export function storefrontLayout(value: unknown): StorefrontLayout {
     announcementBar: v.announcementBar ?? DEFAULT_LAYOUT.announcementBar,
     logo: pick('logo', LOGOS, v.logo, DEFAULT_LAYOUT.logo),
   };
+}
+
+/**
+ * The layout as the website is sent it. While FINDS_BLOCKS is off the newer blocks are left out, so the answer is what it was before
+ * they existed (a website that doesn't know them can't trip over them); a layout that was saved with them keeps them in the database.
+ * Saving goes through storefrontLayout() above, which always accepts them.
+ */
+export function shopperLayout(value: unknown): StorefrontLayout {
+  const layout = storefrontLayout(value);
+  if (findsBlocksEnabled()) return layout;
+  return { ...layout, sections: layout.sections.filter((s) => !NEW_SECTIONS.includes(s.id)) };
 }

@@ -26,6 +26,12 @@ describe('storefront theme', () => {
       .expect(200);
     expect(saved.body.settings.storefront_theme).toBe('water-glass');
     expect(await theme()).toBe('water-glass');
+    await http
+      .put('/admin/settings')
+      .set('Authorization', owner.auth)
+      .send({ storefront_theme: 'clover' })
+      .expect(200);
+    expect(await theme()).toBe('clover');
   });
 
   it('shows classic for a theme the shop no longer has', async () => {
