@@ -2,6 +2,7 @@ import { IsOptional } from 'class-validator';
 import { AppError } from '../../../../common/errors.js';
 import { Rule, Text } from '../../../../common/validation/decorators.js';
 import { optionalString } from '../../../../common/validation/rules.js';
+import { COLUMN_KEYS, type ColumnKey } from '../catalogue-xlsx.js';
 import { parseUpc } from '../upc.js';
 
 /** The most variations one list, SKU request or export takes. */
@@ -27,6 +28,18 @@ function sharePercent(value: unknown): number {
   return Math.round(n * 100) / 100;
 }
 
+/** The spreadsheet's columns: at least one known key, duplicates dropped; left out, every column. */
+function catalogueColumns(value: unknown): ColumnKey[] {
+  if (value === undefined || value === null) return [...COLUMN_KEYS];
+  if (
+    !Array.isArray(value) ||
+    !value.length ||
+    value.some((k) => typeof k !== 'string' || !(COLUMN_KEYS as readonly string[]).includes(k))
+  )
+    throw new AppError(`Pick at least one column: ${COLUMN_KEYS.join(', ')}.`);
+  return [...new Set(value as ColumnKey[])];
+}
+
 /** `GET /admin/product-lists/items`. Values are checked by ProductListsService (400 for a bad category). */
 export class ProductListItemsQuery {
   /** Search text. Every word must match the name, variation name, series, SKU or UPC / JAN. */
@@ -40,6 +53,10 @@ export class ProductListItemsQuery {
   /** `false` to include products with no stock; by default only products in stock (or not counted) are listed. */
   @IsOptional()
   inStock?: string | null;
+
+  /** `has`: only rows with a UPC / JAN; `missing`: only rows without one; empty: both. */
+  @IsOptional()
+  upc?: string | null;
 }
 
 export class VariationIdsDto {
@@ -111,6 +128,10 @@ export class ExportDto {
   /** The partner's cost as a share of the selling price, in percent (e.g. 65). */
   @Rule(sharePercent)
   sharePercent!: number;
+
+  /** The columns to include (keys of COLUMNS, e.g. ["name", "upc", "srp"]); left out, all of them. */
+  @Rule(catalogueColumns)
+  columns: ColumnKey[] = [...COLUMN_KEYS];
 }
 
 export class SaveListDto {

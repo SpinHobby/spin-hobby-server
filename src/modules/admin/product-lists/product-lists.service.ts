@@ -144,6 +144,15 @@ export class ProductListsService {
       throw new AppError('inStock must be true or false.');
     // a product whose stock Square doesn't count is treated as in stock
     if (inStock === 'true') where.push('(i.quantity is null or i.quantity > 0)');
+    const upc = query.upc || '';
+    if (upc !== '' && upc !== 'has' && upc !== 'missing')
+      throw new AppError('upc must be has or missing.');
+    // the same rule as the UPC column (toEntry): the variation's own UPC, or the product's JAN when it has one variation only
+    if (upc) {
+      const barcode = `coalesce(nullif(btrim(v.upc), ''), case when (select count(*) from public.catalog_variations sv
+        where sv.square_item_id = p.square_item_id and sv.is_sellable) = 1 then nullif(btrim(m.jan_code), '') end)`;
+      where.push(`${barcode} is ${upc === 'has' ? 'not null' : 'null'}`);
+    }
 
     const rows = await this.db.many<RowQueryResult>(
       `${ROWS(where.map((w) => `and ${w}`).join(' '))}
@@ -181,7 +190,7 @@ export class ProductListsService {
     }));
     const bytes = await buildCatalogueXlsx(
       rows,
-      { partner: dto.partner, sharePercent: dto.sharePercent, date },
+      { partner: dto.partner, sharePercent: dto.sharePercent, date, columns: dto.columns },
       this.thumbnail,
     );
     return {
