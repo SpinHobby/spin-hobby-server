@@ -204,6 +204,33 @@ describe('GET /admin/product-lists/items', () => {
     await http.get('/admin/product-lists/items?inStock=maybe').set(as(staff)).expect(400);
   });
 
+  it('filters by whether a row has a UPC / JAN, by the same rule as the UPC column', async () => {
+    type Row = { variationId: string; itemId: string; upc: string | null };
+    const get = async (upc: string) =>
+      (
+        await http
+          .get(`/admin/product-lists/items?inStock=false&upc=${upc}`)
+          .set(as(staff))
+          .expect(200)
+      ).body.items as Row[];
+    const all = (await http.get('/admin/product-lists/items?inStock=false').set(as(staff))).body
+      .items as Row[];
+    const has = await get('has');
+    const missing = await get('missing');
+
+    // FIG1 has only its JAN (one variation), which counts as its barcode
+    expect(has.map((r) => r.itemId)).toContain('FIG1');
+    expect(has.length).toBeGreaterThan(0);
+    expect(missing.length).toBeGreaterThan(0);
+    expect(has.every((r) => r.upc)).toBe(true);
+    expect(missing.every((r) => !r.upc)).toBe(true);
+    expect([...has, ...missing].map((r) => r.variationId).sort()).toEqual(
+      all.map((r) => r.variationId).sort(),
+    );
+
+    await http.get('/admin/product-lists/items?upc=some').set(as(staff)).expect(400);
+  });
+
   it('is for staff only', async () => {
     await http.get('/admin/product-lists/items').set(as(shopper)).expect(403);
     await http.get('/admin/product-lists/items').expect(401);
@@ -702,6 +729,34 @@ describe('POST /admin/product-lists/export', () => {
     expect(thumbnails).toEqual(['https://img/fig1.jpg']);
   });
 
+  it('exports only the columns asked for', async () => {
+    const res = await http
+      .post('/admin/product-lists/export')
+      .set(as(staff))
+      .send({
+        variationIds: ['FIG1_V'],
+        partner: 'X',
+        sharePercent: 65,
+        columns: ['name', 'upc', 'srp'],
+      })
+      .buffer(true)
+      .parse((r, cb) => {
+        const chunks: Buffer[] = [];
+        r.on('data', (c: Buffer) => chunks.push(c));
+        r.on('end', () => cb(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(res.body as ExcelJS.Buffer);
+    const header = wb.worksheets[0].getRow(6);
+    expect([1, 2, 3, 4].map((i) => header.getCell(i).value)).toEqual([
+      'UPC / JAN',
+      'Product Name',
+      'SRP (CAD)',
+      null,
+    ]);
+  });
+
   it('sends no skipped count when every product is listed', async () => {
     const res = await http
       .post('/admin/product-lists/export')
@@ -718,6 +773,9 @@ describe('POST /admin/product-lists/export', () => {
       { variationIds: ['FIG1_V'], partner: 'X', sharePercent: 100.5 },
       { variationIds: ['FIG1_V'], partner: 'X', sharePercent: 65.555 },
       { variationIds: [], partner: 'X', sharePercent: 65 },
+      { variationIds: ['FIG1_V'], partner: 'X', sharePercent: 65, columns: [] },
+      { variationIds: ['FIG1_V'], partner: 'X', sharePercent: 65, columns: ['name', 'secret'] },
+      { variationIds: ['FIG1_V'], partner: 'X', sharePercent: 65, columns: 'name' },
     ])
       await http.post('/admin/product-lists/export').set(as(staff)).send(body).expect(400);
     await http

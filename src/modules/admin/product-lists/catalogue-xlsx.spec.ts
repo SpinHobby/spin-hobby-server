@@ -6,6 +6,7 @@ import {
   catalogueFileName,
   HEADERS,
   LAYOUT,
+  type CatalogueOptions,
   type CatalogueRow,
 } from './catalogue-xlsx.js';
 
@@ -48,14 +49,14 @@ const jpeg = await sharp({
   .jpeg()
   .toBuffer();
 
-async function build() {
+async function build(columns?: CatalogueOptions['columns']) {
   const thumbnail = vi.fn(async (url: string) => {
     if (url.includes('broken')) throw new Error('timed out');
     return jpeg;
   });
   const bytes = await buildCatalogueXlsx(
     rows,
-    { partner: 'Oomomo Calgary', sharePercent: 65, date: '2026-12-15' },
+    { partner: 'Oomomo Calgary', sharePercent: 65, date: '2026-12-15', columns },
     thumbnail,
   );
   const workbook = new ExcelJS.Workbook();
@@ -110,6 +111,56 @@ describe('buildCatalogueXlsx', () => {
       expect(row.getCell(9).numFmt).toBe('"$"#,##0.00');
       expect(row.height).toBeGreaterThanOrEqual(75); // room for the 100 px photo
     }
+  });
+
+  it('keeps only the chosen columns, in the usual order, with the formulas following them', async () => {
+    const { sheet, thumbnail } = await build(['srp', 'name', 'quantity', 'upc']);
+    const header = sheet.getRow(LAYOUT.headerRow);
+    expect([1, 2, 3, 4, 5].map((i) => header.getCell(i).value)).toEqual([
+      'UPC / JAN',
+      'Product Name',
+      'Quantity Available',
+      'SRP (CAD)',
+      null,
+    ]);
+    expect(sheet.getRow(7).getCell(4).value).toBe(229);
+    expect(sheet.getRow(7).getCell(4).numFmt).toBe('"$"#,##0.00');
+    // no cost column: no share shown, and the note says only what applies
+    expect(sheet.getCell('A3').value).toBeNull();
+    expect(sheet.getCell('A4').value).toBe('Prices in CAD, before tax.');
+    // the total follows the quantity column (C), labelled just left of it
+    expect(sheet.getRow(10).getCell(2).value).toBe('Total');
+    expect(sheet.getRow(10).getCell(3).value).toEqual({ formula: 'SUM(C7:C9)', result: 10 });
+    expect(sheet.autoFilter).toBe('A6:D9');
+    // no photo column: no photos fetched, rows not photo-tall
+    expect(thumbnail).not.toHaveBeenCalled();
+    expect(sheet.getImages()).toHaveLength(0);
+  });
+
+  it('works the cost out from the price itself when the SRP column is left out', async () => {
+    const { sheet } = await build(['name', 'cost']);
+    expect(sheet.getRow(7).getCell(2).value).toEqual({
+      formula: 'ROUND(229*$B$3,2)',
+      result: 148.85,
+    });
+    expect(sheet.getCell('B3').value).toBe(0.65);
+    expect(sheet.getCell('A4').value).toBe(
+      'Consignment cost = 65% of SRP. Prices in CAD, before tax.',
+    );
+    // no quantity column: no totals row
+    expect(sheet.getRow(10).getCell(1).value).toBeNull();
+    expect(sheet.getRow(10).getCell(2).value).toBeNull();
+  });
+
+  it('anchors photos in the photo column wherever it is', async () => {
+    const { sheet } = await build(['photo', 'name']);
+    const images = sheet.getImages();
+    expect(images.length).toBeGreaterThan(0);
+    expect(images.every((img) => img.range.tl.nativeCol === 0)).toBe(true);
+  });
+
+  it('refuses a catalogue with no columns', async () => {
+    await expect(build([])).rejects.toThrow('at least one column');
   });
 
   it('totals the quantity with a formula that keeps its result', async () => {

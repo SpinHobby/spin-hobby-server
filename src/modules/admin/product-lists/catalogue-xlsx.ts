@@ -30,22 +30,29 @@ export interface CatalogueOptions {
    * host can't hold the download for minutes. Default PHOTO_BUDGET_MS.
    */
   photoBudgetMs?: number;
+  /** The columns to include, by key (any order: the sheet keeps the order of COLUMNS). Default: all of them. */
+  columns?: readonly ColumnKey[];
 }
 
 /** A small JPEG or PNG of the product photo at this address, or null when there is none to show. */
 export type ThumbnailFetcher = (url: string) => Promise<Buffer | null>;
 
-export const HEADERS = [
-  'Product Photo',
-  'Item ID',
-  'UPC / JAN',
-  'Product Name',
-  'Series',
-  'Category',
-  'Quantity Available',
-  'SRP (CAD)',
-  'Consignment Cost (CAD)',
+/** Every column the catalogue can have, in the order they appear: key, header and width (characters). */
+export const COLUMNS = [
+  { key: 'photo', header: 'Product Photo', width: 16 },
+  { key: 'itemId', header: 'Item ID', width: 10 },
+  { key: 'upc', header: 'UPC / JAN', width: 16 },
+  { key: 'name', header: 'Product Name', width: 48 },
+  { key: 'series', header: 'Series', width: 24 },
+  { key: 'category', header: 'Category', width: 22 },
+  { key: 'quantity', header: 'Quantity Available', width: 11 },
+  { key: 'srp', header: 'SRP (CAD)', width: 12 },
+  { key: 'cost', header: 'Consignment Cost (CAD)', width: 14 },
 ] as const;
+
+export type ColumnKey = (typeof COLUMNS)[number]['key'];
+export const COLUMN_KEYS: readonly ColumnKey[] = COLUMNS.map((c) => c.key);
+export const HEADERS = COLUMNS.map((c) => c.header);
 
 /** Where things sit on the sheet (1-based rows, as Excel numbers them). */
 export const LAYOUT = {
@@ -64,8 +71,6 @@ const PHOTO_PX = 100;
 const PHOTO_ROW_HEIGHT = 82;
 const CURRENCY = '"$"#,##0.00';
 export const PHOTO_BUDGET_MS = 90_000;
-
-const COLUMN_WIDTHS = [16, 10, 16, 48, 24, 22, 11, 12, 14];
 
 /** Drawing positions are in EMU: 9,525 to a pixel. */
 const EMU_PER_PX = 9525;
@@ -122,7 +127,17 @@ export async function buildCatalogueXlsx(
       margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.3, footer: 0.3 },
     },
   });
-  COLUMN_WIDTHS.forEach((width, i) => (sheet.getColumn(i + 1).width = width));
+  // the chosen columns, in the catalogue's order; `at` gives a column's number (1-based) and `letter` its letter, or 0 / ''
+  const chosen = new Set(options.columns ?? COLUMN_KEYS);
+  const columns = COLUMNS.filter((c) => chosen.has(c.key));
+  if (!columns.length) throw new Error('A catalogue needs at least one column.');
+  const at = (key: ColumnKey) => columns.findIndex((c) => c.key === key) + 1;
+  const letter = (key: ColumnKey) => (at(key) ? sheet.getColumn(at(key)).letter : '');
+  columns.forEach((c, i) => (sheet.getColumn(i + 1).width = c.width));
+  const photoCol = at('photo') - 1;
+  const hasCost = at('cost') > 0;
+  // without photos the rows needn't be photo-tall
+  const rowHeight = at('photo') ? PHOTO_ROW_HEIGHT : undefined;
 
   const share = options.sharePercent / 100;
   const sharePercentText = String(round2(options.sharePercent));
@@ -132,17 +147,24 @@ export async function buildCatalogueXlsx(
   sheet.getCell(`A${LAYOUT.dateRow}`).value = 'Date';
   sheet.getCell(`A${LAYOUT.dateRow}`).font = { bold: true };
   sheet.getCell(`B${LAYOUT.dateRow}`).value = options.date;
-  sheet.getCell(`A${LAYOUT.shareRow}`).value = 'Vendor share';
-  sheet.getCell(`A${LAYOUT.shareRow}`).font = { bold: true };
-  const shareCell = sheet.getCell(`B${LAYOUT.shareRow}`);
-  shareCell.value = share;
-  shareCell.numFmt = percentFormat(options.sharePercent);
-  sheet.getCell(`A${LAYOUT.noteRow}`).value =
-    `Consignment cost = ${sharePercentText}% of SRP. Item IDs are Spin Hobby's unique 5-digit identifiers. Prices in CAD, before tax.`;
+  // the share is only shown (and only needed) when the sheet has the cost column, whose formulas read it
+  if (hasCost) {
+    sheet.getCell(`A${LAYOUT.shareRow}`).value = 'Vendor share';
+    sheet.getCell(`A${LAYOUT.shareRow}`).font = { bold: true };
+    const shareCell = sheet.getCell(`B${LAYOUT.shareRow}`);
+    shareCell.value = share;
+    shareCell.numFmt = percentFormat(options.sharePercent);
+  }
+  const notes = [
+    hasCost ? `Consignment cost = ${sharePercentText}% of SRP.` : '',
+    at('itemId') ? "Item IDs are Spin Hobby's unique 5-digit identifiers." : '',
+    at('srp') || hasCost ? 'Prices in CAD, before tax.' : '',
+  ].filter(Boolean);
+  sheet.getCell(`A${LAYOUT.noteRow}`).value = notes.join(' ') || null;
   sheet.getCell(`A${LAYOUT.noteRow}`).font = { italic: true };
 
   const header = sheet.getRow(LAYOUT.headerRow);
-  header.values = [...HEADERS];
+  header.values = columns.map((c) => c.header);
   header.font = { bold: true };
   header.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
   header.height = 30;
@@ -172,31 +194,35 @@ export async function buildCatalogueXlsx(
   for (const item of rows) {
     const price = round2(item.priceCents / 100);
     const row = sheet.getRow(rowNumber);
-    row.values = [
-      null,
-      item.sku ?? '',
-      item.upc ?? '',
-      item.name,
-      item.series ?? '',
-      item.category ?? '',
-      item.stock ?? null,
-      price,
-      { formula: `ROUND(H${rowNumber}*${LAYOUT.shareCell},2)`, result: round2(price * share) },
-    ];
-    row.height = PHOTO_ROW_HEIGHT;
+    // the cost reads the SRP cell when the sheet has one, else the price itself
+    const costOf = at('srp') ? `${letter('srp')}${rowNumber}` : String(price);
+    const values: Record<ColumnKey, ExcelJS.CellValue> = {
+      photo: null,
+      itemId: item.sku ?? '',
+      upc: item.upc ?? '',
+      name: item.name,
+      series: item.series ?? '',
+      category: item.category ?? '',
+      quantity: item.stock ?? null,
+      srp: price,
+      cost: { formula: `ROUND(${costOf}*${LAYOUT.shareCell},2)`, result: round2(price * share) },
+    };
+    row.values = columns.map((c) => values[c.key]);
+    if (rowHeight) row.height = rowHeight;
     row.alignment = { vertical: 'middle', wrapText: true };
-    row.getCell(8).numFmt = CURRENCY;
-    row.getCell(9).numFmt = CURRENCY;
-    row.getCell(7).alignment = { vertical: 'middle', horizontal: 'center' };
+    if (at('srp')) row.getCell(at('srp')).numFmt = CURRENCY;
+    if (hasCost) row.getCell(at('cost')).numFmt = CURRENCY;
+    if (at('quantity'))
+      row.getCell(at('quantity')).alignment = { vertical: 'middle', horizontal: 'center' };
 
-    const imageId = item.imageUrl ? await photoFor(item.imageUrl) : null;
+    const imageId = at('photo') && item.imageUrl ? await photoFor(item.imageUrl) : null;
     if (imageId !== null) {
       // Held by both corners inside its own cell (0-based column and row), and set to move and size with it, so a
       // row hidden by the filter hides its photo too and a sort keeps the photo with its product.
       const row0 = rowNumber - 1;
       sheet.addImage(imageId, {
-        tl: anchor(row0, PHOTO_LEFT_PX, PHOTO_TOP_PX),
-        br: anchor(row0, PHOTO_LEFT_PX + PHOTO_PX, PHOTO_TOP_PX + PHOTO_PX),
+        tl: anchor(photoCol, row0, PHOTO_LEFT_PX, PHOTO_TOP_PX),
+        br: anchor(photoCol, row0, PHOTO_LEFT_PX + PHOTO_PX, PHOTO_TOP_PX + PHOTO_PX),
         editAs: 'twoCell',
       });
     }
@@ -204,35 +230,41 @@ export async function buildCatalogueXlsx(
   }
   const lastDataRow = rowNumber - 1;
 
-  // Totals: units across every line (an uncounted product adds nothing).
-  const totals = sheet.getRow(rowNumber);
-  totals.getCell(6).value = 'Total';
-  totals.getCell(7).value = rows.length
-    ? {
-        formula: `SUM(G${LAYOUT.firstDataRow}:G${lastDataRow})`,
-        result: rows.reduce((sum, r) => sum + (r.stock ?? 0), 0),
-      }
-    : 0;
-  totals.font = { bold: true };
-  totals.getCell(7).alignment = { horizontal: 'center' };
-  totals.getCell(6).border = { top: { style: 'thin' } };
-  totals.getCell(7).border = { top: { style: 'thin' } };
+  // Totals: units across every line (an uncounted product adds nothing), when the sheet shows quantities.
+  const qty = at('quantity');
+  if (qty) {
+    const totals = sheet.getRow(rowNumber);
+    const q = letter('quantity');
+    totals.getCell(qty).value = rows.length
+      ? {
+          formula: `SUM(${q}${LAYOUT.firstDataRow}:${q}${lastDataRow})`,
+          result: rows.reduce((sum, r) => sum + (r.stock ?? 0), 0),
+        }
+      : 0;
+    totals.getCell(qty).alignment = { horizontal: 'center' };
+    totals.getCell(qty).border = { top: { style: 'thin' } };
+    // the label goes just left of the total (or right of it, when quantity is the first column)
+    const label = totals.getCell(qty > 1 ? qty - 1 : qty + 1);
+    label.value = 'Total';
+    label.border = { top: { style: 'thin' } };
+    totals.font = { bold: true };
+  }
 
   sheet.autoFilter = {
     from: { row: LAYOUT.headerRow, column: 1 },
-    to: { row: Math.max(lastDataRow, LAYOUT.headerRow), column: HEADERS.length },
+    to: { row: Math.max(lastDataRow, LAYOUT.headerRow), column: columns.length },
   };
 
   return Buffer.from(await workbook.xlsx.writeBuffer());
 }
 
 /**
- * A point in column A of a row, in pixels from the cell's top left. Given as EMU offsets, which ExcelJS writes as they
+ * A point in a cell (0-based column and row), in pixels from the cell's top left. Given as EMU offsets, which ExcelJS writes as they
  * are (its fractional `col` / `row` would be scaled by its own idea of the cell's size, not the real one).
  */
-const anchor = (row: number, xPx: number, yPx: number) =>
+const anchor = (col: number, row: number, xPx: number, yPx: number) =>
   ({
-    nativeCol: 0,
+    nativeCol: col,
     nativeColOff: xPx * EMU_PER_PX,
     nativeRow: row,
     nativeRowOff: yPx * EMU_PER_PX,
