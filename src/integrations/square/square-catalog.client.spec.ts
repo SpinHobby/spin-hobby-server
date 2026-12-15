@@ -87,35 +87,150 @@ describe('SquareCatalogClient.createLocationItem', () => {
 
 describe('SquareCatalogClient.updateLocationItem', () => {
   const client = new SquareCatalogClient();
-  const existing = {
+  /** The item as Square stores it: two variations with SKUs, barcodes and stock tracking, a tax and two categories. */
+  const stored = () => ({
     type: 'ITEM',
     id: 'ITEM1',
-    version: 7n,
-    itemData: {
-      imageIds: ['IMG1'],
-      variations: [{ type: 'ITEM_VARIATION', id: 'VAR1', version: 9n }],
+    version: 7,
+    updated_at: '2026-10-01T00:00:00Z',
+    created_at: '2026-01-01T00:00:00Z',
+    present_at_all_locations: false,
+    present_at_location_ids: ['LOC1'],
+    item_data: {
+      name: 'Old name',
+      description_html: '<p>Old</p>',
+      description_plaintext: 'Old',
+      image_ids: ['IMG1'],
+      tax_ids: ['TAX1'],
+      categories: [{ id: 'CAT_OLD' }, { id: 'CAT_EXTRA' }],
+      reporting_category: { id: 'CAT_OLD' },
+      variations: [
+        {
+          type: 'ITEM_VARIATION',
+          id: 'VAR1',
+          version: 9,
+          item_variation_data: {
+            item_id: 'ITEM1',
+            name: 'Regular',
+            sku: '10001',
+            upc: '4901234567894',
+            track_inventory: true,
+            location_overrides: [{ location_id: 'LOC1', track_inventory: true }],
+            pricing_type: 'FIXED_PRICING',
+            price_money: { amount: 3900, currency: 'CAD' },
+          },
+        },
+        {
+          type: 'ITEM_VARIATION',
+          id: 'VAR2',
+          version: 4,
+          item_variation_data: { item_id: 'ITEM1', name: 'Large', sku: 'SH-7K3M9Q' },
+        },
+      ],
     },
-  };
+  });
   const update = { itemId: 'ITEM1', name: 'Rem figure', price: 4200, hidden: false };
 
   beforeEach(() => {
-    // The live item is fetched with the SDK first (for Square's version check); stub that call.
-    vi.spyOn(client, 'getItem').mockResolvedValue({
-      item: existing as never,
-      relatedObjects: [],
-    });
-    fetchMock.mockResolvedValue(json({ objects: [{ id: 'ITEM1' }] }));
+    fetchMock
+      .mockResolvedValueOnce(json({ objects: [stored()] }))
+      .mockResolvedValueOnce(json({ objects: [{ id: 'ITEM1' }] }));
   });
 
-  it('re-sends the live versions and keeps the existing photos when the photo is untouched', async () => {
-    await client.updateLocationItem(update);
+  it('changes only what the cashier edits and keeps SKUs, barcodes, stock tracking and other variations', async () => {
+    await client.updateLocationItem({ ...update, description: 'Mint', categoryId: 'CAT_NEW' });
+    expect(fetchMock.mock.calls[0][0]).toContain('/v2/catalog/batch-retrieve');
     const object = sentObject();
-    expect(object).toMatchObject({ type: 'ITEM', id: 'ITEM1', version: 7 });
-    expect(object.item_data.image_ids).toEqual(['IMG1']);
-    expect(object.item_data.variations[0]).toMatchObject({
+    expect(object).toMatchObject({
+      type: 'ITEM',
+      id: 'ITEM1',
+      version: 7,
+      present_at_all_locations: false,
+      present_at_location_ids: ['LOC1'],
+    });
+    expect(object).not.toHaveProperty('updated_at'); // read-only in Square
+    expect(object.item_data).toMatchObject({
+      name: 'Rem figure',
+      description: 'Mint',
+      tax_ids: ['TAX1'],
+      image_ids: ['IMG1'],
+      ecom_visibility: 'VISIBLE',
+      categories: [{ id: 'CAT_NEW' }, { id: 'CAT_EXTRA' }],
+      reporting_category: { id: 'CAT_NEW' },
+    });
+    expect(object.item_data).not.toHaveProperty('description_html');
+    const [first, second] = object.item_data.variations;
+    expect(first).toMatchObject({
       id: 'VAR1',
       version: 9,
-      item_variation_data: { item_id: 'ITEM1', price_money: { amount: 4200, currency: 'CAD' } },
+      item_variation_data: {
+        sku: '10001',
+        upc: '4901234567894',
+        track_inventory: true,
+        location_overrides: [{ location_id: 'LOC1', track_inventory: true }],
+        name: 'Regular',
+        price_money: { amount: 4200, currency: 'CAD' },
+      },
+    });
+    expect(second).toEqual(stored().item_data.variations[1]);
+  });
+
+  it('keeps the description and category when they are not sent, and marks a hidden item', async () => {
+    await client.updateLocationItem({ ...update, hidden: true });
+    const data = sentObject().item_data;
+    expect(data.description_html).toBe('<p>Old</p>');
+    expect(data.ecom_visibility).toBe('HIDDEN');
+    expect(data.categories).toEqual([{ id: 'CAT_EXTRA' }, { id: CASHIER_CATEGORY_ID }]);
+    expect(data.reporting_category).toBeUndefined();
+  });
+
+  it('replaces the category the cashier showed, even when it is not the reporting category', async () => {
+    const item = (categories: { id: string }[], reporting?: { id: string }) => {
+      const base = stored();
+      return {
+        ...base,
+        item_data: { ...base.item_data, categories, reporting_category: reporting },
+      };
+    };
+    const edit = async (
+      object: ReturnType<typeof item>,
+      categoryId: string | undefined,
+      hidden = false,
+    ) => {
+      fetchMock.mockReset();
+      fetchMock
+        .mockResolvedValueOnce(json({ objects: [object] }))
+        .mockResolvedValueOnce(json({ objects: [{ id: 'ITEM1' }] }));
+      await client.updateLocationItem({ ...update, categoryId, hidden });
+      const data = sentObject().item_data;
+      return { categories: data.categories, reporting: data.reporting_category };
+    };
+
+    // no reporting category (an older item): the cashier showed Pokemon, so Pokemon goes
+    expect(await edit(item([{ id: 'POKEMON' }]), 'ONE_PIECE')).toEqual({
+      categories: [{ id: 'ONE_PIECE' }],
+      reporting: { id: 'ONE_PIECE' },
+    });
+    // reporting category Sale, set in the Dashboard: the cashier showed Pokemon
+    const sale = item([{ id: 'POKEMON' }, { id: 'SALE' }], { id: 'SALE' });
+    expect(await edit(sale, 'POKEMON')).toEqual({
+      categories: [{ id: 'POKEMON' }, { id: 'SALE' }],
+      reporting: { id: 'SALE' },
+    }); // editing the price only changes no category
+    expect(await edit(sale, 'ONE_PIECE')).toEqual({
+      categories: [{ id: 'ONE_PIECE' }, { id: 'SALE' }],
+      reporting: { id: 'ONE_PIECE' },
+    });
+    // the marker is not a shop category: the one after it is what the cashier showed
+    const marked = item([{ id: CASHIER_CATEGORY_ID }, { id: 'POKEMON' }, { id: 'SALE' }]);
+    expect(await edit(marked, 'ONE_PIECE', true)).toEqual({
+      categories: [{ id: 'ONE_PIECE' }, { id: 'SALE' }, { id: CASHIER_CATEGORY_ID }],
+      reporting: { id: 'ONE_PIECE' },
+    });
+    // the same pick on an item with no reporting category gets it
+    expect(await edit(item([{ id: 'POKEMON' }]), 'POKEMON')).toEqual({
+      categories: [{ id: 'POKEMON' }],
+      reporting: { id: 'POKEMON' },
     });
   });
 
@@ -125,24 +240,261 @@ describe('SquareCatalogClient.updateLocationItem', () => {
   });
 
   it('refuses an item that is not in Square, or has no variation', async () => {
-    vi.spyOn(client, 'getItem').mockResolvedValueOnce({ item: null, relatedObjects: [] });
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce(json({ objects: [] }));
     await expect(client.updateLocationItem(update)).rejects.toThrow('Item ITEM1 not found');
-    vi.spyOn(client, 'getItem').mockResolvedValueOnce({
-      item: { type: 'ITEM', id: 'ITEM1', itemData: { variations: [] } } as never,
-      relatedObjects: [],
-    });
+    fetchMock.mockResolvedValueOnce(
+      json({ objects: [{ type: 'ITEM', id: 'ITEM1', item_data: { variations: [] } }] }),
+    );
     await expect(client.updateLocationItem(update)).rejects.toThrow(
       'Item ITEM1 has no variation to update',
     );
   });
 
   it("surfaces Square's reason, or a clear default, when the write fails", async () => {
-    fetchMock.mockResolvedValueOnce(json({ errors: [{ detail: 'Version mismatch.' }] }, 409));
+    fetchMock.mockReset();
+    fetchMock
+      .mockResolvedValueOnce(json({ objects: [stored()] }))
+      .mockResolvedValueOnce(json({ errors: [{ detail: 'Version mismatch.' }] }, 409));
     await expect(client.updateLocationItem(update)).rejects.toThrow('Version mismatch.');
-    fetchMock.mockResolvedValueOnce(json({}, 500));
+    fetchMock
+      .mockResolvedValueOnce(json({ objects: [stored()] }))
+      .mockResolvedValueOnce(json({}, 500));
     await expect(client.updateLocationItem(update)).rejects.toThrow(
       'Failed to update Square catalog item',
     );
+  });
+});
+
+describe('SquareCatalogClient.setVariationFields', () => {
+  let client: SquareCatalogClient;
+  const sleeps: number[] = [];
+  beforeEach(() => {
+    client = new SquareCatalogClient();
+    sleeps.length = 0;
+    client.sleep = async (ms) => {
+      sleeps.push(ms);
+    };
+  });
+  const variation = (id: string, data: Record<string, unknown> = {}, version = 3) => ({
+    type: 'ITEM_VARIATION',
+    id,
+    version,
+    updated_at: '2026-10-01T00:00:00Z',
+    item_variation_data: { item_id: 'ITEM1', name: 'Regular', track_inventory: true, ...data },
+  });
+  const urlOf = (call: number) => fetchMock.mock.calls[call][0] as string;
+  const bodyOf = (call: number) => JSON.parse(fetchMock.mock.calls[call][1].body);
+  const text = (body: string, status: number, headers: Record<string, string> = {}) =>
+    new Response(body, { status, headers });
+
+  it('changes only the SKU and barcode, keeping each version and every other field', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        json({ objects: [variation('V1', { upc: '012345678905' }), variation('V2')] }),
+      )
+      .mockResolvedValueOnce(json({ objects: [] }));
+    const result = await client.setVariationFields({
+      V1: { sku: '10000', upc: null },
+      V2: { upc: '4901234567894' },
+    });
+    expect(result).toEqual({ saved: ['V1', 'V2'], skipped: [], failed: [] });
+    expect(urlOf(1)).toContain('/v2/catalog/batch-upsert');
+    const [v1, v2] = bodyOf(1).batches[0].objects;
+    expect(v1).toEqual({
+      type: 'ITEM_VARIATION',
+      id: 'V1',
+      version: 3,
+      item_variation_data: {
+        item_id: 'ITEM1',
+        name: 'Regular',
+        track_inventory: true,
+        sku: '10000',
+      },
+    });
+    expect(v2.item_variation_data).toEqual({
+      item_id: 'ITEM1',
+      name: 'Regular',
+      track_inventory: true,
+      upc: '4901234567894',
+    });
+  });
+
+  it('never overwrites a SKU Square already has when asked to skip them, and reports missing variations', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        json({ objects: [variation('V1', { sku: ' SH-7K3M9Q ' }), variation('V2')] }),
+      )
+      .mockResolvedValueOnce(json({ objects: [] }));
+    const result = await client.setVariationFields(
+      { V1: { sku: '10000' }, V2: { sku: '10001' }, GONE: { sku: '10002' } },
+      { skipIfSkuSet: true },
+    );
+    expect(result.saved).toEqual(['V2']);
+    expect(result.skipped).toEqual([
+      { id: 'V1', reason: 'Already has a SKU in Square.' },
+      { id: 'GONE', reason: 'Not found in Square.' },
+    ]);
+    expect(bodyOf(1).batches[0].objects.map((o: { id: string }) => o.id)).toEqual(['V2']);
+  });
+
+  it('reads and writes in batches of at most 1,000', async () => {
+    const ids = Array.from({ length: 1500 }, (_, i) => `V${i}`);
+    fetchMock.mockImplementation(async (url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body);
+      if (url.includes('batch-retrieve'))
+        return json({ objects: body.object_ids.map((id: string) => variation(id)) });
+      return json({ objects: [] });
+    });
+    const result = await client.setVariationFields(
+      Object.fromEntries(ids.map((id, i) => [id, { sku: String(10000 + i) }])),
+    );
+    expect(result.saved).toHaveLength(1500);
+    const sizes = fetchMock.mock.calls.map(([url, init]) => {
+      const body = JSON.parse(init.body);
+      return `${url.includes('retrieve') ? 'read' : 'write'} ${body.object_ids?.length ?? body.batches[0].objects.length}`;
+    });
+    expect(sizes).toEqual(['read 1000', 'write 1000', 'read 500', 'write 500']);
+  });
+
+  it('waits and tries again when Square is busy, honouring Retry-After', async () => {
+    fetchMock
+      .mockResolvedValueOnce(text('Too many requests', 429, { 'retry-after': '2' }))
+      .mockResolvedValueOnce(json({ errors: [{ code: 'RATE_LIMITED', detail: 'Slow down' }] }, 429))
+      .mockResolvedValueOnce(json({ objects: [variation('V1')] }))
+      .mockResolvedValueOnce(json({ objects: [] }));
+    const result = await client.setVariationFields({ V1: { sku: '10000' } });
+    expect(result.saved).toEqual(['V1']);
+    expect(sleeps).toEqual([2000, 2000]); // Retry-After, then the second step of 1s, 2s, 4s
+  });
+
+  it('gives up after four tries with a clear message when Square stays busy or answers with a page', async () => {
+    fetchMock.mockImplementation(async () => text('<html>Rate limited</html>', 429));
+    const result = await client.setVariationFields({ V1: { sku: '10000' } });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(sleeps).toEqual([1000, 2000, 4000]);
+    expect(result.failed).toEqual([
+      { id: 'V1', error: 'Failed to read the items from Square (Square answered 429).' },
+    ]);
+
+    fetchMock.mockReset();
+    fetchMock
+      .mockResolvedValueOnce(json({ objects: [variation('V1')] }))
+      .mockResolvedValueOnce(text('<html>Bad gateway</html>', 502));
+    const down = await client.setVariationFields({ V1: { sku: '10000' } });
+    expect(down.failed[0].error).toBe(
+      'Failed to save the variations in Square (Square answered 502).',
+    );
+  });
+
+  it('reads the variations again once when someone changed them meanwhile', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json({ objects: [variation('V1', {}, 3)] }))
+      .mockResolvedValueOnce(
+        json({ errors: [{ code: 'VERSION_MISMATCH', detail: 'Version mismatch.' }] }, 400),
+      )
+      .mockResolvedValueOnce(json({ objects: [variation('V1', {}, 4)] }))
+      .mockResolvedValueOnce(json({ objects: [] }));
+    const result = await client.setVariationFields({ V1: { sku: '10000' } });
+    expect(result.saved).toEqual(['V1']);
+    expect(bodyOf(3).batches[0].objects[0].version).toBe(4);
+
+    fetchMock.mockReset();
+    fetchMock
+      .mockResolvedValueOnce(json({ objects: [variation('V1')] }))
+      .mockResolvedValueOnce(json({ errors: [{ detail: 'Conflict.' }] }, 409))
+      .mockResolvedValueOnce(json({ objects: [variation('V1')] }))
+      .mockResolvedValueOnce(json({ errors: [{ detail: 'Conflict.' }] }, 409));
+    const twice = await client.setVariationFields({ V1: { sku: '10000' } });
+    expect(twice).toEqual({ saved: [], skipped: [], failed: [{ id: 'V1', error: 'Conflict.' }] });
+    expect(fetchMock).toHaveBeenCalledTimes(4); // only one second try
+  });
+
+  it('setVariationSkus never overwrites a SKU Square has, and throws when Square refuses, as the labels expect', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        json({ objects: [variation('V1', { sku: '10042' }), variation('V2')] }),
+      )
+      .mockResolvedValueOnce(json({ objects: [] }));
+    // V1 got a SKU in Square since our copy was read (a product list, the Dashboard): it is kept
+    expect(await client.setVariationSkus({ V1: 'SH-AAAAAA', V2: 'SH-BBBBBB' })).toEqual(['V2']);
+    expect(bodyOf(1).batches[0].objects).toHaveLength(1);
+    expect(bodyOf(1).batches[0].objects[0]).toMatchObject({
+      id: 'V2',
+      item_variation_data: { sku: 'SH-BBBBBB' },
+    });
+
+    fetchMock.mockReset();
+
+    fetchMock
+      .mockResolvedValueOnce(json({ objects: [variation('V1')] }))
+      .mockResolvedValueOnce(json({ errors: [{ detail: 'Bad SKU.' }] }, 400));
+    await expect(client.setVariationSkus({ V1: 'SH-AAAAAA' })).rejects.toThrow('Bad SKU.');
+  });
+
+  it('splits a batch Square refuses so only the variation it refuses fails, with its own reason', async () => {
+    fetchMock.mockImplementation(async (url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body);
+      if (url.includes('batch-retrieve'))
+        return json({ objects: body.object_ids.map((id: string) => variation(id)) });
+      const ids = body.batches[0].objects.map((o: { id: string }) => o.id);
+      return ids.includes('V2')
+        ? json({ errors: [{ code: 'INVALID_VALUE', detail: `Bad location override on V2.` }] }, 400)
+        : json({ objects: [] });
+    });
+    const result = await client.setVariationFields({
+      V1: { sku: '10000' },
+      V2: { sku: '10001' },
+      V3: { sku: '10002' },
+      V4: { sku: '10003' },
+    });
+    expect(result.saved.sort()).toEqual(['V1', 'V3', 'V4']);
+    expect(result.failed).toEqual([{ id: 'V2', error: 'Bad location override on V2.' }]);
+    expect(result.skipped).toEqual([]);
+  });
+
+  it('does not split a batch when Square is busy or refuses the token', async () => {
+    fetchMock.mockImplementation(async (url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body);
+      if (url.includes('batch-retrieve'))
+        return json({ objects: body.object_ids.map((id: string) => variation(id)) });
+      return json({ errors: [{ code: 'UNAUTHORIZED', detail: 'Bad token.' }] }, 401);
+    });
+    const result = await client.setVariationFields({ V1: { sku: '10000' }, V2: { sku: '10001' } });
+    expect(result.failed).toEqual([
+      { id: 'V1', error: 'Bad token.' },
+      { id: 'V2', error: 'Bad token.' },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2); // one read, one write
+  });
+});
+
+describe('SquareCatalogClient.listAllVariationSkus', () => {
+  it('reads every page and returns the SKUs trimmed and in capitals', async () => {
+    const client = new SquareCatalogClient();
+    client.sleep = async () => undefined;
+    fetchMock
+      .mockResolvedValueOnce(
+        json({
+          objects: [
+            { id: 'V1', item_variation_data: { sku: ' sh-7k3m9q ' } },
+            { id: 'V2', item_variation_data: { sku: '' } },
+            { id: 'V3', item_variation_data: {} },
+          ],
+          cursor: 'NEXT',
+        }),
+      )
+      .mockResolvedValueOnce(new Response('busy', { status: 429 }))
+      .mockResolvedValueOnce(
+        json({ objects: [{ id: 'V4', item_variation_data: { sku: '10000' } }] }),
+      );
+    expect(await client.listAllVariationSkus()).toEqual(['SH-7K3M9Q', '10000']);
+    const [firstUrl, firstInit] = fetchMock.mock.calls[0];
+    expect(firstUrl).toBe(
+      'https://connect.squareupsandbox.com/v2/catalog/list?types=ITEM_VARIATION',
+    );
+    expect(firstInit.method).toBe('GET');
+    expect(fetchMock.mock.calls[2][0]).toContain('cursor=NEXT');
   });
 });
 

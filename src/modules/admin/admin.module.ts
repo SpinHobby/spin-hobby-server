@@ -80,6 +80,9 @@ import { AdminSettingsService } from './settings/admin-settings.service.js';
 import { AdminSquareController } from './square/admin-square.controller.js';
 import { AdminSquareService } from './square/admin-square.service.js';
 import { AssistantModule } from '../assistant/assistant.module.js';
+import { ProductListsController } from './product-lists/product-lists.controller.js';
+import { ProductListsService } from './product-lists/product-lists.service.js';
+import { ProductCodesService } from './product-lists/product-codes.service.js';
 
 /** The staff/owner admin API: dashboard, products, orders, homepage, categories and merchandise. */
 @Module({
@@ -127,6 +130,7 @@ import { AssistantModule } from '../assistant/assistant.module.js';
     GleamshelfController,
     AdminModelJobsController,
     GleamshelfModelJobsController,
+    ProductListsController,
   ],
   providers: [
     AdminLog,
@@ -167,6 +171,8 @@ import { AssistantModule } from '../assistant/assistant.module.js';
     AdminReviewsService,
     AdminSearchService,
     AdminSquareService,
+    ProductListsService,
+    ProductCodesService,
   ],
   // what the eBay module builds on: product photos, the photos picked for eBay, and the admin log
   exports: [

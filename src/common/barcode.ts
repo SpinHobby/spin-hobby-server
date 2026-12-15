@@ -5,7 +5,7 @@
 const LENGTHS = new Set([8, 12, 13, 14]);
 
 /** The GS1 check digit for the digits before it. */
-function checkDigit(body: string): number {
+export function checkDigit(body: string): number {
   let sum = 0;
   // Weights alternate 3, 1, 3, 1 ... starting from the digit next to the check digit.
   for (let i = body.length - 1, weight = 3; i >= 0; i--, weight = weight === 3 ? 1 : 3)
