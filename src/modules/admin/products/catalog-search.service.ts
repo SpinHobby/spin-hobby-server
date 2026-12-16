@@ -56,7 +56,7 @@ export const SORTS: Record<string, string> = {
 };
 
 // Full "Parent › Child" path for every shop category, so a category filter can match a whole branch.
-const CATEGORY_PATHS = `cat_paths as (
+export const CATEGORY_PATHS = `cat_paths as (
   select id, name::text as path, array[id] as lineage from public.store_categories where parent_id is null
   union all
   select c.id, cp.path || ' › ' || c.name, cp.lineage || c.id from public.store_categories c join cat_paths cp on c.parent_id = cp.id

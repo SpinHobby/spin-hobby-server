@@ -341,6 +341,23 @@ export class AdminProductsController {
   }
 
   /**
+   * "Zero & hide": sets the product's stock to 0 and hides it from the website; a Square product is also archived
+   * in Square (off the POS and Square Online, not deleted).
+   */
+  @Post('products/:id/zero-and-hide')
+  @HttpCode(200)
+  async zeroAndHide(@CurrentUser() admin: AppUser, @Param('id') squareItemId: string) {
+    return { success: true, ...(await this.transfer.zeroAndHide(admin.id, squareItemId)) };
+  }
+
+  /** The undo of zero-and-hide: unarchives the product in Square and shows it on the website; stock is left as it is. */
+  @Post('products/:id/unarchive-and-show')
+  @HttpCode(200)
+  async unarchiveAndShow(@CurrentUser() admin: AppUser, @Param('id') squareItemId: string) {
+    return { success: true, ...(await this.transfer.unarchiveAndShow(admin.id, squareItemId)) };
+  }
+
+  /**
    * Moves a product kept in our own database into Square: it is created there (with its photos and stock),
    * its extras are carried over, and its photos are deleted from our storage. Owner only.
    */
