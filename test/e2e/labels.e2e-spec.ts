@@ -173,6 +173,63 @@ describe('sticker labels', () => {
     }
   });
 
+  it('never overwrites a SKU given meanwhile, in Square or here', async () => {
+    await seedProduct(pglite, {
+      id: 'TOTE2',
+      name: 'Shop Tote',
+      category: 'Merch',
+      priceCents: 2500,
+    });
+    await pglite.query(
+      `update public.catalog_products set source = 'manual' where square_item_id = 'TOTE2'`,
+    );
+    const fetches = mockFetch({
+      '/v2/catalog/batch-retrieve': async (init) => {
+        // a product list saved its 5-digit SKUs meanwhile: in Square for OLD1, and here for the hand-entered tote
+        await pglite.query(
+          `update public.catalog_variations set sku = '10050' where square_variation_id = 'TOTE2_V'`,
+        );
+        const { object_ids } = JSON.parse(String(init?.body));
+        return {
+          objects: object_ids.map((id: string) => ({
+            type: 'ITEM_VARIATION',
+            id,
+            version: 3,
+            item_variation_data: {
+              item_id: id.replace('_V', ''),
+              ...(id === 'OLD1_V' ? { sku: '10042' } : {}),
+            },
+          })),
+        };
+      },
+      '/v2/catalog/batch-upsert': () => ({ objects: [] }),
+    });
+    try {
+      const res = await http
+        .post('/admin/products/labels')
+        .set(as(staff))
+        .send({ ids: ['OLD1', 'HID1', 'TOTE2'] })
+        .expect(200);
+      const [old, hidden, tote] = res.body.labels;
+      expect(old.code).toBeNull(); // Square's 10042 stays; this label gets no new code
+      expect(hidden.code).toMatch(/^SH-/);
+      expect(tote.code).toBe('10050');
+      expect(res.body.assigned).toBe(1);
+
+      const upsert = fetches.calls.find((c) => c.url.includes('batch-upsert'))!;
+      expect(upsert.body.batches[0].objects.map((o: { id: string }) => o.id)).toEqual(['HID1_V']);
+      expect(await skuOf('OLD1_V')).toBeNull();
+      expect(await skuOf('HID1_V')).toBe(hidden.code);
+      expect(await skuOf('TOTE2_V')).toBe('10050');
+      const log = await pglite.query<{ data: { skus: Record<string, string> } }>(
+        `select data from public.admin_logs where action = 'products.skus_assigned' order by created_at desc limit 1`,
+      );
+      expect(log.rows[0].data.skus).toEqual({ HID1_V: hidden.code });
+    } finally {
+      fetches.restore();
+    }
+  });
+
   it('checks the request and who is asking', async () => {
     await http.post('/admin/products/labels').set(as(staff)).send({ ids: [] }).expect(400);
     await http

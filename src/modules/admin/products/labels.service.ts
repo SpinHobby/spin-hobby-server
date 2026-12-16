@@ -72,7 +72,8 @@ export class LabelsService {
     const fresh = await this.uniqueSkus(missing.length);
     const wanted = new Map(missing.map((r, i) => [r.variation_id as string, fresh[i]]));
 
-    // Square first: a SKU only counts once the POS can find it.
+    // Square first: a SKU only counts once the POS can find it. One Square already has (given since our copy was
+    // read, by a product list or in the Dashboard) is never overwritten: that label goes without a new code.
     const inSquare = missing.filter((r) => r.source === 'square');
     if (inSquare.length) {
       let saved: string[];
@@ -89,11 +90,22 @@ export class LabelsService {
       for (const r of inSquare)
         if (!saved.includes(r.variation_id!)) wanted.delete(r.variation_id!);
     }
-    for (const [variationId, sku] of wanted)
-      await this.db.exec(
-        'update public.catalog_variations set sku = $2 where square_variation_id = $1',
+    // Never over a SKU written here since the read (a product list saving its 5-digit SKUs): a hand-entered product's
+    // label shows that one instead. A Square product keeps the SKU Square now holds, which the next sync brings here.
+    const codes = new Map<string, string | null>(wanted);
+    for (const [variationId, sku] of [...wanted]) {
+      const updated = await this.db.one<{ sku: string | null }>(
+        `with updated as (
+           update public.catalog_variations set sku = $2
+            where square_variation_id = $1 and nullif(btrim(sku), '') is null returning sku)
+         select coalesce((select sku from updated),
+           (select nullif(btrim(sku), '') from public.catalog_variations where square_variation_id = $1)) as sku`,
         [variationId, sku],
       );
+      if (updated?.sku === sku || inSquare.some((r) => r.variation_id === variationId)) continue;
+      wanted.delete(variationId);
+      codes.set(variationId, updated?.sku ?? null);
+    }
     if (wanted.size)
       await this.log.write(adminId, 'products.skus_assigned', 'labels', {
         skus: Object.fromEntries(wanted),
@@ -107,7 +119,7 @@ export class LabelsService {
         id: r.id,
         name: r.name,
         series: r.series,
-        code: r.sku ?? (r.variation_id ? (wanted.get(r.variation_id) ?? null) : null),
+        code: r.sku ?? (r.variation_id ? (codes.get(r.variation_id) ?? null) : null),
         inSquare: r.source === 'square' && r.is_active,
         upc: r.upc,
         stock: r.stock,

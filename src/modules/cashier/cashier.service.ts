@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { AppError, errorText, notFound } from '../../common/errors.js';
 import { SquareCatalogClient } from '../../integrations/square/square-catalog.client.js';
+import { SquareSyncService } from '../square-sync/square-sync.service.js';
 import {
   categoryNames,
   classify,
@@ -38,7 +39,10 @@ const asCategories = (objects: unknown) => objects as SquareCategory[];
 export class CashierService {
   private readonly logger = new Logger(CashierService.name);
 
-  constructor(private readonly square: SquareCatalogClient) {}
+  constructor(
+    private readonly square: SquareCatalogClient,
+    private readonly sync: SquareSyncService,
+  ) {}
 
   /** Creates a Square item (hidden by default), with its photo and starting stock. */
   async record(dto: RecordItemDto, file?: Upload) {
@@ -140,6 +144,13 @@ export class CashierService {
           .catch((e) => this.logger.warn(`Stock count update failed: ${e}`));
       }
     }
+    // Our copy of the catalog shows the edit straight away, not at the next sync; a failure only waits for that sync.
+    if (item?.id)
+      await this.sync
+        .syncItems([item.id])
+        .catch((e) =>
+          this.logger.warn(`Refreshing the item after the edit failed: ${errorText(e)}`),
+        );
     return { itemId: item?.id };
   }
 
