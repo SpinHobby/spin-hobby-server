@@ -255,6 +255,8 @@ const EXPECTED: string[] = [
   'POST /admin/products/:id/photos [staff]',
   'POST /admin/products/:id/photos/:imageId/transparent [staff]',
   'POST /admin/products/:id/transfer-to-square [owner]',
+  'POST /admin/products/:id/unarchive-and-show [staff]',
+  'POST /admin/products/:id/zero-and-hide [staff]',
   'POST /admin/products/bulk-category [staff]',
   'POST /admin/products/labels [staff]',
   'POST /admin/products/quick-add [staff]',

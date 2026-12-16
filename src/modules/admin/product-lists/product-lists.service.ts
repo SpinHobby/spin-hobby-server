@@ -28,7 +28,7 @@ const ROWS = (where = '') => `with recursive ${CATEGORY_PATHS}
     m.series, coalesce(sc.name, p.category) as category, v.price_cents, i.quantity as stock,
     nullif(btrim(v.sku), '') as sku, nullif(btrim(v.upc), '') as upc, nullif(btrim(m.jan_code), '') as jan_code,
     (select pi.image_url from public.product_images pi where pi.square_item_id = p.square_item_id order by pi.sort_order, pi.created_at limit 1) as image_url,
-    p.source
+    p.source, p.is_visible as visible
   from public.catalog_variations v
   join public.catalog_products p on p.square_item_id = v.square_item_id
   left join public.product_metadata m on m.square_item_id = p.square_item_id
@@ -51,6 +51,7 @@ interface RowQueryResult {
   jan_code: string | null;
   image_url: string | null;
   source: 'square' | 'manual';
+  visible: boolean;
 }
 
 /** One catalogue row as the API gives it. */
@@ -70,6 +71,8 @@ export interface ProductListEntry {
   upc: string | null;
   imageUrl: string | null;
   source: 'square' | 'manual';
+  /** Shown on the website (false after "Zero & hide" or the Hide switch). */
+  visible: boolean;
 }
 
 const toEntry = (r: RowQueryResult): ProductListEntry => ({
@@ -87,6 +90,7 @@ const toEntry = (r: RowQueryResult): ProductListEntry => ({
   upc: r.upc ?? (r.variation_count === 1 ? r.jan_code : null),
   imageUrl: r.image_url,
   source: r.source,
+  visible: r.visible,
 });
 
 /** The name a partner reads: the item's, with the variation's when there is more than one. */

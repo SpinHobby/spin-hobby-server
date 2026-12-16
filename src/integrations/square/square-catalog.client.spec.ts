@@ -593,6 +593,112 @@ describe('SquareCatalogClient.setItemHidden', () => {
   });
 });
 
+describe('SquareCatalogClient.archiveAndHideItem', () => {
+  const client = new SquareCatalogClient();
+  const stored = (categories: string[], archived?: boolean) => ({
+    type: 'ITEM',
+    id: 'ITEM1',
+    version: 12,
+    updated_at: '2026-10-01T00:00:00Z',
+    present_at_all_locations: true,
+    item_data: {
+      name: 'Rem figure',
+      image_ids: ['IMG1'],
+      categories: categories.map((id) => ({ id })),
+      ...(archived === undefined ? {} : { is_archived: archived }),
+      variations: [
+        {
+          type: 'ITEM_VARIATION',
+          id: 'V1',
+          version: 3,
+          item_variation_data: { sku: '10000', upc: '4901234567894' },
+        },
+        { type: 'ITEM_VARIATION', id: 'V2', version: 4, item_variation_data: { name: 'Large' } },
+      ],
+    },
+  });
+  const bodyOf = (call: number) => JSON.parse(fetchMock.mock.calls[call][1].body);
+
+  it('archives the item and adds the hidden marker, keeping everything else as Square had it', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json({ objects: [stored(['CAT1'])] }))
+      .mockResolvedValueOnce(json({ objects: [stored(['CAT1', CASHIER_CATEGORY_ID], true)] }));
+    expect(await client.archiveAndHideItem('ITEM1')).toEqual({
+      categoryIds: ['CAT1', CASHIER_CATEGORY_ID],
+      variationIds: ['V1', 'V2'],
+    });
+    const saved = bodyOf(1).batches[0].objects[0];
+    expect(saved.item_data.is_archived).toBe(true);
+    expect(saved.item_data.categories).toEqual([{ id: 'CAT1' }, { id: CASHIER_CATEGORY_ID }]);
+    expect(saved).toMatchObject({ id: 'ITEM1', version: 12, present_at_all_locations: true });
+    expect(saved.item_data.image_ids).toEqual(['IMG1']);
+    expect(saved.item_data.variations[0].item_variation_data).toEqual({
+      sku: '10000',
+      upc: '4901234567894',
+    });
+    expect(saved).not.toHaveProperty('updated_at');
+  });
+
+  it('writes nothing when the item is already archived and hidden', async () => {
+    fetchMock.mockResolvedValueOnce(json({ objects: [stored([CASHIER_CATEGORY_ID], true)] }));
+    await client.archiveAndHideItem('ITEM1');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('says so when the item is not in Square', async () => {
+    fetchMock.mockResolvedValueOnce(json({ objects: [] }));
+    await expect(client.archiveAndHideItem('NOPE')).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe('SquareCatalogClient.unarchiveAndShowItem', () => {
+  const client = new SquareCatalogClient();
+  const stored = (
+    categories: string[],
+    archived: boolean,
+    extra: Record<string, unknown> = {},
+  ) => ({
+    type: 'ITEM',
+    id: 'ITEM1',
+    version: 13,
+    updated_at: '2026-10-01T00:00:00Z',
+    item_data: {
+      name: 'Rem figure',
+      categories: categories.map((id) => ({ id })),
+      is_archived: archived,
+      variations: [{ type: 'ITEM_VARIATION', id: 'V1', item_variation_data: { sku: '10000' } }],
+      ...extra,
+    },
+  });
+  const bodyOf = (call: number) => JSON.parse(fetchMock.mock.calls[call][1].body);
+
+  it('unarchives the item and removes only the hidden marker', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json({ objects: [stored(['CAT1', CASHIER_CATEGORY_ID], true)] }))
+      .mockResolvedValueOnce(json({ objects: [stored(['CAT1'], false)] }));
+    expect(await client.unarchiveAndShowItem('ITEM1')).toEqual({
+      categoryIds: ['CAT1'],
+      hiddenInSquare: false,
+    });
+    const saved = bodyOf(1).batches[0].objects[0];
+    expect(saved.item_data.is_archived).toBe(false);
+    expect(saved.item_data.categories).toEqual([{ id: 'CAT1' }]);
+    expect(saved.item_data.variations[0].item_variation_data).toEqual({ sku: '10000' });
+    expect(saved.version).toBe(13);
+  });
+
+  it('writes nothing when there is nothing to undo, and reports when Square itself hides the item', async () => {
+    fetchMock.mockResolvedValueOnce(
+      json({ objects: [stored(['CAT1'], false, { ecom_visibility: 'HIDDEN' })] }),
+    );
+    expect(await client.unarchiveAndShowItem('ITEM1')).toEqual({
+      categoryIds: ['CAT1'],
+      hiddenInSquare: true,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('SquareCatalogClient.deleteItem', () => {
   const client = new SquareCatalogClient();
   const urlOf = (call: number) => fetchMock.mock.calls[call][0] as string;

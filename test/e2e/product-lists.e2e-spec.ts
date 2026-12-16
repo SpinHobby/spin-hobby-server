@@ -179,6 +179,7 @@ describe('GET /admin/product-lists/items', () => {
       upc: '4580000000001', // the product's JAN, as it has a single variation
       imageUrl: 'https://img/fig1.jpg',
       source: 'square',
+      visible: true,
     });
     const blue = res.body.items.find((r: { variationId: string }) => r.variationId === 'PRZ1_V2');
     expect(blue).toMatchObject({ name: 'Miku Prize Figure', variationName: 'Blue', stock: 4 });
