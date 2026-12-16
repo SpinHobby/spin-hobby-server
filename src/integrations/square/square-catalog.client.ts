@@ -584,6 +584,89 @@ export class SquareCatalogClient {
     return ((saved?.item_data?.categories ?? next) as { id: string }[]).map((c) => c.id);
   }
 
+  /**
+   * Takes an item off sale: archives it in Square (gone from the POS and Square Online; not deleted, and it can be
+   * unarchived in the Square Dashboard) and adds the "hidden from the website" category, so our website hides it
+   * whatever Square reports later. Like setItemHidden, everything else about the item is saved back as it was.
+   * Returns the item's category ids afterwards and the ids of its variations.
+   */
+  async archiveAndHideItem(
+    itemId: string,
+  ): Promise<{ categoryIds: string[]; variationIds: string[] }> {
+    const existing = await this.retrieveObject(itemId);
+    if (!existing || existing.type !== 'ITEM' || !existing.item_data)
+      throw new AppError('This item was not found in Square.', 404);
+    const variationIds = ((existing.item_data.variations ?? []) as { id: string }[]).map(
+      (v) => v.id,
+    );
+    const categories = ((existing.item_data.categories ?? []) as { id: string }[]).filter(Boolean);
+    const marked = categories.some((c) => c.id === CASHIER_CATEGORY_ID);
+    const next = marked ? categories : [...categories, { id: CASHIER_CATEGORY_ID }];
+    if (marked && existing.item_data.is_archived === true)
+      return { categoryIds: next.map((c) => c.id), variationIds }; // already done: no write
+    const { updated_at: _updatedAt, created_at: _createdAt, ...writable } = existing; // read-only in Square
+    const saved = await this.batchUpsert(
+      { ...writable, item_data: { ...existing.item_data, categories: next, is_archived: true } },
+      'Failed to archive the item in Square',
+    );
+    return {
+      categoryIds: ((saved?.item_data?.categories ?? next) as { id: string }[]).map((c) => c.id),
+      variationIds,
+    };
+  }
+
+  /**
+   * Undoes archiveAndHideItem: unarchives the item in Square and removes the "hidden from the website" category, leaving
+   * everything else (stock included) as it is. `hiddenInSquare` is true when Square's own settings still keep it off
+   * the website (online visibility or location turned off in the Square Dashboard), which the API can't change.
+   */
+  async unarchiveAndShowItem(
+    itemId: string,
+  ): Promise<{ categoryIds: string[]; hiddenInSquare: boolean }> {
+    const existing = await this.retrieveObject(itemId);
+    if (!existing || existing.type !== 'ITEM' || !existing.item_data)
+      throw new AppError('This item was not found in Square.', 404);
+    const hiddenInSquare = isHiddenInSquareItself(existing);
+    const categories = ((existing.item_data.categories ?? []) as { id: string }[]).filter(Boolean);
+    const next = categories.filter((c) => c.id !== CASHIER_CATEGORY_ID);
+    if (next.length === categories.length && existing.item_data.is_archived !== true)
+      return { categoryIds: next.map((c) => c.id), hiddenInSquare }; // nothing to undo: no write
+    const { updated_at: _updatedAt, created_at: _createdAt, ...writable } = existing; // read-only in Square
+    const saved = await this.batchUpsert(
+      { ...writable, item_data: { ...existing.item_data, categories: next, is_archived: false } },
+      'Failed to unarchive the item in Square',
+    );
+    return {
+      categoryIds: ((saved?.item_data?.categories ?? next) as { id: string }[]).map((c) => c.id),
+      hiddenInSquare,
+    };
+  }
+
+  /**
+   * Sets these variations' stock at our location to exactly 0, as one absolute count each (PHYSICAL_COUNT), so the
+   * result is 0 whatever the count was. A variation whose stock wasn't tracked is counted from then on, at 0.
+   */
+  async setStockToZero(variationIds: string[]): Promise<void> {
+    const locationId = squareLocationId();
+    const occurredAt = new Date().toISOString();
+    // Square takes at most 100 changes per call
+    for (let i = 0; i < variationIds.length; i += 100) {
+      await this.client.inventory.batchCreateChanges({
+        idempotencyKey: randomUUID(),
+        changes: variationIds.slice(i, i + 100).map((catalogObjectId) => ({
+          type: 'PHYSICAL_COUNT' as const,
+          physicalCount: {
+            catalogObjectId,
+            state: 'IN_STOCK' as const,
+            locationId,
+            quantity: '0',
+            occurredAt,
+          },
+        })),
+      });
+    }
+  }
+
   // Create a single catalog item scoped to this location only (not present at
   // other locations the merchant may have). Used by the cashier tool for two
   // workflows: convention one-offs (hidden from the storefront, chargeable in
