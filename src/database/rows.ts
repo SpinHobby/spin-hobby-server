@@ -215,6 +215,26 @@ export interface ProductModelRow {
   updated_at: string;
 }
 
+/** A saved product list (`product_lists`): a catalogue for a consignment partner. */
+export interface ProductListRow {
+  id: string;
+  name: string;
+  /** The partner the list is for ("Oomomo Calgary"); '' when not set. */
+  partner: string;
+  /** The partner's cost as a share of the selling price, in percent (65 = 65%). */
+  share_percent: number;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One variation picked for a saved product list, in list order. */
+export interface ProductListItemRow {
+  list_id: string;
+  variation_id: string;
+  position: number;
+}
+
 /** A row of the `storefront_products` view: what the public shop shows for one catalog item. */
 export interface StorefrontProductRow {
   id: string;
