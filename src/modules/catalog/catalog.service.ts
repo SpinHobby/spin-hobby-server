@@ -26,6 +26,7 @@ import {
   currentSynonymsVersion,
   termSql,
   vocabulary,
+  type SearchTerm,
 } from './search.js';
 import { slugify } from './slug.js';
 
@@ -101,6 +102,8 @@ const SEARCH_TEXT =
 /** How many products, and how many series or categories, the search box offers while typing. */
 const SUGGEST_PRODUCTS = 6;
 const SUGGEST_GROUPS = 3;
+/** At most this many series offered beside a search's results ("Which series?"). */
+const SERIES_MATCHES = 8;
 const SEARCH_NAME = searchableSql('name');
 /** How long the typo-fix word list is kept before it's read again (new products add words). */
 const VOCAB_TTL_MS = 5 * 60_000;
@@ -351,6 +354,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (parsed?.status && !statuses.length && !group?.status)
       add((n) => `status = any(${n}::text[])`, parsed.status === 'in' ? ['in', 'low'] : ['pre']);
 
+    // the values the where clause uses (the "exact" test below adds its own after them)
+    const filterParams = [...params];
     // the same terms without their close words: products that match as typed come before near-misses, in every sort
     const exact =
       fuzzy && parsed
@@ -383,7 +388,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       order = 'variety.pos';
     }
     if (fuzzy) order = `(${exact}) desc, ${order}`;
-    const [rows, count] = await Promise.all([
+    // A search's first page also says which series its matches belong to ("miku": Hatsune Miku in Vocaloid, Miku Nakano in
+    // The Quintessential Quintuplets), so the shopper can pick one. Not while typing, not on later pages, not inside one series.
+    const seriesPick =
+      parsed?.text && parsed.terms.length && offset === 0 && !suggesting && !seriesSlug
+        ? this.seriesMatches(filter, filterParams, parsed.terms)
+        : null;
+    const [rows, count, seriesMatches] = await Promise.all([
       this.db.many<StorefrontProductRow>(
         `${CATEGORY_PATHS}${popular} select sp.* from public.storefront_products sp
           ${joins || (popular ? POPULARITY_JOINS : '')}
@@ -395,6 +406,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           from public.storefront_products sp ${filter}`,
         params,
       ),
+      seriesPick,
     ]);
     const total = count?.total ?? 0;
     const exactTotal = count?.exact ?? 0;
@@ -412,7 +424,83 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       ...(suggestion ? { didYouMean: suggestion } : {}),
       ...(total > 0 && exactTotal === 0 ? { closeMatches: true } : {}),
       ...(parsed?.understood.length ? { understood: parsed.understood } : {}),
+      // one series is no choice to make
+      ...(seriesMatches && seriesMatches.length >= 2 ? { seriesMatches } : {}),
     };
+  }
+
+  /**
+   * The series a search's matches belong to, biggest first: the same filter as the list (same where clause and values), so each
+   * count is what the shopper sees after choosing it. With each one, the character its matches most often carry when that
+   * character's own name has the searched words (a search by maker gives none), and the first photo of one match, one that can
+   * be bought now when there is one.
+   */
+  private async seriesMatches(filter: string, filterParams: unknown[], terms: SearchTerm[]) {
+    const params = [...filterParams];
+    const at = (value: unknown) => {
+      params.push(value);
+      return `$${params.length}`;
+    };
+    // any one searched word is enough: "miku plush" still names Hatsune Miku and Miku Nakano
+    const named = terms.map((t) => termSql(t, searchableSql('sp.character'), at)).join(' or ');
+    const rows = await this.db.many<{
+      name: string;
+      count: number;
+      character: string | null;
+      image: string | null;
+    }>(
+      `${CATEGORY_PATHS}, matched as (
+         select sp.id, sp.series, sp.character, sp.images, sp.created_at, (${BUYABLE_SQL}) as buyable,
+                coalesce(${named}, false) as named
+           from public.storefront_products sp
+          ${filter ? `${filter} and` : 'where'} nullif(btrim(sp.series), '') is not null
+       ), counts as (
+         select series, count(*)::int as count from matched group by series
+       ), characters as (
+         select series, character,
+                row_number() over (partition by series order by count(*) desc, character) as n
+           from matched where named group by series, character
+       ), photos as (
+         select series, images[1] as image,
+                row_number() over (partition by series order by buyable desc, created_at desc, id) as n
+           from matched where cardinality(images) > 0
+       )
+       select c.series as name, c.count, ch.character, p.image
+         from counts c
+         left join characters ch on ch.series = c.series and ch.n = 1
+         left join photos p on p.series = c.series and p.n = 1
+        order by c.count desc, c.series
+        limit ${SERIES_MATCHES * 4}`,
+      params,
+    );
+    // spellings with one address ("Re:Zero" and "Re:ZERO") are one choice, as choosing it shows them all; a name with no
+    // address form (only Japanese letters) cannot be chosen
+    const bySlug = new Map<
+      string,
+      { name: string; slug: string; count: number; character: string | null; image: string | null }
+    >();
+    for (const r of rows) {
+      const slug = slugify(r.name);
+      if (!slug) continue;
+      const seen = bySlug.get(slug);
+      if (!seen)
+        bySlug.set(slug, {
+          name: r.name,
+          slug,
+          count: r.count,
+          character: r.character,
+          image: r.image,
+        });
+      else {
+        // rows come biggest first, so the first spelling keeps its name, character and photo
+        seen.count += r.count;
+        seen.character ??= r.character;
+        seen.image ??= r.image;
+      }
+    }
+    return [...bySlug.values()]
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+      .slice(0, SERIES_MATCHES);
   }
 
   /**
