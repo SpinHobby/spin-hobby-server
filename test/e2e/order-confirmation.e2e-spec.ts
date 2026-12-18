@@ -57,7 +57,7 @@ describe('order confirmation (GET /orders/confirmation)', () => {
     expect(wrong.body).toEqual(missing.body);
   });
 
-  it('skips unpaid checkouts and orders placed more than a day ago', async () => {
+  it('skips unpaid checkouts (cancelled ones too) and orders placed more than a day ago', async () => {
     const paypal = mockFetch({
       '/v1/oauth2/token': () => ({ access_token: 'tok' }),
       '/v2/checkout/orders': () => ({ id: 'PP-PENDING' }),
@@ -78,9 +78,19 @@ describe('order confirmation (GET /orders/confirmation)', () => {
         })
         .expect(200);
       await confirmation(pending.body.orderId, 'buyer@example.com').expect(404);
+      // an abandoned checkout is cancelled without ever being paid: it has no confirmation either
+      await pglite.query("update public.orders set status = 'cancelled' where id = $1", [
+        pending.body.orderId,
+      ]);
+      await confirmation(pending.body.orderId, 'buyer@example.com').expect(404);
     } finally {
       paypal.restore();
     }
+    // paid and then refunded within the day: still shown, with its status, so the page can say so
+    await pglite.query("update public.orders set status = 'refunded' where id = $1", [first.id]);
+    const refunded = await confirmation(first.id, 'fan@example.com').expect(200);
+    expect(refunded.body.order.status).toBe('refunded');
+    await pglite.query("update public.orders set status = 'paid' where id = $1", [first.id]);
     await pglite.query(
       "update public.orders set created_at = now() - interval '25 hours' where id = $1",
       [first.id],

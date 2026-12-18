@@ -64,13 +64,16 @@ export class OrderHistoryService {
     };
   }
 
-  /** A paid (not pending) order by its number and email (any capitals); `recent` only one placed within the last day. */
+  /**
+   * An order past checkout (not pending) by its number and email (any capitals). `recent` (the confirmation page) only one that was
+   * actually paid, placed within the last day: an abandoned checkout is cancelled without being paid and has nothing to confirm.
+   */
   private async findAsGuest(orderId: number, email: string, recent: boolean) {
     const order = await this.db.one<OrderWithDetails>(
       `select o.*, ${ITEMS_AS_JSON}, ${EVENTS_AS_JSON}
          from public.orders o
         where o.id = $1 and lower(o.billing_email) = $2 and o.status <> 'pending'
-          and (not $3::boolean or o.created_at > now() - interval '1 day')`,
+          and (not $3::boolean or (o.paid_at is not null and o.created_at > now() - interval '1 day'))`,
       [orderId, email.toLowerCase(), recent],
     );
     if (!order) throw new AppError("We couldn't find an order with that number and email.", 404);
