@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { mockFetch, seedProduct } from '../support/harness.js';
-import { address, startShop } from '../support/shop.js';
+import { address, future, startShop } from '../support/shop.js';
 
 /*
  * Refunds and cancels in the admin (OrderRefundsService): partial refunds that add up, a refundable remainder computed from what was
@@ -30,6 +30,14 @@ const SQR = await seedProduct(pglite, {
   category: 'Scale Figures',
   priceCents: 4000,
   stock: 1,
+});
+const PRE = await seedProduct(pglite, {
+  id: 'PRE1',
+  name: 'Pre-order Plush',
+  category: 'Plushies',
+  priceCents: 3000,
+  availability: 'preorder',
+  orderBy: future(10),
 });
 
 interface Fakes {
@@ -528,5 +536,23 @@ describe('cancelling an order', () => {
     } finally {
       fake.restore();
     }
+  });
+});
+
+describe('pre-orders', () => {
+  it('a paid pre-order can be marked shipped', async () => {
+    const paid = await buy([PRE], 'paypal');
+    expect(paid.status).toBe('preorder_reserved');
+    const fake = providers();
+    try {
+      await http
+        .post(`/admin/orders/${paid.id}/ship`)
+        .set('Authorization', staff.auth)
+        .send({ trackingNumber: 'CP-PRE', carrier: 'Canada Post' })
+        .expect(200);
+    } finally {
+      fake.restore();
+    }
+    expect((await order(paid.id)).status).toBe('shipped');
   });
 });

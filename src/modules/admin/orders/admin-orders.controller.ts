@@ -39,7 +39,7 @@ export class AdminOrdersController {
     return { success: true, html: await this.orders.packingSlip(params.id) };
   }
 
-  /** Marks a paid order as shipped, records the tracking number and (if email is set up) emails the customer. */
+  /** Marks a paid order (or a paid pre-order that has arrived) as shipped, records the tracking number and (if email is set up) emails the customer. */
   @Post(':id/ship')
   @HttpCode(200)
   async ship(
