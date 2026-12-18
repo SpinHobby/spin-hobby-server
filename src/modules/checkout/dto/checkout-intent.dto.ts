@@ -1,16 +1,71 @@
 import { Expose, Transform } from 'class-transformer';
+import { registerDecorator } from 'class-validator';
 import { AppError } from '../../../common/errors.js';
 import { EmailAddress, Rule } from '../../../common/validation/decorators.js';
 import { giftMessage } from '../../orders/delivery.js';
 import type { QuoteInput } from '../../orders/quote.service.js';
+import { checkoutAddress } from './checkout-address.js';
 import { cartRequest } from './quote-request.dto.js';
 
-/** A billing or shipping address: any object is accepted and stored as sent. */
-const address = (value: unknown) => {
-  if (!value || typeof value !== 'object')
-    throw new AppError('Billing and shipping addresses are required.');
-  return value as Record<string, unknown>;
+/** Whether the request's cart (sent as `quote`, or under the older name `quoteInput`) asks for local pickup. */
+const pickupCart = (body: unknown) => {
+  const b = (body ?? {}) as { quote?: { delivery?: unknown }; quoteInput?: { delivery?: unknown } };
+  return (b.quoteInput ?? b.quote)?.delivery === 'pickup';
 };
+
+/**
+ * A shipped order's billing and shipping addresses get the full check (`checkoutAddress`). A pickup order keeps no street: its
+ * shipping is only the collector's name and phone (OrdersService checks those), and a billing address is checked in full only when
+ * the buyer typed a street (with none, the collector stands for it).
+ */
+function checkoutAddressFor(which: 'shipping' | 'billing') {
+  const full = checkoutAddress(which);
+  return (value: unknown, body: unknown): Record<string, unknown> => {
+    if (!pickupCart(body)) return full(value);
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      throw new AppError('Billing and shipping addresses are required.');
+    const street = (value as { address1?: unknown }).address1;
+    if (which === 'billing' && typeof street === 'string' && street.trim()) return full(value);
+    return value as Record<string, unknown>;
+  };
+}
+
+/** Like `@Rule`, but the address rule also sees the rest of the request (whether the cart is for pickup). */
+function AddressRule(which: 'shipping' | 'billing'): PropertyDecorator {
+  const rule = checkoutAddressFor(which);
+  return (target, propertyKey) => {
+    Transform(({ value, obj }) => {
+      try {
+        return rule(value, obj);
+      } catch {
+        return value;
+      }
+    })(target, propertyKey);
+    registerDecorator({
+      name: 'checkoutAddress',
+      target: target.constructor,
+      propertyName: propertyKey as string,
+      validator: {
+        validate: (value: unknown, args) => {
+          try {
+            rule(value, args?.object);
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        defaultMessage: (args) => {
+          try {
+            rule(args?.value, args?.object);
+          } catch (error) {
+            if (error instanceof Error) return error.message;
+          }
+          return 'Invalid value.';
+        },
+      },
+    });
+  };
+}
 
 /** What `POST /checkout/intent` takes: the cart, who is buying, and where it goes and is billed. */
 export class CheckoutIntentDto {
@@ -27,15 +82,20 @@ export class CheckoutIntentDto {
   @EmailAddress()
   email!: string;
 
-  /** Billing address, e.g. `{ firstName, lastName, address1, city, province, postalCode, country }`. */
-  @Rule(address)
+  /**
+   * Billing address: `{ firstName, lastName, address1, address2?, city, province, postalCode, country, phone? }`. Name, street,
+   * city, province and postal code are required; a Canadian postal code must belong to the province, a US ZIP is 12345 or
+   * 12345-6789 with a real state.
+   */
+  @AddressRule('billing')
   billing!: Record<string, unknown>;
 
   /**
-   * Shipping address, same shape as billing. For a pickup cart (`quote.delivery: 'pickup'`) only the name and phone of whoever
-   * collects it are kept (`{ firstName, lastName, phone }`), and they are required.
+   * Shipping address, same shape and checks as billing. Its country and province decide the order's tax and shipping zone. For a
+   * pickup cart (`quote.delivery: 'pickup'`) only the name and phone of whoever collects it are kept (`{ firstName, lastName, phone }`),
+   * and they are required.
    */
-  @Rule(address)
+  @AddressRule('shipping')
   shipping!: Record<string, unknown>;
 
   /** An optional gift note (plain text, up to 200 characters), seen only by the shop's staff and the buyer. */

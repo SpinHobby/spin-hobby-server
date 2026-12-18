@@ -32,13 +32,57 @@ export class OrderHistoryService {
    * as for a wrong email, so it says nothing about orders that aren't theirs.
    */
   async lookupAsGuest(orderId: number, email: string) {
+    return this.summary(await this.findAsGuest(orderId, email, false));
+  }
+
+  /**
+   * The checkout's confirmation page, right after paying: the guest lookup's summary plus the full shipping address and the delivery
+   * chosen. Same rule as the lookup (the number and the email, paid orders only, rate-limited), and only within a day of the order
+   * being placed, so the street address is never there to find later; Order status keeps working without it.
+   */
+  async confirmationAsGuest(orderId: number, email: string) {
+    const order = await this.findAsGuest(orderId, email, true);
+    const ship = order.shipping_address ?? {};
+    const part = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+    return {
+      ...this.summary(order),
+      shipTo: {
+        firstName: part(ship.firstName ?? ship.name?.first),
+        lastName: part(ship.lastName ?? ship.name?.last),
+        address1: part(ship.address1 ?? ship.address?.primary),
+        address2: part(ship.address2 ?? ship.address?.secondary),
+        city: part(ship.city),
+        province: part(ship.province),
+        postalCode: part(ship.postalCode),
+        country: part(ship.country),
+      },
+      delivery: {
+        method: order.shipping_method,
+        carrier: order.shipping_carrier ?? null,
+        service: order.shipping_service ?? null,
+        days: order.shipping_days == null ? null : Number(order.shipping_days),
+      },
+    };
+  }
+
+  /**
+   * An order past checkout (not pending) by its number and email (any capitals). `recent` (the confirmation page) only one that was
+   * actually paid, placed within the last day: an abandoned checkout is cancelled without being paid and has nothing to confirm.
+   */
+  private async findAsGuest(orderId: number, email: string, recent: boolean) {
     const order = await this.db.one<OrderWithDetails>(
       `select o.*, ${ITEMS_AS_JSON}, ${EVENTS_AS_JSON}
          from public.orders o
-        where o.id = $1 and lower(o.billing_email) = $2 and o.status <> 'pending'`,
-      [orderId, email.toLowerCase()],
+        where o.id = $1 and lower(o.billing_email) = $2 and o.status <> 'pending'
+          and (not $3::boolean or (o.paid_at is not null and o.created_at > now() - interval '1 day'))`,
+      [orderId, email.toLowerCase(), recent],
     );
     if (!order) throw new AppError("We couldn't find an order with that number and email.", 404);
+    return order;
+  }
+
+  /** What a shopper needs to follow an order: no payment ids, no street address. */
+  private summary(order: OrderWithDetails) {
     const ship = order.shipping_address ?? {};
     const refunded = order.order_events
       .filter((e) => e.event_type === 'refunded')
