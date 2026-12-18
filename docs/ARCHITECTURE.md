@@ -246,7 +246,43 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   stock everywhere is `stock − holds`, so two people can't buy the last one.
 - A background job cancels unpaid orders after the hold ends. A payment arriving for an expired
   order is refused (`ORDER_EXPIRED`) *before* any card is charged.
+- **Stock is re-checked before every charge**, however young the order (`OrdersService.assertCapturable`): available is
+  the stock snapshot minus everyone else's holds. A hold only keeps other online shoppers away; a unit sold at the
+  counter lowers the snapshot (Square's inventory webhook) during the hold. If the order no longer fits, it is cancelled
+  (`sold_out` in its history) and the buyer is told the item just sold, without being charged.
+- **A charge in progress is marked.** Right before asking Square, PayPal or the test payment for money,
+  `OrdersService.beginCapture` checks the order is still pending and stamps `capture_started_at` in its
+  `provider_metadata`. From then on the order is only cancelled by a definite "no" from the provider or by the hold
+  running out (a payment that still lands is recorded late, as before).
+- **A declined card frees the item.** When Square refuses the card (error category `PAYMENT_METHOD_ERROR`, or a payment
+  answered `FAILED`/`CANCELED`), the order is cancelled (`payment_failed`) and its hold and code use are released, so
+  the buyer's next Pay press (a new checkout) gets the item. When the outcome is unknown (a timeout, a 5xx), the order
+  and its hold stay: the money may still move. PayPal capture failures are still treated as unknown.
+- **The same signed-in buyer checking out again replaces their earlier unpaid checkout** for the same items (the browser
+  closed, a 3-D Secure step or the PayPal window abandoned): it is cancelled (`superseded`) inside the new checkout's
+  transaction. Only orders with the same signed-in customer id are replaced, never one whose charge was started. Guests
+  are not recognised (an email address is not proof of who someone is), so a guest's abandoned checkout still holds its
+  items until the hold ends.
+- **One payment key per order** (`spin-hobby-payment-{orderId}` for Square, `spin-hobby-capture-{orderId}` for PayPal)
+  keeps double charges impossible: a retry returns the first answer, and trying again after a decline means a new
+  order with a new key while the old order can no longer be charged. The reasoning is written where the key is built
+  (`PaymentsService.captureSquare`).
 - A sale that Square hasn't reported back yet still counts until the next sync or webhook passes it.
+
+### Discount and points codes
+
+- A code's `uses` never passes `max_uses`. **Creating a checkout** with a code takes a per-code lock (after the stock
+  locks) and counts open checkouts that carry the code, inside their hold, toward its limit. A shopper whose code is
+  taken that way gets `CART_CHANGED` with the quote saying "That code has been used up." and sees the new price before
+  paying.
+- **Right before the charge**, `beginCapture` claims the use: it adds one to `uses` only if that stays within
+  `max_uses`, and marks the order `code_claimed`. If the code is used up by then (an older checkout whose hold had
+  lapsed, or one from before this rule), the order is cancelled (`code_used_up`) and the buyer is told
+  (`DISCOUNT_USED_UP`) **without being charged**: nobody pays a price they did not see.
+- A cancelled order (declined, replaced, sold out, expired) gives its claimed use back.
+- `markPaid` counts the use only for an order that did not claim it (a late payment for an expired checkout), and
+  never past the limit. If the limit was reached meanwhile, the money has already moved at the price the buyer saw:
+  the order stands, the code is not counted again, and `code_over_limit` in the order's history tells the owner.
 - The cashier tool keeps in-person-only items (convention one-offs) off the website by putting them in a special Square category (`CASHIER_CATEGORY_ID`). The sync still copies them, but marks them not visible, so the shop never shows them and the admin lists them as "hidden".
 - The sync hides products deleted in Square (never hand-entered ones), unless that would hide more
   than `SQUARE_SYNC_RETIRE_MAX_RATIO` of them: that looks like a mistake, so it's skipped.
