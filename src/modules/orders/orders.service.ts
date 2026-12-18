@@ -2,12 +2,13 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import type { AppUser } from '../auth/auth.service.js';
 import { QuoteService, type Quote, type QuoteInput } from './quote.service.js';
 import { AppError, errorText } from '../../common/errors.js';
-import { Db } from '../../database/db.service.js';
+import { Db, type Queryable } from '../../database/db.service.js';
 import type { InventorySnapshotRow, OrderItemRow, OrderRow } from '../../database/rows.js';
 import { EmailService } from '../../integrations/email/email.service.js';
 import { StoreService } from '../store/store.service.js';
 import { RewardsService } from '../rewards/rewards.service.js';
 import { orderExpiryIntervalMinutes, orderHoldMinutes } from '../../config/orders.config.js';
+import { normalizeCode } from '../discounts/discount-math.js';
 
 export interface OrderDetails {
   email: string;
@@ -19,6 +20,27 @@ export type CreatedOrder =
   | { order: { id: number; total_cents: number; provider: 'paypal' | 'square' }; quote: Quote };
 
 const EXPIRED_MESSAGE = 'This checkout expired. Please check out again.';
+const SOLD_OUT_MESSAGE =
+  'Sorry, an item in your order has just sold. You have not been charged. Please review your cart and check out again.';
+const usedUpMessage = (code: string) =>
+  `The code ${code} has just been used up, so this order can't be paid at the price you saw. You have not been charged. Please check out again.`;
+
+/*
+ * Two keys in an order's provider_metadata carry the payment's progress:
+ *  - capture_started_at: set (in beginCapture) the moment a charge is about to be asked for. From then on money may move, so only a
+ *    definite "no" from the provider (releaseFailedCapture) or the hold running out (expireStale) cancels the order; a new checkout by
+ *    the same buyer never does.
+ *  - code_claimed: the order's discount code use was counted before its charge. Given back if the order is cancelled unpaid, so
+ *    markPaid counts the use only for an order that didn't claim it.
+ */
+
+/** The pending orders among $1 that may be cancelled, locked; with $2 false, only those no charge was asked for yet. */
+const LOCK_CANCELLABLE = `select id, discount_code, coalesce((provider_metadata ->> 'code_claimed')::boolean, false) as claimed
+     from public.orders
+    where id = any($1::bigint[]) and status = 'pending'
+      and ($2::boolean or provider_metadata ->> 'capture_started_at' is null)
+    order by id
+      for update`;
 
 /**
  * Order lifecycle: creating a checkout (which holds its stock), recording payment, and letting
@@ -73,10 +95,47 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     return this.db.transaction(async (tx) => {
       // Shoppers competing for the same variations queue up here. Locks are taken in sorted order so two
       // carts can never deadlock, and are released when this transaction commits.
-      for (const id of input.items.map((i) => i.variationId).sort()) {
+      const variationIds = input.items.map((i) => i.variationId).sort();
+      for (const id of variationIds) {
         await this.db.exec('select pg_advisory_xact_lock(hashtext($1))', [`stock:${id}`], tx);
       }
-      const quote = await this.quotes.quote(input, tx);
+      // Checkouts using the same code queue up too (after the stock locks, always in this order), so two can't both take its last use.
+      const code = input.discountCode?.trim() ? normalizeCode(input.discountCode) : null;
+      if (code)
+        await this.db.exec('select pg_advisory_xact_lock(hashtext($1))', [`code:${code}`], tx);
+      // The same signed-in buyer checking out again: their earlier unpaid checkouts for these items were left behind (the browser
+      // closed, a 3-D Secure step abandoned) and must not block them. One whose charge was already asked for is never touched.
+      if (user) {
+        const mine = await this.db.many<Pick<OrderRow, 'id'>>(
+          `select distinct o.id from public.orders o
+             join public.order_items oi on oi.order_id = o.id
+            where o.user_id = $1 and o.status = 'pending' and oi.square_variation_id = any($2::text[])
+              and o.provider_metadata ->> 'capture_started_at' is null`,
+          [user.id, variationIds],
+          tx,
+        );
+        await this.cancelPending(
+          tx,
+          mine.map((o) => o.id),
+          'superseded',
+          {},
+        );
+      }
+      // Open checkouts holding the code count toward its limit (the ones that claimed a use are in `uses` already).
+      const openCodeUses = code
+        ? Number(
+            (
+              await this.db.one<{ n: number }>(
+                `select count(*)::int as n from public.orders
+                  where status = 'pending' and discount_code = $1 and created_at > now() - make_interval(mins => $2::int)
+                    and not coalesce((provider_metadata ->> 'code_claimed')::boolean, false)`,
+                [code, orderHoldMinutes()],
+                tx,
+              )
+            )?.n ?? 0,
+          )
+        : 0;
+      const quote = await this.quotes.quote(input, tx, { openCodeUses });
       // A code that stopped working since the shopper saw it (expired, used up) changes the price: show them first.
       const lostCode = !!input.discountCode?.trim() && !quote.discount;
       // the courier option the shopper picked isn't offered any more (rates changed): show them the new choices first
@@ -140,15 +199,17 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  /** Throws before any money moves when an order can't (or shouldn't) be charged any more. */
-  async assertCapturable(order: Pick<OrderRow, 'id' | 'status' | 'created_at'>): Promise<void> {
+  /**
+   * Throws before any money moves when an order can't (or shouldn't) be charged any more. The stock is re-checked every time, however
+   * young the order: a hold only keeps other online shoppers away, while a unit sold in person meanwhile lowers the stock snapshot
+   * (Square's inventory webhook). Available is the snapshot minus everyone else's holds; if this order no longer fits, it is cancelled
+   * (freeing the rest of its items) and the buyer is told the item just sold.
+   */
+  async assertCapturable(order: Pick<OrderRow, 'id' | 'status'>): Promise<void> {
     if (order.status === 'cancelled') throw new AppError(EXPIRED_MESSAGE, 409, 'ORDER_EXPIRED');
     if (order.status !== 'pending')
       throw new AppError('This order can no longer be captured.', 409);
-    const ageMs = Date.now() - new Date(order.created_at).getTime();
-    if (ageMs <= orderHoldMinutes() * 60_000) return;
 
-    // The hold lapsed, so the stock may have gone to someone else: re-check against everyone else's holds.
     const items = await this.db.many<Pick<OrderItemRow, 'square_variation_id'> & { qty: number }>(
       'select square_variation_id, sum(quantity)::int as qty from public.order_items where order_id = $1 and not is_preorder group by 1',
       [order.id],
@@ -167,13 +228,114 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       const left = quantity.get(item.square_variation_id);
       if (left === null || left === undefined) continue; // not stock-tracked
       if (Number(left) - (held.get(item.square_variation_id) ?? 0) < Number(item.qty)) {
-        throw new AppError(
-          'Some items sold out while you were checking out. Please check out again.',
-          409,
-          'ORDER_EXPIRED',
+        await this.db.transaction((tx) =>
+          this.cancelPending(tx, [order.id], 'sold_out', {
+            variation_id: item.square_variation_id,
+          }),
         );
+        throw new AppError(SOLD_OUT_MESSAGE, 409, 'ORDER_EXPIRED');
       }
     }
+  }
+
+  /**
+   * Call right before asking a provider for money. Atomically: checks the order is still pending (a newer checkout may have replaced
+   * it a moment ago), claims a use of its discount code (refusing, and cancelling the order, when the code is used up, so nobody is
+   * charged a price that no longer holds), and marks the charge as started so no new checkout cancels it while money may move.
+   */
+  async beginCapture(orderId: number): Promise<void> {
+    const refusal = await this.db.transaction(async (tx) => {
+      const order = await this.db.one<
+        Pick<OrderRow, 'status' | 'discount_code' | 'provider_metadata'>
+      >(
+        'select status, discount_code, provider_metadata from public.orders where id = $1 for update',
+        [orderId],
+        tx,
+      );
+      if (!order) return new AppError('Checkout order not found.', 404);
+      if (order.status === 'cancelled') return new AppError(EXPIRED_MESSAGE, 409, 'ORDER_EXPIRED');
+      if (order.status !== 'pending')
+        return new AppError('This order can no longer be captured.', 409);
+      let claimed = order.provider_metadata?.code_claimed === true;
+      if (order.discount_code && !claimed) {
+        const code = await this.db.one<{ max_uses: number | null; uses: number }>(
+          'select max_uses, uses from public.discount_codes where code = $1 for update',
+          [order.discount_code],
+          tx,
+        );
+        if (code && code.max_uses != null && Number(code.uses) >= Number(code.max_uses)) {
+          await this.cancelPending(tx, [orderId], 'code_used_up', { code: order.discount_code });
+          return new AppError(usedUpMessage(order.discount_code), 409, 'DISCOUNT_USED_UP');
+        }
+        if (code) {
+          await this.db.exec(
+            'update public.discount_codes set uses = uses + 1 where code = $1',
+            [order.discount_code],
+            tx,
+          );
+          claimed = true;
+        }
+      }
+      await this.db.exec(
+        `update public.orders
+            set provider_metadata = provider_metadata || jsonb_build_object('capture_started_at', now(), 'code_claimed', $2::boolean)
+          where id = $1`,
+        [orderId, claimed],
+        tx,
+      );
+      return null;
+    });
+    if (refusal) throw refusal;
+  }
+
+  /**
+   * The provider said no for certain (a declined card): no money moved, so the order is cancelled, its stock and code use are freed,
+   * and the buyer can simply check out again. Never call this when the outcome is unknown (a timeout, a 5xx).
+   */
+  async releaseFailedCapture(orderId: number, data: Record<string, unknown>): Promise<void> {
+    await this.db.transaction((tx) =>
+      this.cancelPending(tx, [orderId], 'payment_failed', data, { evenIfCapturing: true }),
+    );
+  }
+
+  /**
+   * Cancels those of `ids` that are still pending, gives back the code uses they claimed and records why. Unless `evenIfCapturing`,
+   * an order whose charge was already asked for is left alone. Returns the ids it cancelled.
+   */
+  private async cancelPending(
+    tx: Queryable,
+    ids: number[],
+    event: string,
+    data: Record<string, unknown>,
+    options: { evenIfCapturing?: boolean } = {},
+  ): Promise<number[]> {
+    if (!ids.length) return [];
+    const rows = await this.db.many<{ id: number; discount_code: string | null; claimed: boolean }>(
+      LOCK_CANCELLABLE,
+      [ids, !!options.evenIfCapturing],
+      tx,
+    );
+    if (!rows.length) return [];
+    const cancelled = rows.map((r) => Number(r.id));
+    await this.db.exec(
+      "update public.orders set status = 'cancelled', provider_metadata = provider_metadata - 'code_claimed' where id = any($1::bigint[])",
+      [cancelled],
+      tx,
+    );
+    for (const row of rows) {
+      if (row.claimed && row.discount_code)
+        await this.db.exec(
+          'update public.discount_codes set uses = greatest(uses - 1, 0) where code = $1',
+          [row.discount_code],
+          tx,
+        );
+    }
+    await this.db.exec(
+      'insert into public.order_events (order_id, event_type, data) select unnest($1::bigint[]), $2, $3::jsonb',
+      [cancelled, event, JSON.stringify(data)],
+      tx,
+    );
+    return cancelled;
   }
 
   /**
@@ -198,8 +360,10 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     data: Record<string, unknown>,
   ): Promise<{ status: string; first: boolean }> {
     return this.db.transaction(async (tx) => {
-      const current = await this.db.one<Pick<OrderRow, 'status'>>(
-        'select status from public.orders where id = $1 for update',
+      const current = await this.db.one<
+        Pick<OrderRow, 'status' | 'discount_code' | 'provider_metadata'>
+      >(
+        'select status, discount_code, provider_metadata from public.orders where id = $1 for update',
         [orderId],
         tx,
       );
@@ -234,12 +398,33 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         [orderId],
         tx,
       );
-      // a code's uses count paid orders only
-      await this.db.exec(
-        'update public.discount_codes set uses = uses + 1 where code = (select discount_code from public.orders where id = $1)',
-        [orderId],
-        tx,
-      );
+      // A code's use is normally claimed before the charge (beginCapture). A payment that arrives without that claim (a late one for an
+      // order that expired meanwhile) counts it now, but never past the limit: the money already moved at the price the buyer saw, so
+      // the order stands and the owner is told in its history.
+      if (current.discount_code && current.provider_metadata?.code_claimed !== true) {
+        const counted = await this.db.one(
+          'update public.discount_codes set uses = uses + 1 where code = $1 and (max_uses is null or uses < max_uses) returning code',
+          [current.discount_code],
+          tx,
+        );
+        const exists =
+          counted ||
+          (await this.db.one(
+            'select 1 from public.discount_codes where code = $1',
+            [current.discount_code],
+            tx,
+          ));
+        if (!counted && exists) {
+          this.logger.warn(
+            `Order #${orderId} was paid with code ${current.discount_code} after its last use was taken.`,
+          );
+          await this.db.exec(
+            "insert into public.order_events (order_id, event_type, data) values ($1, 'code_over_limit', $2)",
+            [orderId, JSON.stringify({ code: current.discount_code })],
+            tx,
+          );
+        }
+      }
       // a signed-in customer's rewards points (when the owner has rewards switched on)
       await this.rewards.earnForOrder(orderId, tx);
       const event = current.status === 'cancelled' ? { ...data, late: true } : data;
@@ -288,20 +473,21 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
   /** Cancels checkouts nobody finished within the hold window and frees their stock. */
   async expireStale(): Promise<number> {
     return this.db.transaction(async (tx) => {
-      const rows = await this.db.many<Pick<OrderRow, 'id'>>(
-        `update public.orders set status = 'cancelled'
-          where status = 'pending' and created_at < now() - make_interval(mins => $1::int) returning id`,
+      const stale = await this.db.many<Pick<OrderRow, 'id'>>(
+        `select id from public.orders
+          where status = 'pending' and created_at < now() - make_interval(mins => $1::int)`,
         [orderHoldMinutes()],
         tx,
       );
-      if (rows.length) {
-        await this.db.exec(
-          "insert into public.order_events (order_id, event_type, data) select unnest($1::bigint[]), 'expired', '{}'::jsonb",
-          [rows.map((r) => r.id)],
-          tx,
-        );
-      }
-      return rows.length;
+      // even one whose charge was asked for: a payment that still lands is honoured by markPaid (it records it late)
+      const cancelled = await this.cancelPending(
+        tx,
+        stale.map((r) => Number(r.id)),
+        'expired',
+        {},
+        { evenIfCapturing: true },
+      );
+      return cancelled.length;
     });
   }
 }
