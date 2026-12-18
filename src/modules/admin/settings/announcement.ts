@@ -28,8 +28,14 @@ const fail = (what: string): never => {
 /** One line of plain text: control characters and line breaks become spaces, and markup is refused rather than guessed at. */
 function announcementText(value: unknown): string {
   if (typeof value !== 'string') return fail('the text must be text.');
-  // eslint-disable-next-line no-control-regex
-  const text = value.replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim();
+  const text = value
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f\s]+/g, ' ')
+    // direction overrides would flip the words after them, and the rest of the bar with them
+    .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+    .trim();
+  // only invisible characters (zero-width spaces and the like) is no text at all
+  if (!/[^\s\p{Cf}]/u.test(text)) return '';
   if (/[<>]/.test(text)) fail('the text cannot contain < or >.');
   if (text.length > ANNOUNCEMENT_MAX_TEXT)
     fail(`the text can be at most ${ANNOUNCEMENT_MAX_TEXT} characters.`);

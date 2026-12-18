@@ -10,6 +10,12 @@ describe('announcement', () => {
     expect(storefrontLayout({}).announcement).toBeNull();
   });
 
+  it('drops direction overrides, and takes invisible-only text as blank', () => {
+    expect(announcement({ text: 'Sale \u202egnirts' })?.text).toBe('Sale gnirts');
+    expect(announcement({ text: '\u200b\u200b' })).toBeNull();
+    expect(announcement({ text: '\u00a0\u00a0' })).toBeNull();
+  });
+
   it('keeps a full announcement, with times stored as ISO', () => {
     expect(
       announcement({
