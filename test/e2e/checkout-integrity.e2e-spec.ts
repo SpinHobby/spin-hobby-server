@@ -22,6 +22,7 @@ let app: INestApplication;
 let http: ReturnType<typeof request>;
 let aki: Awaited<ReturnType<typeof signUp>>;
 let ben: Awaited<ReturnType<typeof signUp>>;
+let owner: Awaited<ReturnType<typeof signUp>>;
 
 const address = {
   firstName: 'Aki',
@@ -161,7 +162,7 @@ beforeAll(async () => {
   pglite = db.pglite;
   app = await createApp(db.driver);
   http = request(app.getHttpServer());
-  const owner = await signUp(pglite, 'boss@spinhobby.com');
+  owner = await signUp(pglite, 'boss@spinhobby.com');
   aki = await signUp(pglite, 'aki@example.com');
   ben = await signUp(pglite, 'ben@example.com');
   await http
@@ -502,7 +503,7 @@ describe('a code with one use', () => {
   });
 });
 
-describe('review fixes', () => {
+describe('more edges of checkout integrity', () => {
   it("replaces the same buyer's open checkout that holds their code, even for a different item, but never another buyer's", async () => {
     await addCode('PTS-R1', 1);
     await oneOff('R1A');
@@ -601,5 +602,116 @@ describe('review fixes', () => {
     }
     expect((await order(res.body.orderId)).status).toBe('cancelled');
     expect((await quote('MULTA_V').expect(200)).body.warnings).toEqual([]);
+  });
+
+  it('lets exactly one of two checkouts sent at the same moment take a single-use code', async () => {
+    await addCode('ONCE-RACE', 1);
+    await oneOff('RACE1');
+    await oneOff('RACE2');
+    const [a, b] = await Promise.all([
+      intent('RACE1_V', { email: 'a@example.com', code: 'ONCE-RACE' }),
+      intent('RACE2_V', { email: 'b@example.com', code: 'ONCE-RACE' }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    const lost = a.status === 409 ? a : b;
+    expect(lost.body.quote.discountMessage).toBe('That code has been used up.');
+  });
+
+  it('refuses a used-up code before a test payment', async () => {
+    const saved = { ...process.env };
+    process.env.SQUARE_ACCESS_TOKEN = '';
+    process.env.DEV_TEST_PAYMENTS = 'true';
+    try {
+      await addCode('ONCE-TEST', 1);
+      await oneOff('TPAY1');
+      await oneOff('TPAY2');
+      const slow = await intent('TPAY1_V', { code: 'ONCE-TEST' }).expect(200);
+      expect(slow.body.provider).toBe('test');
+      await backdate(slow.body.orderId, 31);
+      const quick = await intent('TPAY2_V', { email: 'quick@example.com', code: 'ONCE-TEST' });
+      await http
+        .post('/checkout/test-payment')
+        .send({ orderId: quick.body.orderId, email: 'quick@example.com' })
+        .expect(200);
+      const refused = await http
+        .post('/checkout/test-payment')
+        .send({ orderId: slow.body.orderId, email: 'fan@example.com' })
+        .expect(409);
+      expect(refused.body.code).toBe('DISCOUNT_USED_UP');
+      expect((await order(slow.body.orderId)).status).toBe('cancelled');
+      expect(await usesOf('ONCE-TEST')).toBe(1);
+    } finally {
+      Object.assign(process.env, saved);
+      if (!('DEV_TEST_PAYMENTS' in saved)) delete process.env.DEV_TEST_PAYMENTS;
+    }
+  });
+
+  it('refuses a used-up code before a PayPal capture', async () => {
+    Object.assign(process.env, {
+      PAYPAL_CLIENT_ID: 'pp-client',
+      PAYPAL_CLIENT_SECRET: 'pp-secret',
+    });
+    await http
+      .put('/admin/settings')
+      .set('Authorization', owner.auth)
+      .send({ payment_provider: 'paypal' })
+      .expect(200);
+    let n = 0;
+    const paypal = mockFetch({
+      '/v1/oauth2/token': () => ({ access_token: 'tok' }),
+      '/capture': (_init, url) => ({
+        status: 'COMPLETED',
+        purchase_units: [{ payments: { captures: [{ id: `CAP-${url.split('/').at(-2)}` }] } }],
+        links: [],
+      }),
+      '/v2/checkout/orders': () => ({ id: `PP-R6-${++n}` }),
+    });
+    try {
+      await addCode('ONCE-PP', 1);
+      await oneOff('PP1');
+      await oneOff('PP2');
+      const slow = await intent('PP1_V', { code: 'ONCE-PP' }).expect(200);
+      await backdate(slow.body.orderId, 31);
+      const quick = await intent('PP2_V', { email: 'quick@example.com', code: 'ONCE-PP' }).expect(
+        200,
+      );
+      await http
+        .post('/paypal/capture')
+        .send({ paypalOrderId: quick.body.paypalOrderId })
+        .expect(200);
+      const refused = await http
+        .post('/paypal/capture')
+        .send({ paypalOrderId: slow.body.paypalOrderId })
+        .expect(409);
+      expect(refused.body.code).toBe('DISCOUNT_USED_UP');
+      expect(
+        paypal.calls.filter((c) => c.url.endsWith(`${slow.body.paypalOrderId}/capture`)),
+      ).toEqual([]);
+      expect(await usesOf('ONCE-PP')).toBe(1);
+    } finally {
+      paypal.restore();
+      delete process.env.PAYPAL_CLIENT_ID;
+      delete process.env.PAYPAL_CLIENT_SECRET;
+      await http
+        .put('/admin/settings')
+        .set('Authorization', owner.auth)
+        .send({ payment_provider: 'square' })
+        .expect(200);
+    }
+  });
+
+  it("does not let a declined card on someone else's order cancel their hold", async () => {
+    await oneOff('HOLD');
+    const mine = await intent('HOLD_V', { auth: aki.auth, email: 'aki@example.com' }).expect(200);
+    const mock = square(declined);
+    try {
+      // Ben pays Aki's order with his own email and a card that is declined: the order is not his, so nothing is asked of Square
+      await pay(mine.body.orderId, 'ben@example.com').expect(404);
+      expect(mock.calls).toHaveLength(0);
+    } finally {
+      mock.restore();
+    }
+    expect((await order(mine.body.orderId)).status).toBe('pending');
+    await intent('HOLD_V', { auth: ben.auth, email: 'ben@example.com' }).expect(409);
   });
 });
