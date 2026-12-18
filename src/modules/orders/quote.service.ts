@@ -10,6 +10,7 @@ import { requirementProblem } from '../rewards/rewards-math.js';
 import { priceCartLine, totalsWithShipping, type QuoteRow } from './quote-math.js';
 import { normalizePostal, pickOption, type ShippingOption } from '../shipping/shipping-math.js';
 import { ShippingRatesService } from '../shipping/shipping-rates.service.js';
+import { SalesService } from '../sales/sales.service.js';
 import { localPickupOffered } from '../../config/pickup.config.js';
 import {
   PICKUP_OFF_MESSAGE,
@@ -113,6 +114,7 @@ export class QuoteService {
     private readonly discounts: DiscountsService,
     private readonly shipping: ShippingRatesService,
     private readonly rewards: RewardsService,
+    private readonly sales: SalesService,
   ) {}
 
   /**
@@ -200,7 +202,7 @@ export class QuoteService {
     input = normalized;
     const pickup = input.delivery === 'pickup';
     const ids = input.items.map((i) => i.variationId);
-    const rows = await this.db.many<QuoteRow>(
+    const listed = await this.db.many<QuoteRow>(
       `select v.square_variation_id, v.square_item_id, v.name as variation_name, v.price_cents, v.is_sellable,
               p.name as product_name, p.is_active, p.is_visible,
               m.availability, m.order_by_date, m.max_per_customer,
@@ -218,8 +220,10 @@ export class QuoteService {
       [ids],
       tx,
     );
-    if (rows.length !== ids.length)
+    if (listed.length !== ids.length)
       throw new AppError('One or more products are no longer available.');
+    // a live sale event lowers a line's price by the same rule the catalog shows (Admin > Sales); the order keeps that price
+    const rows = await this.sales.priceCartRows(listed, tx);
     const held = await this.held(ids, tx, options.excludeOrderId);
     const [settings, tax] = await Promise.all([
       this.store.settings(tx),

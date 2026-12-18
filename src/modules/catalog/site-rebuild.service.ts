@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { isTest, siteBuildHookUrl, siteRebuildMinHours } from '../../config/app.config.js';
 import { Db } from '../../database/db.service.js';
+import { liveSaleFingerprint } from '../sales/live-sales.js';
 
 /** How often to look for changes. A rebuild still waits for SITE_REBUILD_MIN_HOURS since the last one. */
 const CHECK_MINUTES = 30;
@@ -41,7 +42,8 @@ export class SiteRebuildService implements OnModuleInit, OnModuleDestroy {
       `select md5(coalesce(string_agg(concat_ws('|', id, name, price_cents, status, images[1]), ',' order by id), '')) as fingerprint
          from public.storefront_products`,
     );
-    return row?.fingerprint ?? '';
+    // a sale event starting or ending changes the prices shown, though no product changed
+    return (row?.fingerprint ?? '') + liveSaleFingerprint();
   }
 
   /** Asks Netlify for a rebuild if the products changed since the last one asked for and it has been long enough. */
