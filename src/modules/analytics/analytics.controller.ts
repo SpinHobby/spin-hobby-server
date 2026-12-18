@@ -3,7 +3,8 @@ import { ApiTags } from '@nestjs/swagger';
 import { AppError } from '../../common/errors.js';
 import { RateLimit } from '../../common/guards/rate-limit.guard.js';
 import { Access } from '../auth/access.js';
-import { AnalyticsService, EVENTS, type AnalyticsEvent } from './analytics.service.js';
+import { AnalyticsService } from './analytics.service.js';
+import { parseEvents } from './events.js';
 
 const text = (v: unknown, max: number) =>
   typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null;
@@ -14,7 +15,7 @@ const text = (v: unknown, max: number) =>
 export class AnalyticsController {
   constructor(private readonly analytics: AnalyticsService) {}
 
-  /** A batch of shopping steps from one page: `{ events: [{ name: "product_view", productId }] }` (at most 20). */
+  /** A batch of shopping steps from one page: `{ events: [{ name: "product_view", productId }] }` (at most 20; names the server does not know are dropped, the rest still count). */
   @Post('analytics/events')
   @HttpCode(204)
   @Access('public')
@@ -23,15 +24,8 @@ export class AnalyticsController {
     const list = (body as { events?: unknown })?.events;
     if (!Array.isArray(list) || list.length < 1 || list.length > 20)
       throw new AppError('Send 1 to 20 events.');
-    const events = list.map((e) => {
-      const name = (e as { name?: unknown })?.name;
-      if (!EVENTS.includes(name as AnalyticsEvent)) throw new AppError('Unknown event.');
-      return {
-        name: name as AnalyticsEvent,
-        productId: text((e as { productId?: unknown }).productId, 120),
-      };
-    });
-    await this.analytics.record(events);
+    const events = parseEvents(list);
+    if (events.length) await this.analytics.record(events);
   }
 
   /** An error a shopper's browser ran into: `{ message, stack?, page?, release? }`. */
