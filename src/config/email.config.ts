@@ -46,13 +46,19 @@ export const resendMonthlyLimit = () => Math.max(0, envNumber('RESEND_MONTHLY_LI
 export const emailQueueIntervalMinutes = () =>
   Math.max(0, envNumber('EMAIL_QUEUE_INTERVAL_MINUTES', 10));
 
+/** True when ORDER_ALERT_EMAILS switches the shop's "New order #N" email off on purpose (`off`, `false`, `0`, `no` or `none`). */
+export const orderAlertsOff = () =>
+  ['off', 'false', '0', 'no', 'none'].includes(
+    (env('ORDER_ALERT_EMAILS') ?? '').trim().toLowerCase(),
+  );
+
 /**
  * Who gets the shop's "New order #N" email when a web order is paid. Unset: everyone in OWNER_EMAILS and STAFF_EMAILS. A comma-separated
  * list: only those addresses. `off` (or `false`, `0`, `no`, `none`): nobody. Addresses are lower-cased and each gets one email.
  */
 export const orderAlertEmails = (): string[] => {
+  if (orderAlertsOff()) return [];
   const chosen = env('ORDER_ALERT_EMAILS')?.trim();
-  if (chosen && ['off', 'false', '0', 'no', 'none'].includes(chosen.toLowerCase())) return [];
   const list = chosen ? envList('ORDER_ALERT_EMAILS') : [...ownerEmails(), ...staffEmails()];
   return [...new Set(list.map((e) => e.toLowerCase()).filter((e) => e.includes('@')))];
 };

@@ -67,14 +67,24 @@ it ships to (the street stays in the admin), and a button to Admin > Orders. Cas
 | `off`                                         | nobody                                              |
 
 It is best effort: it is sent after the payment is recorded, and a mail problem never fails or undoes the payment (the server log says
-what went wrong). It counts as an order email in Resend's limits (below). With `EMAIL_ALLOWLIST` set, a named address must also be on
-the allowlist (owners and staff always are).
+what went wrong). The buyer's answer waits for it at most two seconds; if Resend is slower, it finishes in the background. It counts
+as an order email in Resend's limits (below). With `EMAIL_ALLOWLIST` set, a named address must also be on the allowlist (owners and
+staff always are). If nobody is named (no `OWNER_EMAILS`, `STAFF_EMAILS` or `ORDER_ALERT_EMAILS`), nothing is sent and the server
+log says so once.
+
+An order paid with a test payment says `[Test]` in the subject and "Not a real order" at the top; every order on the staging server
+says `[Staging]`, so nobody packs a tester's order.
 
 **Stock warning.** The same one-of-a-kind items are sold in person through Square. After each payment the server compares the order
 with the stock count Square keeps fresh. If the paid web orders now outnumber what is left (a unit sold at the booth while the buyer
 was paying, or a late payment for an order whose hold had run out), the order gets a `check_stock` event in its history and the
 email starts with a "Check stock before packing" box naming the items (its subject starts with "Check stock:"), so someone can count
 the shelf and contact the buyer the same day. How fresh that count is shows on `GET /health` under `checks.squareStock`.
+
+Square's webhook often arrives a little after the buyer has paid, so a booth sale can be missed by the check above. When a later
+webhook says Square's count for a unit has gone below zero (more sold than it had), the newest paid, unshipped web orders for that
+unit (one per unit short) get the same `check_stock` event, and the shop gets a "Check stock: order #N" email. An order already
+flagged for that unit is not flagged or emailed again.
 
 ## Resend's limits: counted, and queued when reached
 

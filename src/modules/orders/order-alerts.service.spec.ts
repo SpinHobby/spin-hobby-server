@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Db } from '../../database/db.service.js';
 import { EmailService } from '../../integrations/email/email.service.js';
 import { orderAlertEmails } from '../../config/email.config.js';
@@ -26,17 +26,31 @@ const ORDER = {
 };
 const ITEMS = [{ name: 'Rem <Figure>', quantity: 1, is_preorder: false }];
 
-/** A database with one paid order; `stock` is what the stock query answers, `fail` makes every query throw. */
-function fakeDb(options: { stock?: unknown[]; fail?: boolean } = {}) {
+/**
+ * A database with one paid order (`order` changes its columns); `stock` is what the stock query answers, `unshipped` what the
+ * query for a variation's unshipped orders answers, `fail` makes every query throw.
+ */
+function fakeDb(
+  options: {
+    stock?: unknown[];
+    unshipped?: unknown[];
+    order?: Record<string, unknown>;
+    fail?: boolean;
+  } = {},
+) {
   const writes: { sql: string; params: unknown[] }[] = [];
   const check = () => {
     if (options.fail) throw new Error('database down');
   };
   const db = {
-    one: async () => (check(), ORDER),
+    one: async () => (check(), { ...ORDER, ...options.order }),
     many: async (sql: string) => (
       check(),
-      sql.includes('inventory_snapshots') ? (options.stock ?? []) : ITEMS
+      sql.includes('inventory_snapshots')
+        ? (options.stock ?? [])
+        : sql.includes('order_events')
+          ? (options.unshipped ?? [])
+          : ITEMS
     ),
     exec: async (sql: string, params: unknown[]) => (check(), writes.push({ sql, params })),
   } as unknown as Db;
@@ -82,6 +96,48 @@ describe('OrderAlertsService', () => {
     expect(html).toContain('Calgary &lt;b&gt;, AB, Canada');
     expect(html).toContain('<strong>Shipping:</strong> Express');
     expect(html).not.toContain('1 Secret St');
+    expect(html).not.toContain('Not a real order');
+    // the footer is true whoever gets it, and names no setting
+    expect(html).toContain('You get this for every paid web order.');
+    expect(html).not.toContain('ORDER_ALERT_EMAILS');
+  });
+
+  it('marks a test payment, and any order on the staging server, as not real', async () => {
+    const test = fakeEmail(async () => true);
+    await new OrderAlertsService(
+      fakeDb({ order: { provider_payment_id: 'test-42' } }).db,
+      test.email,
+    ).afterPaid(42);
+    expect(test.calls[0].subject).toBe('[Test] New order #42, $123.45');
+    expect(test.calls[0].html).toContain(
+      '<strong>Not a real order.</strong> It was paid with a test',
+    );
+
+    process.env.APP_ENV = 'staging';
+    const staging = fakeEmail(async () => true);
+    await new OrderAlertsService(
+      fakeDb({ order: { provider_payment_id: 'PAY-1' } }).db,
+      staging.email,
+    ).afterPaid(42);
+    expect(staging.calls[0].subject).toBe('[Staging] New order #42, $123.45');
+    expect(staging.calls[0].html).toContain('staging (test) server');
+  });
+
+  it('warns once in the log when alerts are on but nobody is named to get them', async () => {
+    delete process.env.OWNER_EMAILS;
+    delete process.env.STAFF_EMAILS;
+    const { email, calls } = fakeEmail(async () => true);
+    const service = new OrderAlertsService(fakeDb().db, email);
+    const warn = vi.spyOn(
+      (service as unknown as { logger: { warn: (message: string) => void } }).logger,
+      'warn',
+    );
+    await service.afterPaid(42);
+    await service.afterPaid(42);
+    expect(calls).toEqual([]);
+    expect(warn.mock.calls.map((c) => c[0])).toEqual([
+      expect.stringContaining('New-order alerts go to nobody'),
+    ]);
   });
 
   it('never throws when sending fails or throws', async () => {
@@ -148,5 +204,47 @@ describe('OrderAlertsService', () => {
     );
     expect(calls[0].html).toContain('Rem &lt;Figure&gt;: bought 1, the stock count shows 0 left.');
     expect(calls[0].html).not.toContain('Emilia: bought');
+  });
+});
+
+describe('OrderAlertsService.flagOversold (Square counts below zero after payment)', () => {
+  const order = (id: number, flagged = false) => ({ id, name: 'Rem', quantity: 1, flagged });
+
+  it('flags the newest unshipped order, one per unit short, and emails the shop', async () => {
+    const { db, writes } = fakeDb({ unshipped: [order(9), order(8), order(7)] });
+    const { email, calls } = fakeEmail(async () => true);
+    expect(await new OrderAlertsService(db, email).flagOversold('V1', -2)).toEqual([9, 8]);
+    expect(writes.map((w) => w.params[0])).toEqual([9, 8]);
+    expect(JSON.parse(String(writes[0].params[1]))).toEqual({
+      items: [
+        {
+          variation_id: 'V1',
+          name: 'Rem',
+          quantity: 1,
+          square_count: -2,
+          source: 'square_webhook',
+        },
+      ],
+    });
+    expect(calls[0].subject).toBe('Check stock: order #9, $123.45');
+    expect(calls[0].html).toContain('Rem: bought 1, and Square now counts -2');
+    expect(calls[0].html).toContain('paid earlier');
+  });
+
+  it('does not flag an order twice for the same shortfall', async () => {
+    const { db, writes } = fakeDb({ unshipped: [order(9, true), order(8)] });
+    const { email, calls } = fakeEmail(async () => true);
+    expect(await new OrderAlertsService(db, email).flagOversold('V1', -1)).toEqual([]);
+    expect(writes).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it('does nothing for a count of zero or more, and never throws', async () => {
+    const { db, writes } = fakeDb({ unshipped: [order(9)] });
+    const { email } = fakeEmail(async () => true);
+    expect(await new OrderAlertsService(db, email).flagOversold('V1', 0)).toEqual([]);
+    expect(writes).toEqual([]);
+    const broken = new OrderAlertsService(fakeDb({ fail: true }).db, email);
+    await expect(broken.flagOversold('V1', -1)).resolves.toEqual([]);
   });
 });
