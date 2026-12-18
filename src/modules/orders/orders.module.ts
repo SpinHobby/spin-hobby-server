@@ -15,6 +15,6 @@ import { QuoteService } from './quote.service.js';
   imports: [StoreModule, EmailModule, DiscountsModule, ShippingModule, RewardsModule],
   controllers: [OrderHistoryController],
   providers: [QuoteService, OrdersService, OrderHistoryService, OrderAlertsService],
-  exports: [QuoteService, OrdersService],
+  exports: [QuoteService, OrdersService, OrderAlertsService],
 })
 export class OrdersModule {}

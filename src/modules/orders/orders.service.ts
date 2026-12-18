@@ -362,7 +362,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
    * Records a payment the provider has confirmed. Idempotent: only a pending (or just-expired, since the
    * money really moved) order changes, so a retry or a second capture does nothing the second time. The first time, once the payment
    * is committed, the buyer's receipt and the shop's alert (stock check and "New order" email, OrderAlertsService) go out side by side;
-   * neither can fail the payment.
+   * neither can fail the payment, and the alert holds the answer back for at most two seconds.
    */
   async markPaid(
     orderId: number,
@@ -372,7 +372,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
   ): Promise<{ status: string; first: boolean }> {
     const result = await this.recordPayment(orderId, paymentId, receiptUrl, data);
     if (result.first)
-      await Promise.all([this.sendConfirmation(orderId), this.alerts.afterPaid(orderId)]);
+      await Promise.all([this.sendConfirmation(orderId), this.alerts.notifyPaid(orderId)]);
     return result;
   }
 

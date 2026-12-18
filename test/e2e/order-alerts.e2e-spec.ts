@@ -1,4 +1,6 @@
+import { createHmac } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { OrderAlertsService } from '../../src/modules/orders/order-alerts.service.js';
 import { OrdersService } from '../../src/modules/orders/orders.service.js';
 import { mockFetch } from '../support/harness.js';
 import { address, startShop } from '../support/shop.js';
@@ -77,6 +79,30 @@ const checkout = async (variationId: string, quantity = 1) =>
   ).body.orderId as number;
 const pay = (orderId: number) =>
   http.post('/square/payments').send({ orderId, email: BUYER, sourceId: 'cnon:ok' });
+/** Every shop alert started so far has finished (a payment waits for one at most two seconds). */
+const alertsDone = () => shop.app.get(OrderAlertsService).idle();
+/** A signed Square inventory.count.updated delivery setting a variation's count. */
+const squareCount = (variationId: string, quantity: string) => {
+  const raw = JSON.stringify({
+    event_id: `evt-${unique()}`,
+    type: 'inventory.count.updated',
+    created_at: new Date().toISOString(),
+    data: {
+      object: {
+        inventory_counts: [{ catalog_object_id: variationId, state: 'IN_STOCK', quantity }],
+      },
+    },
+  });
+  const signature = createHmac('sha256', 'whsec')
+    .update('https://api.spinhobby.com/webhooks/square' + raw)
+    .digest('base64');
+  return http
+    .post('/webhooks/square')
+    .set('Content-Type', 'application/json')
+    .set('x-square-hmacsha256-signature', signature)
+    .send(raw)
+    .expect(200);
+};
 const events = async (orderId: number) =>
   (
     await pglite.query<{ event_type: string; data: any }>(
@@ -154,6 +180,27 @@ describe('the new-order email to the shop', () => {
         'paid',
         'confirmation_emailed',
       ]);
+    } finally {
+      mail.restore();
+    }
+  });
+
+  it('does not hold the buyer back when the shop email is slow', async () => {
+    delete process.env.STAFF_EMAILS;
+    const mail = providers({
+      resend: async (to) => {
+        if (to !== BUYER) await new Promise((resolve) => setTimeout(resolve, 6000)); // Resend hangs for the shop
+        return { id: `e-${unique()}` };
+      },
+    });
+    try {
+      const orderId = await checkout('PRZ1_V');
+      const started = Date.now();
+      const res = await pay(orderId).expect(200);
+      expect(Date.now() - started).toBeLessThan(4500); // at most ALERT_WAIT_MS (2 s) for the alert
+      expect(res.body).toMatchObject({ success: true, orderId, status: 'paid' });
+      await alertsDone(); // and the email still goes, in the background
+      expect(toShop(mail)).toHaveLength(1);
     } finally {
       mail.restore();
     }
@@ -263,6 +310,71 @@ describe('the stock check after payment', () => {
         `New order #${second}, $${((await orderRow(second)).total_cents / 100).toFixed(2)}`,
         `Check stock: New order #${first}, $${((await orderRow(first)).total_cents / 100).toFixed(2)}`,
       ]);
+    } finally {
+      mail.restore();
+    }
+  });
+
+  it('flags the order later when Square reports the unit oversold after the buyer paid', async () => {
+    delete process.env.STAFF_EMAILS;
+    // Square has counted the earlier tests' Chibi Figure orders (one unit left), and those are packed and gone
+    await pglite.query(
+      "update public.inventory_snapshots set quantity = 1, synced_at = now() where square_variation_id = 'CHB1_V'",
+    );
+    await pglite.query(
+      "update public.orders set status = 'shipped' where status = 'paid' and id in (select order_id from public.order_items where square_variation_id = 'CHB1_V')",
+    );
+    const mail = providers();
+    try {
+      // the booth sale has not reached us yet: at payment time the snapshot still says 1, so nothing is flagged
+      const orderId = await checkout('CHB1_V');
+      await pay(orderId).expect(200);
+      await alertsDone();
+      expect((await events(orderId)).map((e) => e.event_type)).not.toContain('check_stock');
+      expect(toShop(mail).map((e) => e.subject)).toEqual([
+        expect.stringMatching(/^New order #\d+/),
+      ]);
+
+      // then Square's webhook arrives: both sales counted, -1 left
+      await squareCount('CHB1_V', '-1');
+      await alertsDone();
+      const check = (await events(orderId)).filter((e) => e.event_type === 'check_stock');
+      expect(check).toHaveLength(1);
+      expect(check[0].data).toEqual({
+        items: [
+          {
+            variation_id: 'CHB1_V',
+            name: 'Chibi Figure',
+            quantity: 1,
+            square_count: -1,
+            source: 'square_webhook',
+          },
+        ],
+      });
+      const total = ((await orderRow(orderId)).total_cents / 100).toFixed(2);
+      const alerts = toShop(mail);
+      expect(alerts).toHaveLength(2);
+      expect(alerts[1].subject).toBe(`Check stock: order #${orderId}, $${total}`);
+      expect(alerts[1].html).toContain('Check stock before packing.');
+      expect(alerts[1].html).toContain('Chibi Figure: bought 1, and Square now counts -1');
+      expect(alerts[1].html).toContain(`Web order <strong>#${orderId}</strong>, paid earlier`);
+      const snapshot = await pglite.query<{ quantity: number }>(
+        "select quantity from public.inventory_snapshots where square_variation_id = 'CHB1_V'",
+      );
+      expect(snapshot.rows[0].quantity).toBe(0); // the website still shows it sold out
+
+      // Square says -1 again (another delivery about the same shortfall): nobody new is flagged or emailed
+      await squareCount('CHB1_V', '-1');
+      await alertsDone();
+      expect((await events(orderId)).filter((e) => e.event_type === 'check_stock')).toHaveLength(1);
+      expect(toShop(mail)).toHaveLength(2);
+
+      // and once it is shipped, a negative count no longer points at it
+      await pglite.query("update public.orders set status = 'shipped' where id = $1", [orderId]);
+      await squareCount('CHB1_V', '-2');
+      await alertsDone();
+      expect((await events(orderId)).filter((e) => e.event_type === 'check_stock')).toHaveLength(1);
+      expect(toShop(mail)).toHaveLength(2);
     } finally {
       mail.restore();
     }
