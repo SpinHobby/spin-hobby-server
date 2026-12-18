@@ -201,6 +201,25 @@ describe('where sales come from', () => {
     expect(r.totals).toMatchObject({ visits: 5, orders: 3 });
   });
 
+  it('leaves out orders paid before the first day sources were counted', async () => {
+    // one of the sample orders (no source) was paid three days ago, before any source was counted (today)
+    const { rows } = await pglite.query<{ id: number }>(
+      "update public.orders set paid_at = paid_at - interval '3 days' where id = (select min(o.id) from public.orders o where o.paid_at is not null and not exists (select 1 from public.order_sources s where s.order_id = o.id)) returning id",
+    );
+    expect(rows).toHaveLength(1);
+    const r = await report(7);
+    expect(r.countingFrom).toBe(r.to);
+    expect(r.bySource.find((x: { source: string }) => x.source === 'unknown')).toMatchObject({
+      orders: 1,
+    });
+    expect(r.totals).toMatchObject({ orders: 2 });
+    await pglite.query(
+      "update public.orders set paid_at = paid_at + interval '3 days' where id = $1",
+      [rows[0].id],
+    );
+    expect((await report(7)).totals).toMatchObject({ orders: 3 });
+  });
+
   it('is for the owner only, and checks the window', async () => {
     await http.get('/admin/analytics/sources').expect(401);
     await http.get('/admin/analytics/sources').set('Authorization', shopper.auth).expect(403);
@@ -226,5 +245,13 @@ describe('where sales come from', () => {
       byLanding: [],
       totals: { visits: 0, orders: 0, revenueCents: 0 },
     });
+    expect(r.countingFrom < r.from).toBe(true); // counting began long before this window
+  });
+
+  it('says counting has not begun when no source was ever counted', async () => {
+    await pglite.query('delete from public.analytics_sources_daily');
+    const r = await report(7);
+    expect(r.countingFrom).toBeNull();
+    expect(r.totals).toMatchObject({ visits: 0, orders: 0 });
   });
 });

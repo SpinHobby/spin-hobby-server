@@ -129,17 +129,19 @@ export class AnalyticsService {
   /**
    * The owner's "Where sales come from": over the last `days`, the funnel steps, paid orders and revenue (whole cents) per source,
    * per campaign (source, medium and campaign, where a link carried one) and per kind of landing page. Revenue is the total of
-   * paid orders not refunded in full. Orders and steps without a source are listed under 'unknown', so the columns add up to
-   * the dashboard's totals.
+   * paid orders not refunded in full; paid orders include those refunded later, as on the dashboard. Orders and steps without a
+   * source are listed under 'unknown'. Like summary(), paid orders count only from the first day sources were counted
+   * (`countingFrom`), so orders paid before the website sent sources don't all pile up under 'unknown'.
    */
   async sourceReport(days: number) {
     if (!Number.isInteger(days) || days < 1 || days > 365)
       throw new AppError('days must be from 1 to 365.');
     const today = `(now() at time zone '${SHOP_TIME_ZONE}')::date`;
     const since = `${today} - ${days - 1}`;
+    const counting = `(select min(day) from public.analytics_sources_daily)`;
     const [window, steps, orders] = await Promise.all([
-      this.db.one<{ from: string; to: string }>(
-        `select (${since})::text as "from", ${today}::text as "to"`,
+      this.db.one<{ from: string; to: string; counting_from: string | null }>(
+        `select (${since})::text as "from", ${today}::text as "to", ${counting}::text as counting_from`,
       ),
       this.db.many<SourceKey & { event: string; count: number }>(
         `select source, medium, campaign, landing, event, sum(count)::int as count
@@ -154,6 +156,7 @@ export class AnalyticsService {
            from public.orders o left join public.order_sources s on s.order_id = o.id
           where o.paid_at is not null and o.status::text = any($1::text[])
             and (o.paid_at at time zone '${SHOP_TIME_ZONE}')::date >= ${since}
+            and (o.paid_at at time zone '${SHOP_TIME_ZONE}')::date >= coalesce(${counting}, ${since})
           group by 1, 2, 3, 4`,
         [SALE_STATUSES],
       ),
@@ -199,6 +202,8 @@ export class AnalyticsService {
       days,
       from: window!.from,
       to: window!.to,
+      /** The first day sources were counted (null before any): paid orders before it are left out. */
+      countingFrom: window!.counting_from,
       totals,
       bySource: sorted(bySource),
       byCampaign: sorted(byCampaign),
