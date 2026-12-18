@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { AppError } from '../../common/errors.js';
 import { RateLimiter } from '../../common/guards/rate-limit.guard.js';
 import { isProduction } from '../../config/app.config.js';
-import { emailSignupEnabled } from '../../config/email.config.js';
+import { emailSignupEnabled, mailingListDailyConfirms } from '../../config/email.config.js';
 import { Db } from '../../database/db.service.js';
 import { EmailService } from '../../integrations/email/email.service.js';
 import { consentText, consentVersion, type Source } from './consent.js';
@@ -15,7 +15,7 @@ export const CONFIRM_DAYS = 3;
 export const CONFIRMS_PER_ADDRESS_PER_DAY = 3;
 
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
 const COLUMNS = `email, first_name, status, source, consent_version, consent_text, requested_at, confirmed_at, stop_token`;
@@ -43,6 +43,8 @@ const cell = (value: string | number | Date | null | undefined) => {
 export class MailingListService {
   private readonly logger = new Logger(MailingListService.name);
   private readonly perAddress = new RateLimiter();
+  /** Every confirmation email sent, whoever asked: at most mailingListDailyConfirms() a day (see there). */
+  private readonly allConfirms = new RateLimiter();
 
   constructor(
     private readonly db: Db,
@@ -57,13 +59,16 @@ export class MailingListService {
 
   /**
    * Asks to join. A new or unsubscribed address becomes `pending` with this consent and gets a confirmation email; a pending one gets
-   * a fresh link (the older link stops working); a confirmed one gets nothing. At most CONFIRMS_PER_ADDRESS_PER_DAY emails per address.
+   * a fresh link (the older link stops working); a confirmed one gets nothing. At most CONFIRMS_PER_ADDRESS_PER_DAY emails per address
+   * and mailingListDailyConfirms() in all. `trap` is the form's hidden field, which only a bot fills in: then nothing happens, with the
+   * same answer.
    */
   async join(input: {
     email: string;
     firstName: string | null;
     source: Source;
     consentVersion: string;
+    trap?: boolean;
   }) {
     if (!emailSignupEnabled())
       throw new AppError('Email sign-up is not open yet.', 503, 'EMAIL_SIGNUP_OFF');
@@ -80,9 +85,19 @@ export class MailingListService {
       [input.email],
     );
     if (existing?.status === 'confirmed') return;
+    if (input.trap) {
+      this.logger.log("Email list: the form's hidden field was filled in (a bot); nothing sent.");
+      return;
+    }
     if (!this.perAddress.hit(input.email, CONFIRMS_PER_ADDRESS_PER_DAY, 86_400_000).allowed) {
       this.logger.log(
         'Email list: a confirmation was asked for too often for one address; not sent.',
+      );
+      return;
+    }
+    if (!this.allConfirms.hit('all', mailingListDailyConfirms(), 86_400_000).allowed) {
+      this.logger.warn(
+        `Email list: ${mailingListDailyConfirms()} confirmation emails went out in the last 24 hours (MAILING_LIST_DAILY_CONFIRMS); not sent.`,
       );
       return;
     }
@@ -111,10 +126,9 @@ export class MailingListService {
       ],
     );
     if (!row) return; // confirmed in the meantime
-    const mail = confirmEmail(row.first_name, token, row.stop_token, CONFIRM_DAYS);
-    const ok = await this.email
-      .send(row.email, mail.subject, mail.html, 'welcome')
-      .catch(() => false);
+    const mail = confirmEmail(token, row.stop_token, CONFIRM_DAYS);
+    // as news: near Resend's limit it waits behind sign-in codes and order emails instead of taking their room
+    const ok = await this.email.send(row.email, mail.subject, mail.html, 'news').catch(() => false);
     if (!ok && isProduction())
       throw new AppError(
         "We couldn't send the confirmation email. Please try again later.",
