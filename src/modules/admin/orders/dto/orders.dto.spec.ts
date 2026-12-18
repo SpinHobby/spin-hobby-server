@@ -33,6 +33,13 @@ describe('RefundOrderDto', () => {
     expect(await body(RefundOrderDto, { amountCents: 500 })).toMatchObject({ amountCents: 500 });
   });
 
+  it('refuses an amount that is not a whole number of cents, null included (never read as "refund everything")', async () => {
+    for (const amountCents of [null, 0, -5, 12.5, '500'])
+      await expect(body(RefundOrderDto, { amountCents })).rejects.toMatchObject({
+        message: 'amountCents must be a whole number of cents, 1 or more.',
+      });
+  });
+
   it('still refuses a body that is not an object', async () => {
     await expect(body(RefundOrderDto, 'x')).rejects.toMatchObject({
       message: 'Expected a JSON object.',
