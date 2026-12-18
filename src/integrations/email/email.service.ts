@@ -76,7 +76,7 @@ const communityBox = () =>
   `</div>`;
 const COUNTRY_NAMES: Record<string, string> = { CA: 'Canada', US: 'United States' };
 /** Where a stop link lands: a small page on the API itself (works even if the website is down). */
-const api = () =>
+export const api = () =>
   (publicApiUrl() ?? renderExternalUrl() ?? `http://localhost:${port()}`).replace(/\/$/, '');
 const productUrl = (p: StorefrontProductRow) => {
   const slug = slugify(p.name);
@@ -100,7 +100,7 @@ export const senderLine = () =>
  */
 export function unsubscribeHeaders(html: string): Record<string, string> | undefined {
   const m =
-    /https?:\/\/[^"'\s<>]+\/(?:reminders|follows|reviews|win-back)\/stop\?token=[0-9a-f-]{36}/i.exec(
+    /https?:\/\/[^"'\s<>]+\/(?:reminders|follows|reviews|win-back|mailing-list)\/stop\?token=[0-9a-f-]{36}/i.exec(
       html.replace(/&amp;/g, '&'),
     );
   return m

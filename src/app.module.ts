@@ -20,6 +20,7 @@ import { CheckoutModule } from './modules/checkout/checkout.module.js';
 import { GleamshelfUpdatesModule } from './modules/gleamshelf-updates/gleamshelf-updates.module.js';
 import { GlossaryModule } from './modules/glossary/glossary.module.js';
 import { HealthModule } from './modules/health/health.module.js';
+import { MailingListModule } from './modules/mailing-list/mailing-list.module.js';
 import { OpsModule } from './modules/ops/ops.module.js';
 import { OrdersModule } from './modules/orders/orders.module.js';
 import { PaymentsModule } from './modules/payments/payments.module.js';
@@ -56,6 +57,7 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module.js';
     GleamshelfUpdatesModule,
     GlossaryModule,
     HealthModule,
+    MailingListModule,
     OpsModule,
     OrdersModule,
     PaymentsModule,
