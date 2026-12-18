@@ -47,7 +47,12 @@ export class CheckoutController {
   async intent(@CurrentUser() user: AppUser | null, @Body() dto: CheckoutIntentDto) {
     const started = await this.payments.start(
       dto.quote,
-      { email: dto.email, billing: dto.billing, shipping: dto.shipping },
+      {
+        email: dto.email,
+        billing: dto.billing,
+        shipping: dto.shipping,
+        gift: { message: dto.giftMessage, hidePrices: dto.giftHidePrices },
+      },
       user,
     );
     return { success: true, ...started };

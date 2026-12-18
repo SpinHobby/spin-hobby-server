@@ -75,6 +75,8 @@ import { AdminOrdersController } from './orders/admin-orders.controller.js';
 import { AdminOrdersService } from './orders/admin-orders.service.js';
 import { OrderRefundsService } from './orders/order-refunds.service.js';
 import { OrdersModule } from '../orders/orders.module.js';
+import { AdminPickupController } from './orders/admin-pickup.controller.js';
+import { AdminPickupService } from './orders/admin-pickup.service.js';
 import { AdminProductsController } from './products/admin-products.controller.js';
 import { AdminProductsService } from './products/admin-products.service.js';
 import { CatalogSearchService } from './products/catalog-search.service.js';
@@ -119,6 +121,7 @@ import { ProductCodesService } from './product-lists/product-codes.service.js';
     AdminProductsController,
     CharacterHealthController,
     AdminOrdersController,
+    AdminPickupController,
     AdminCategoriesController,
     AdminMerchController,
     AdminSettingsController,
@@ -180,6 +183,7 @@ import { ProductCodesService } from './product-lists/product-codes.service.js';
     CategorySortingService,
     AdminOrdersService,
     OrderRefundsService,
+    AdminPickupService,
     AdminSettingsService,
     AdminHomepageService,
     AdminEventsService,

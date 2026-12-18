@@ -10,11 +10,15 @@ import { RewardsService } from '../rewards/rewards.service.js';
 import { orderExpiryIntervalMinutes, orderHoldMinutes } from '../../config/orders.config.js';
 import { normalizeCode } from '../discounts/discount-math.js';
 import { OrderAlertsService } from './order-alerts.service.js';
+import { pickupContact, type OrderDeliveryColumns } from './delivery.js';
+import { localPickupInstructions } from '../../config/pickup.config.js';
 
 export interface OrderDetails {
   email: string;
   billing: unknown;
   shipping: unknown;
+  /** An optional gift note (already cleaned by the DTO) and whether prices stay out of the box. */
+  gift?: { message: string | null; hidePrices: boolean };
 }
 export type CreatedOrder =
   | { changed: Quote }
@@ -85,6 +89,19 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     details: OrderDetails,
     user: AppUser | null,
   ): Promise<CreatedOrder> {
+    // a pickup order is handed over in Calgary: only who collects it is kept, never a street (the quote prices it in Alberta)
+    const pickup = input.delivery === 'pickup';
+    if (pickup) {
+      const contact = pickupContact(details.shipping, details.billing);
+      // a billing address the buyer typed is kept; with none (the pickup form asks for none) the collector stands for it
+      const billing = (details.billing ?? {}) as { address1?: unknown };
+      details = {
+        ...details,
+        shipping: contact,
+        billing:
+          typeof billing.address1 === 'string' && billing.address1.trim() ? billing : contact,
+      };
+    }
     // the address being paid for decides the courier rates, whatever the quote form had typed so far
     const ship = (details.shipping ?? {}) as { postalCode?: unknown; city?: unknown };
     input = {
@@ -145,14 +162,14 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       const lostCode = !!input.discountCode?.trim() && !quote.discount;
       // the courier option the shopper picked isn't offered any more (rates changed): show them the new choices first
       const lostOption =
-        !!input.shippingOption && quote.shippingOption?.id !== input.shippingOption;
+        !pickup && !!input.shippingOption && quote.shippingOption?.id !== input.shippingOption;
       if (!quote.lines.length || quote.warnings.length || lostCode || lostOption)
         return { changed: quote };
       const settings = await this.store.settings(tx);
       const order = await this.db.one<Pick<OrderRow, 'id' | 'total_cents' | 'provider'>>(
         `insert into public.orders (user_id, provider, subtotal_cents, shipping_cents, tax_cents, total_cents, shipping_method, billing_email, billing_address, shipping_address, discount_code, discount_cents,
-           shipping_carrier, shipping_service, shipping_days)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) returning id, total_cents, provider`,
+           shipping_carrier, shipping_service, shipping_days, delivery_method, gift_message, gift_hide_prices)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) returning id, total_cents, provider`,
         [
           user?.id ?? null,
           settings.payment_provider,
@@ -172,6 +189,9 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
           quote.shippingOption?.carrier ?? null,
           quote.shippingOption?.service ?? null,
           quote.shippingOption?.days ?? null,
+          quote.delivery,
+          details.gift?.message ?? null,
+          details.gift?.hidePrices ?? false,
         ],
         tx,
       );
@@ -476,9 +496,10 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
   private async sendConfirmation(orderId: number): Promise<void> {
     if (!this.email.configured) return;
     try {
-      const order = await this.db.one<OrderRow>('select * from public.orders where id = $1', [
-        orderId,
-      ]);
+      const order = await this.db.one<OrderRow & OrderDeliveryColumns>(
+        'select * from public.orders where id = $1',
+        [orderId],
+      );
       if (!order?.billing_email) return;
       const [items, settings] = await Promise.all([
         this.db.many<Pick<OrderItemRow, 'name' | 'quantity' | 'unit_price_cents' | 'is_preorder'>>(
@@ -490,10 +511,16 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       const sent = await this.email.send(
         order.billing_email,
         `Your Spin Hobby order #${orderId} is confirmed`,
-        this.email.confirmationHtml(order, items, {
-          days_min: Number(settings.handling_days_min),
-          days_max: Number(settings.handling_days_max),
-        }),
+        this.email.confirmationHtml(
+          order,
+          items,
+          {
+            days_min: Number(settings.handling_days_min),
+            days_max: Number(settings.handling_days_max),
+          },
+          // a pickup order gets the instructions even if the switch went off since it was placed
+          localPickupInstructions(),
+        ),
       );
       if (sent)
         await this.db.exec(
