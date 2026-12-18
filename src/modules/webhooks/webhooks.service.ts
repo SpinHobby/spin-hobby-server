@@ -5,6 +5,7 @@ import { stringValue } from '../../common/validation/rules.js';
 import { Db } from '../../database/db.service.js';
 import { PayPalClient } from '../../integrations/paypal/paypal.client.js';
 import { SquareSyncService } from '../square-sync/square-sync.service.js';
+import { OrderAlertsService } from '../orders/order-alerts.service.js';
 import { squareSignatureValid } from './square-signature.js';
 import { squareWebhookSignatureKey, squareWebhookUrl } from '../../config/square.config.js';
 import type { ExternalJson } from '../../common/external-json.js';
@@ -22,6 +23,7 @@ export class WebhooksService {
     private readonly db: Db,
     private readonly paypal: PayPalClient,
     private readonly squareSync: SquareSyncService,
+    private readonly alerts: OrderAlertsService,
   ) {}
 
   /** Stores the event. Returns true when this event id was already stored (the provider retried). */
@@ -66,7 +68,10 @@ export class WebhooksService {
     return { duplicate: false };
   }
 
-  /** Square sends absolute counts. Only in-stock counts for variations we know about are applied. */
+  /**
+   * Square sends absolute counts. Only in-stock counts for variations we know about are applied (floored at 0). A count below zero
+   * means more were sold than Square had: a paid web order may hold a unit sold in person, so OrderAlertsService flags it for staff.
+   */
   private async applyInventoryCounts(counts: ExternalJson[], at: string) {
     const inStock = counts.filter(
       (c) => c.catalog_object_id && (!c.state || c.state === 'IN_STOCK'),
@@ -84,6 +89,9 @@ export class WebhooksService {
         ],
       );
     }
+    for (const count of inStock)
+      if (Number(count.quantity) < 0)
+        await this.alerts.notifyOversold(String(count.catalog_object_id), Number(count.quantity));
   }
 
   /** PayPal: verified with PayPal's own API, then just recorded (payments are captured by the checkout flow). */

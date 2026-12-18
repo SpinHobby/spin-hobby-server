@@ -3,6 +3,7 @@ import { Db } from '../../database/db.service.js';
 import { MigrationService } from '../../database/migrations/migration.service.js';
 import { stagingAdmin } from '../auth/staging-admin.js';
 import { explainDbError } from './db-error.js';
+import { SquareFreshnessService } from '../square-sync/square-freshness.service.js';
 import { environmentName, isEnvSet, releaseVersion } from '../../config/app.config.js';
 import {
   supabasePublishableKey,
@@ -58,6 +59,7 @@ export class HealthService {
   constructor(
     private readonly db: Db,
     private readonly migrations: MigrationService,
+    private readonly squareFreshness: SquareFreshnessService,
   ) {}
 
   /** `npm run dev:local`: no Supabase at all; sign-in and uploads are simulated locally. */
@@ -75,6 +77,9 @@ export class HealthService {
     checks.migrations = this.migrationStatus(checks.schema);
     checks.auth = await this.auth();
     checks.storage = await this.storage();
+    checks.squareStock = checks.database.ok
+      ? await this.squareStock()
+      : { ok: false, error: 'database_unavailable' };
 
     const ok = ['config', 'database', 'schema', 'auth'].every((name) => checks[name].ok);
     return {
@@ -205,6 +210,18 @@ export class HealthService {
       };
     } catch {
       return { ok: false, error: 'unreachable' };
+    }
+  }
+
+  /**
+   * Is Square keeping the website's stock fresh: the scheduled sync's interval and how long ago Square's last webhook arrived. Reported
+   * for information; never fails readiness.
+   */
+  private async squareStock(): Promise<Check> {
+    try {
+      return { ...(await timed(() => this.squareFreshness.report())) };
+    } catch (error) {
+      return { ok: false, ...explainDbError(error) };
     }
   }
 

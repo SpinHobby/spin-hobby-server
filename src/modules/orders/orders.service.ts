@@ -9,6 +9,7 @@ import { StoreService } from '../store/store.service.js';
 import { RewardsService } from '../rewards/rewards.service.js';
 import { orderExpiryIntervalMinutes, orderHoldMinutes } from '../../config/orders.config.js';
 import { normalizeCode } from '../discounts/discount-math.js';
+import { OrderAlertsService } from './order-alerts.service.js';
 
 export interface OrderDetails {
   email: string;
@@ -58,6 +59,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     private readonly store: StoreService,
     private readonly email: EmailService,
     private readonly rewards: RewardsService,
+    private readonly alerts: OrderAlertsService,
   ) {}
 
   onModuleInit() {
@@ -358,7 +360,9 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Records a payment the provider has confirmed. Idempotent: only a pending (or just-expired, since the
-   * money really moved) order changes, so a retry or a second capture does nothing the second time.
+   * money really moved) order changes, so a retry or a second capture does nothing the second time. The first time, once the payment
+   * is committed, the buyer's receipt and the shop's alert (stock check and "New order" email, OrderAlertsService) go out side by side;
+   * neither can fail the payment, and the alert holds the answer back for at most two seconds.
    */
   async markPaid(
     orderId: number,
@@ -367,7 +371,8 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     data: Record<string, unknown>,
   ): Promise<{ status: string; first: boolean }> {
     const result = await this.recordPayment(orderId, paymentId, receiptUrl, data);
-    if (result.first) await this.sendConfirmation(orderId);
+    if (result.first)
+      await Promise.all([this.sendConfirmation(orderId), this.alerts.notifyPaid(orderId)]);
     return result;
   }
 

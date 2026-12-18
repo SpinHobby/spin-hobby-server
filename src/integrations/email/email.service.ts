@@ -529,6 +529,81 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  /**
+   * The shop's own "New order #N" email, sent to the owner and staff when a web order is paid: a stock warning first when a unit it
+   * bought may already be gone (sold in person too), then the total, each item, the shipping method, the city it ships to (never the
+   * street: staff open the admin for that) and a button to the Orders screen. `test` marks an order that needs no packing (a test
+   * payment, or the staging server); `oversoldLater` is the later "Check stock" email, sent when Square's count went below zero after
+   * the order was paid (stockIssues then carry Square's `squareCount`).
+   */
+  orderAlertHtml(
+    order: Pick<
+      OrderRow,
+      | 'id'
+      | 'total_cents'
+      | 'shipping_method'
+      | 'shipping_carrier'
+      | 'shipping_service'
+      | 'shipping_address'
+    >,
+    items: Pick<OrderItemRow, 'name' | 'quantity' | 'is_preorder'>[],
+    stockIssues: { name: string; quantity: number; inStock: number; squareCount?: number }[],
+    options: { test?: 'payment' | 'staging'; oversoldLater?: boolean } = {},
+  ) {
+    const C = EMAIL_COLORS;
+    const a = order.shipping_address ?? {};
+    const country = typeof a.country === 'string' ? (COUNTRY_NAMES[a.country] ?? a.country) : '';
+    const place = [a.city, a.province, country]
+      .filter((part): part is string => typeof part === 'string' && Boolean(part.trim()))
+      .join(', ');
+    const shipping = order.shipping_carrier
+      ? `${order.shipping_carrier} ${order.shipping_service ?? ''}`.trim()
+      : order.shipping_method === 'express'
+        ? 'Express'
+        : 'Standard';
+    const warning = stockIssues.length
+      ? `<div style="margin:0 0 18px;padding:14px 16px;border-radius:12px;border:2px solid ${C.gold};background:${C.bg}">` +
+        `<p style="margin:0 0 6px"><strong>Check stock before packing.</strong> This order may have bought something that is already gone (sold in person too?):</p>` +
+        stockIssues
+          .map(
+            (s) =>
+              `<p style="margin:0 0 4px">${escape(s.name)}: bought ${s.quantity}, ` +
+              (s.squareCount !== undefined
+                ? `and Square now counts ${s.squareCount}: more were sold than it had.</p>`
+                : `the stock count shows ${s.inStock} left.</p>`),
+          )
+          .join('') +
+        `<p style="margin:6px 0 0">Count the shelf, and if it is gone, contact the buyer today to refund or offer something else.</p>` +
+        `</div>`
+      : '';
+    const rows = items
+      .map(
+        (i) =>
+          `<tr><td style="padding:4px 12px 4px 0">${escape(i.name)}${i.is_preorder ? ' <em>(pre-order)</em>' : ''}</td>` +
+          `<td style="padding:4px 0;white-space:nowrap">× ${escape(i.quantity)}</td></tr>`,
+      )
+      .join('');
+    const testNote = options.test
+      ? `<p style="margin:0 0 18px;padding:10px 14px;border-radius:12px;background:${C.bg}"><strong>Not a real order.</strong> ` +
+        (options.test === 'payment'
+          ? 'It was paid with a test payment: no money moved and there is nothing to pack.'
+          : 'It comes from the staging (test) server: there is nothing to pack.') +
+        `</p>`
+      : '';
+    const lead = options.oversoldLater
+      ? `Web order <strong>#${escape(order.id)}</strong>, paid earlier: <strong>${money(order.total_cents)} CAD</strong>.`
+      : `New web order <strong>#${escape(order.id)}</strong> is paid: <strong>${money(order.total_cents)} CAD</strong>.`;
+    return (
+      testNote +
+      warning +
+      `<p>${lead}</p>` +
+      `<table style="border-collapse:collapse">${rows}</table>` +
+      `<p><strong>Shipping:</strong> ${escape(shipping)}${place ? `<br><strong>Ships to:</strong> ${escape(place)}` : ''}</p>` +
+      emailButton(`${site()}/admin#Orders`, `Find #${order.id} in Admin > Orders`) +
+      `<p style="font-size:12px;color:${C.muted}">You get this for every paid web order. The owner can change who gets it in the server settings.</p>`
+    );
+  }
+
   /** Receipt sent once an order is paid. `order`/`items` are rows from orders / order_items. */
   confirmationHtml(
     order: OrderRow,

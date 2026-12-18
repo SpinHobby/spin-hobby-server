@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Db } from '../../database/db.service.js';
 import type { MigrationService } from '../../database/migrations/migration.service.js';
 import { HealthService } from './health.service.js';
+import { SquareFreshnessService } from '../square-sync/square-freshness.service.js';
 
 const REQUIRED = [
   'DATABASE_URL',
@@ -34,6 +35,7 @@ const TABLES_PRESENT = [
   'store_categories',
 ].map((name) => ({ name, present: true }));
 const migrations = { status: { state: 'ok' } } as unknown as MigrationService;
+const healthOf = (db: Db) => new HealthService(db, migrations, new SquareFreshnessService(db));
 
 beforeEach(() => {
   process.env.NODE_ENV = 'test';
@@ -48,7 +50,7 @@ afterEach(() => {
 
 describe('HealthService', () => {
   it('is ready when config, database, schema and auth are fine', async () => {
-    const { ok, body } = await new HealthService(fakeDb(), migrations).report();
+    const { ok, body } = await healthOf(fakeDb()).report();
     expect(ok).toBe(true);
     expect(body).toMatchObject({ success: true, status: 'ok' });
     expect(body.checks.database).toMatchObject({ ok: true });
@@ -60,7 +62,7 @@ describe('HealthService', () => {
     const down = Object.assign(new Error('connect ENOTFOUND db.example.com'), {
       code: 'ENOTFOUND',
     });
-    const { ok, body } = await new HealthService(fakeDb(down), migrations).report();
+    const { ok, body } = await healthOf(fakeDb(down)).report();
     expect(ok).toBe(false);
     expect(body.status).toBe('degraded');
     expect(body.checks.database).toMatchObject({ ok: false, error: 'host_not_found' });
@@ -69,7 +71,7 @@ describe('HealthService', () => {
 
   it('lists the missing required settings', async () => {
     delete process.env.DATABASE_URL;
-    const { ok, body } = await new HealthService(fakeDb(), migrations).report();
+    const { ok, body } = await healthOf(fakeDb()).report();
     expect(ok).toBe(false);
     expect(body.checks.config).toEqual({ ok: false, missing: ['DATABASE_URL'] });
   });
@@ -80,7 +82,7 @@ describe('HealthService', () => {
       many: async () =>
         TABLES_PRESENT.map((t) => (t.name === 'store_categories' ? { ...t, present: false } : t)),
     } as unknown as Db;
-    const { ok, body } = await new HealthService(db, migrations).report();
+    const { ok, body } = await healthOf(db).report();
     expect(ok).toBe(false);
     expect(body.checks.schema).toMatchObject({ ok: false, missingTables: ['store_categories'] });
     expect(body.checks.schema.hint).toContain('supabase/migrations');
@@ -91,7 +93,7 @@ describe('HealthService', () => {
     process.env.SQUARE_APPLICATION_ID = 'a';
     process.env.SQUARE_LOCATION_ID = 'l';
     process.env.RESEND_API_KEY = 'k'; // FROM_EMAIL missing: email is not usable
-    const { ok, body } = await new HealthService(fakeDb(), migrations).report();
+    const { ok, body } = await healthOf(fakeDb()).report();
     expect(ok).toBe(true);
     expect(body.integrations).toEqual({
       paypal: 'not_configured',
@@ -105,8 +107,55 @@ describe('HealthService', () => {
   it('never includes secrets in its output', async () => {
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'super-secret-service-key';
     process.env.DATABASE_URL = 'postgres://user:hunter2@host/db';
-    const text = JSON.stringify((await new HealthService(fakeDb(), migrations).report()).body);
+    const text = JSON.stringify((await healthOf(fakeDb()).report()).body);
     expect(text).not.toContain('super-secret-service-key');
     expect(text).not.toContain('hunter2');
+  });
+  it('reports the scheduled Square sync and the last Square webhook, without failing readiness', async () => {
+    const at = new Date(Date.now() - 90 * 60_000).toISOString();
+    const db = {
+      one: async (sql: string) => (sql.includes('webhook_events') ? { at } : { ok: 1 }),
+      many: async () => TABLES_PRESENT,
+    } as unknown as Db;
+    process.env.SQUARE_SYNC_INTERVAL_MINUTES = '5';
+    const { ok, body } = await healthOf(db).report();
+    expect(ok).toBe(true);
+    expect(body.checks.squareStock).toEqual({
+      ok: true,
+      syncIntervalMinutes: 5,
+      lastWebhookAt: at,
+      lastWebhookAgeMinutes: 90,
+    });
+  });
+
+  it('warns in plain words when the live site has the scheduled Square sync off', async () => {
+    process.env.NODE_ENV = 'production';
+    delete process.env.APP_ENV;
+    delete process.env.AUTH_DEV_LOGIN;
+    process.env.SQUARE_SYNC_INTERVAL_MINUTES = '0';
+    const db = {
+      one: async (sql: string) => (sql.includes('webhook_events') ? { at: null } : { ok: 1 }),
+      many: async () => TABLES_PRESENT,
+    } as unknown as Db;
+    const check = await new SquareFreshnessService(db).report();
+    expect(check).toMatchObject({
+      ok: false,
+      syncIntervalMinutes: 0,
+      lastWebhookAt: null,
+      lastWebhookAgeMinutes: null,
+    });
+    expect(check.warning).toContain('SQUARE_SYNC_INTERVAL_MINUTES');
+    expect(check.warning).toContain('No Square webhook has arrived yet');
+
+    process.env.APP_ENV = 'staging'; // staging takes no real sales: no warning there
+    expect((await new SquareFreshnessService(db).report()).warning).toBeUndefined();
+  });
+
+  it('reports the Square check as unavailable when the database is down', async () => {
+    const down = Object.assign(new Error('connect ENOTFOUND db.example.com'), {
+      code: 'ENOTFOUND',
+    });
+    const { body } = await healthOf(fakeDb(down)).report();
+    expect(body.checks.squareStock).toEqual({ ok: false, error: 'database_unavailable' });
   });
 });
