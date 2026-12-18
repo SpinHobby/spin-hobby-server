@@ -2,6 +2,7 @@ import { Expose, Transform } from 'class-transformer';
 import { AppError } from '../../../common/errors.js';
 import { EmailAddress, Rule } from '../../../common/validation/decorators.js';
 import type { QuoteInput } from '../../orders/quote.service.js';
+import { parseSource, type VisitSource } from '../../analytics/source.js';
 import { cartRequest } from './quote-request.dto.js';
 
 /** A billing or shipping address: any object is accepted and stored as sent. */
@@ -33,4 +34,12 @@ export class CheckoutIntentDto {
   /** Shipping address, same shape as billing. */
   @Rule(address)
   shipping!: Record<string, unknown>;
+
+  /**
+   * Where the visit came from, `{ source, medium, campaign, landing }`, kept with the order for the owner's source report.
+   * Optional: older websites and browsers that ask not to be tracked send none. Unknown sources become `other`, and an unsafe
+   * campaign or medium is dropped rather than refusing the checkout.
+   */
+  @Rule((v) => parseSource(v))
+  source: VisitSource | null = null;
 }

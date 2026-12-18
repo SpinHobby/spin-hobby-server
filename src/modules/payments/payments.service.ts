@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import type { AppUser } from '../auth/auth.service.js';
 import type { QuoteInput } from '../orders/quote.service.js';
 import { AppError } from '../../common/errors.js';
@@ -11,6 +11,8 @@ import { SAMPLE_PREFIX } from '../sample/catalog.js';
 import { SquareHttpClient } from '../../integrations/square/square-http.client.js';
 import { squareLocationId } from '../../config/square.config.js';
 import { testPaymentsActive } from './test-payments.js';
+import { AnalyticsService } from '../analytics/analytics.service.js';
+import type { VisitSource } from '../analytics/source.js';
 
 export interface PaymentStarted {
   orderId: number;
@@ -32,18 +34,25 @@ const alreadyPaid = (order: Pick<OrderRow, 'status'>) =>
 /** Talks to PayPal and Square on behalf of an order; OrdersService records what happened. */
 @Injectable()
 export class PaymentsService {
+  private readonly logger = new Logger(PaymentsService.name);
+
   constructor(
     private readonly db: Db,
     private readonly orders: OrdersService,
     private readonly paypal: PayPalClient,
     private readonly square: SquareHttpClient,
+    private readonly analytics: AnalyticsService,
   ) {}
 
-  /** Creates the order (holding its stock) and prepares it for the store's active provider. */
+  /**
+   * Creates the order (holding its stock) and prepares it for the store's active provider. `source` is where the shopper's
+   * visit came from (the website sends it unless the browser asks not to be tracked), kept for the owner's source report.
+   */
   async start(
     input: QuoteInput,
     details: OrderDetails,
     user: AppUser | null,
+    source: VisitSource | null = null,
   ): Promise<PaymentStarted> {
     const created = await this.orders.createFromQuote(input, details, user);
     if ('changed' in created) {
@@ -55,6 +64,11 @@ export class PaymentsService {
       );
     }
     const { order, quote } = created;
+    // measurement only: a failure to save the source must never stop a shopper paying
+    if (source)
+      await this.analytics.recordOrderSource(order.id, source).catch((e: Error) => {
+        this.logger.warn(`Could not save order ${order.id}'s visit source: ${e.message}`);
+      });
     // a local copy with no payment keys: the order waits for a test payment instead of PayPal or Square
     if (testPaymentsActive(order.provider))
       return {

@@ -49,6 +49,7 @@ export class CheckoutController {
       dto.quote,
       { email: dto.email, billing: dto.billing, shipping: dto.shipping },
       user,
+      dto.source,
     );
     return { success: true, ...started };
   }

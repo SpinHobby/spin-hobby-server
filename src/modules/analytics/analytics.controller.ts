@@ -4,7 +4,9 @@ import { AppError } from '../../common/errors.js';
 import { RateLimit } from '../../common/guards/rate-limit.guard.js';
 import { Access } from '../auth/access.js';
 import { AnalyticsService } from './analytics.service.js';
+import { SourceReportQuery } from './dto/source-report.dto.js';
 import { parseEvents } from './events.js';
+import { parseSource } from './source.js';
 
 const text = (v: unknown, max: number) =>
   typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null;
@@ -15,7 +17,11 @@ const text = (v: unknown, max: number) =>
 export class AnalyticsController {
   constructor(private readonly analytics: AnalyticsService) {}
 
-  /** A batch of shopping steps from one page: `{ events: [{ name: "product_view", productId }] }` (at most 20; names the server does not know are dropped, the rest still count). */
+  /**
+   * A batch of shopping steps from one page: `{ events: [{ name: "product_view", productId }], source? }` (at most 20; names the
+   * server does not know are dropped, the rest still count). `source` is where the visit came from, `{ source, medium, campaign,
+   * landing }` (see source.ts); without it (an older website) the steps count under 'unknown'.
+   */
   @Post('analytics/events')
   @HttpCode(204)
   @Access('public')
@@ -25,7 +31,8 @@ export class AnalyticsController {
     if (!Array.isArray(list) || list.length < 1 || list.length > 20)
       throw new AppError('Send 1 to 20 events.');
     const events = parseEvents(list);
-    if (events.length) await this.analytics.record(events);
+    if (events.length)
+      await this.analytics.record(events, parseSource((body as { source?: unknown }).source));
   }
 
   /** An error a shopper's browser ran into: `{ message, stack?, page?, release? }`. */
@@ -50,5 +57,12 @@ export class AnalyticsController {
   @Access('staff')
   async summary(@Query('days') days?: string) {
     return { success: true, ...(await this.analytics.summary(days ? Number(days) : 30)) };
+  }
+
+  /** Where sales come from, for the owner: steps, paid orders and revenue by source, campaign and landing page over `days`. */
+  @Get('admin/analytics/sources')
+  @Access('owner')
+  async sources(@Query() query: SourceReportQuery) {
+    return { success: true, ...(await this.analytics.sourceReport(query.days)) };
   }
 }
