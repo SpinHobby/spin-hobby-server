@@ -26,6 +26,7 @@ import {
 } from '../../config/email.config.js';
 import { EmailQuotaService, type EmailKind } from './email-quota.service.js';
 import { EMAIL_COLORS, emailButton, emailLayout, trackingUrl } from './layout.js';
+import { tagEmailLinks, type EmailMedium } from './utm.js';
 
 const money = (cents: unknown) =>
   `${Number(cents) < 0 ? '-' : ''}$${(Math.abs(Number(cents)) / 100).toFixed(2)}`;
@@ -44,6 +45,8 @@ const preheaderOf = (html: string) =>
     .trim()
     .slice(0, 120);
 const site = () => storefrontUrl().replace(/\/$/, '');
+/** The email's links to the website, tagged with utm_source=email and the kind of email (see utm.ts). */
+const tagged = (medium: EmailMedium, html: string) => tagEmailLinks(html, site(), medium);
 /**
  * Official mascot art for emails, centred: the web copies in the website's public/assets/mascot (originals in
  * SpinHobby/official-assets). Official art only, never generated pictures.
@@ -308,14 +311,15 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
 
   /** "It's back": the product's photo, name and price when it's on the shop, and a button straight to it. */
   restockHtml(productName: string, product?: StorefrontProductRow | null) {
-    return (
+    return tagged(
+      'restock',
       `<p><strong>${escape(productName)}</strong> is back in stock at Spin Hobby. Restocks can sell out again quickly.</p>` +
-      (product ? `<table style="border-collapse:collapse">${productRow(product)}</table>` : '') +
-      emailButton(
-        product ? productUrl(product) : site(),
-        product ? 'View the product' : 'Shop now',
-      ) +
-      `<p style="font-size:12px">You asked us to tell you when this came back. This was a one-time alert.</p>`
+        (product ? `<table style="border-collapse:collapse">${productRow(product)}</table>` : '') +
+        emailButton(
+          product ? productUrl(product) : site(),
+          product ? 'View the product' : 'Shop now',
+        ) +
+        `<p style="font-size:12px">You asked us to tell you when this came back. This was a one-time alert.</p>`,
     );
   }
 
@@ -328,32 +332,35 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   ) {
     const note = message ? `<p>${escape(message)}</p>` : '';
     if (!found)
-      return (
+      return tagged(
+        'request',
         `<p>You asked us to find <strong>${escape(productName)}</strong>. We looked, and we could not find one this time.</p>` +
-        note +
-        emailButton(site(), "See what's new") +
-        `<p style="font-size:12px">You asked us about this item on Spin Hobby. This is the only email about it.</p>`
+          note +
+          emailButton(site(), "See what's new") +
+          `<p style="font-size:12px">You asked us about this item on Spin Hobby. This is the only email about it.</p>`,
       );
-    return (
+    return tagged(
+      'request',
       `<p>You asked us to find <strong>${escape(productName)}</strong>. We have one.</p>` +
-      note +
-      (listing ? `<table style="border-collapse:collapse">${productRow(listing)}</table>` : '') +
-      emailButton(listing ? productUrl(listing) : site(), listing ? 'View it' : 'Shop now') +
-      `<p style="font-size:12px">It is not held for you: the first to check out gets it. You asked us about this item on Spin Hobby; this is the only email about it.</p>`
+        note +
+        (listing ? `<table style="border-collapse:collapse">${productRow(listing)}</table>` : '') +
+        emailButton(listing ? productUrl(listing) : site(), listing ? 'View it' : 'Shop now') +
+        `<p style="font-size:12px">It is not held for you: the first to check out gets it. You asked us about this item on Spin Hobby; this is the only email about it.</p>`,
     );
   }
 
   /** "You left something in your cart": the items still for sale, a link that opens the same cart again, and a stop link. */
   cartReminderHtml(items: { product: StorefrontProductRow; quantity: number }[], token: string) {
-    return (
+    return tagged(
+      'reminder',
       `<p>You left these in your Spin Hobby cart. They're still here, but popular items and pre-orders can go fast.</p>` +
-      `<table style="border-collapse:collapse">${items.map((i) => productRow(i.product, i.quantity)).join('')}</table>` +
-      emailButton(`${site()}/checkout?restore=${token}`, 'Finish checking out') +
-      optInFooter(
-        "You're getting this one reminder because you asked for it at checkout.",
-        `${api()}/reminders/stop?token=${token}`,
-        'Stop cart reminders',
-      )
+        `<table style="border-collapse:collapse">${items.map((i) => productRow(i.product, i.quantity)).join('')}</table>` +
+        emailButton(`${site()}/checkout?restore=${token}`, 'Finish checking out') +
+        optInFooter(
+          "You're getting this one reminder because you asked for it at checkout.",
+          `${api()}/reminders/stop?token=${token}`,
+          'Stop cart reminders',
+        ),
     );
   }
 
@@ -369,9 +376,10 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const row = (i: { id: string; name: string; imageUrl: string | null }) => {
       const slug = slugify(i.name);
       const url = `${site()}/product/${encodeURIComponent(i.id.toLowerCase())}${slug ? `/${slug}` : ''}#reviews`;
-      return (
+      return tagged(
+        'review',
         `<tr><td style="padding:6px 12px 6px 0">${i.imageUrl ? `<img src="${escape(i.imageUrl)}" alt="" width="64" height="64" style="object-fit:contain">` : ''}</td>` +
-        `<td style="padding:6px 0">${escape(i.name)}<br><a href="${escape(url)}">Write a review</a></td></tr>`
+          `<td style="padding:6px 0">${escape(i.name)}<br><a href="${escape(url)}">Write a review</a></td></tr>`,
       );
     };
     return (
@@ -393,16 +401,17 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
    * new and a stop link. No discount, no points: only what is on the shelf.
    */
   winBackHtml(products: StorefrontProductRow[], token: string) {
-    return (
+    return tagged(
+      'win_back',
       `<p>It's been a while since your last Spin Hobby order, so here are a few things that came in since then and are in stock now.</p>` +
-      `<table style="border-collapse:collapse">${products.map((p) => productRow(p)).join('')}</table>` +
-      `<p>Most of what we sell is one of a kind, so what's here today may be gone next week.</p>` +
-      emailButton(`${site()}/new-arrivals`, 'See everything new') +
-      optInFooter(
-        "You're getting this because you bought from Spin Hobby in the past two years. We send it at most once a year.",
-        `${api()}/win-back/stop?token=${token}`,
-        'Stop emails like this',
-      )
+        `<table style="border-collapse:collapse">${products.map((p) => productRow(p)).join('')}</table>` +
+        `<p>Most of what we sell is one of a kind, so what's here today may be gone next week.</p>` +
+        emailButton(`${site()}/new-arrivals`, 'See everything new') +
+        optInFooter(
+          "You're getting this because you bought from Spin Hobby in the past two years. We send it at most once a year.",
+          `${api()}/win-back/stop?token=${token}`,
+          'Stop emails like this',
+        ),
     );
   }
 
@@ -425,14 +434,15 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
           `<a href="${escape(`${api()}/follows/stop?token=${f.token}`)}">Stop news about ${escape(f.name)}</a>`,
       )
       .join(' · ');
-    return (
+    return tagged(
+      'preorder_news',
       (follows.some((f) => f.kind === 'all')
         ? `<p>New pre-order${products.length === 1 ? '' : 's'} at Spin Hobby:</p>`
         : `<p>New pre-order${products.length === 1 ? '' : 's'} at Spin Hobby from what you follow:</p>`) +
-      `<table style="border-collapse:collapse">${rows}</table>` +
-      `<p>Pre-orders are reserved now and ship on release.</p>` +
-      emailButton(`${site()}/pre-orders`, 'See all pre-orders') +
-      `<p style="font-size:12px">You're getting this because you asked for news about ${follows.map((f) => escape(f.name)).join(', ')}. ${stops}. ${senderLine()}</p>`
+        `<table style="border-collapse:collapse">${rows}</table>` +
+        `<p>Pre-orders are reserved now and ship on release.</p>` +
+        emailButton(`${site()}/pre-orders`, 'See all pre-orders') +
+        `<p style="font-size:12px">You're getting this because you asked for news about ${follows.map((f) => escape(f.name)).join(', ')}. ${stops}. ${senderLine()}</p>`,
     );
   }
 
@@ -491,7 +501,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       `<p style="font-size:12px;color:${C.muted};margin-top:20px">You're getting this one-time email because you just made an account at Spin Hobby. Questions? Just reply, a real person will answer.</p>`;
     return {
       subject: name ? `Welcome to Spin Hobby, ${firstName!.trim()}!` : 'Welcome to Spin Hobby!',
-      html,
+      html: tagged('welcome', html),
     };
   }
 
@@ -508,13 +518,14 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
 
   shippedHtml(orderId: number, carrier: string | null, tracking: string) {
     const track = trackingUrl(carrier, tracking);
-    return (
+    return tagged(
+      'shipped',
       mascotImage('clover.png', '', 110) +
-      doodleDivider() +
-      `<p>Good news! Your Spin Hobby order <strong>#${orderId}</strong> is on its way.</p>` +
-      `<p>${doodle('sparkle', 18)}&nbsp; ${carrier ? `${escape(carrier)} tracking` : 'Tracking'}: <strong>${escape(tracking)}</strong></p>` +
-      (track ? emailButton(track, 'Track your package') : statusLink(orderId)) +
-      `<p>Questions? Reply to this email with your order number.</p>`
+        doodleDivider() +
+        `<p>Good news! Your Spin Hobby order <strong>#${orderId}</strong> is on its way.</p>` +
+        `<p>${doodle('sparkle', 18)}&nbsp; ${carrier ? `${escape(carrier)} tracking` : 'Tracking'}: <strong>${escape(tracking)}</strong></p>` +
+        (track ? emailButton(track, 'Track your package') : statusLink(orderId)) +
+        `<p>Questions? Reply to this email with your order number.</p>`,
     );
   }
 
@@ -562,22 +573,23 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       handling.days_min === handling.days_max
         ? `${handling.days_min}`
         : `${handling.days_min}–${handling.days_max}`;
-    return (
+    return tagged(
+      'order',
       mascotImage('clover-thank-you.png', 'Thank you!', 140) +
-      doodleDivider() +
-      `<p>Thanks for your order! We've received your payment for order <strong>#${escape(order.id)}</strong>.</p>` +
-      `<table style="border-collapse:collapse">${rows}${total('Subtotal', order.subtotal_cents)}${Number(order.discount_cents) ? total(`Discount${order.discount_code ? ` (${escape(order.discount_code)})` : ''}`, -Number(order.discount_cents)) : ''}${total(`Shipping (${order.shipping_carrier ? escape(`${order.shipping_carrier} ${order.shipping_service ?? ''}`.trim()) : order.shipping_method === 'express' ? 'express' : 'standard'})`, order.shipping_cents)}` +
-      `${total('Tax', order.tax_cents)}${total('Total (CAD)', order.total_cents, true)}</table>` +
-      (address
-        ? `<p>${doodle('heart-red', 16)}&nbsp; <strong>Shipping to</strong><br>${address}</p>`
-        : '') +
-      `<p>We'll pack your order within ${handling_} business days and email you tracking once it ships.</p>` +
-      (hasPreorder
-        ? `<p>Your pre-order items ship when they arrive from the manufacturer; we'll let you know as soon as we have a date.</p>`
-        : '') +
-      statusLink(Number(order.id)) +
-      communityBox() +
-      `<p>Questions? Reply to this email with your order number.</p><p><a href="${escape(site)}">Back to Spin Hobby</a></p>`
+        doodleDivider() +
+        `<p>Thanks for your order! We've received your payment for order <strong>#${escape(order.id)}</strong>.</p>` +
+        `<table style="border-collapse:collapse">${rows}${total('Subtotal', order.subtotal_cents)}${Number(order.discount_cents) ? total(`Discount${order.discount_code ? ` (${escape(order.discount_code)})` : ''}`, -Number(order.discount_cents)) : ''}${total(`Shipping (${order.shipping_carrier ? escape(`${order.shipping_carrier} ${order.shipping_service ?? ''}`.trim()) : order.shipping_method === 'express' ? 'express' : 'standard'})`, order.shipping_cents)}` +
+        `${total('Tax', order.tax_cents)}${total('Total (CAD)', order.total_cents, true)}</table>` +
+        (address
+          ? `<p>${doodle('heart-red', 16)}&nbsp; <strong>Shipping to</strong><br>${address}</p>`
+          : '') +
+        `<p>We'll pack your order within ${handling_} business days and email you tracking once it ships.</p>` +
+        (hasPreorder
+          ? `<p>Your pre-order items ship when they arrive from the manufacturer; we'll let you know as soon as we have a date.</p>`
+          : '') +
+        statusLink(Number(order.id)) +
+        communityBox() +
+        `<p>Questions? Reply to this email with your order number.</p><p><a href="${escape(site)}">Back to Spin Hobby</a></p>`,
     );
   }
 }
