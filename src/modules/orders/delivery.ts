@@ -20,6 +20,10 @@ export const PICKUP_OFF_MESSAGE =
 export const PICKUP_PREORDER_MESSAGE =
   'Pre-order items ship when they are released, so they cannot be picked up. Please choose a shipping option.';
 
+/** The ship step refuses a pickup order: staff hand it over with the pickup steps instead. */
+export const PICKUP_NOT_SHIPPED_MESSAGE =
+  'This order is picked up in Calgary: use Ready for pickup, then Picked up.';
+
 export const GIFT_MESSAGE_MAX = 200;
 
 /** The delivery and gift columns of an order (not in rows.ts's OrderRow yet; `select *` returns them). */
