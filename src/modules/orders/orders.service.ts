@@ -103,15 +103,18 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       const code = input.discountCode?.trim() ? normalizeCode(input.discountCode) : null;
       if (code)
         await this.db.exec('select pg_advisory_xact_lock(hashtext($1))', [`code:${code}`], tx);
-      // The same signed-in buyer checking out again: their earlier unpaid checkouts for these items were left behind (the browser
-      // closed, a 3-D Secure step abandoned) and must not block them. One whose charge was already asked for is never touched.
+      // The same signed-in buyer checking out again: their earlier unpaid checkouts for these items, or carrying the same code (a
+      // single-use points code they then changed their cart around), were left behind (the browser closed, a 3-D Secure step or the
+      // PayPal window abandoned) and must not block them. One whose charge was already asked for is never touched.
       if (user) {
         const mine = await this.db.many<Pick<OrderRow, 'id'>>(
-          `select distinct o.id from public.orders o
-             join public.order_items oi on oi.order_id = o.id
-            where o.user_id = $1 and o.status = 'pending' and oi.square_variation_id = any($2::text[])
-              and o.provider_metadata ->> 'capture_started_at' is null`,
-          [user.id, variationIds],
+          `select o.id from public.orders o
+            where o.user_id = $1 and o.status = 'pending'
+              and o.provider_metadata ->> 'capture_started_at' is null
+              and (o.discount_code = $3
+                   or exists (select 1 from public.order_items oi
+                               where oi.order_id = o.id and oi.square_variation_id = any($2::text[])))`,
+          [user.id, variationIds, code],
           tx,
         );
         await this.cancelPending(

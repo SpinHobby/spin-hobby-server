@@ -115,6 +115,8 @@ const square = (...payments: (() => unknown)[]) => {
 };
 const paymentCalls = (mock: ReturnType<typeof mockFetch>) =>
   mock.calls.filter((c) => c.url.endsWith('/v2/payments'));
+const oneOff = (id: string, stock = 1) =>
+  seedProduct(pglite, { id, name: `One-off ${id}`, category: 'Figures', priceCents: 5000, stock });
 
 beforeAll(async () => {
   Object.assign(process.env, {
@@ -473,5 +475,24 @@ describe('a code with one use', () => {
     });
     expect(await usesOf('ONCE-D')).toBe(1);
     expect(await events(late)).toEqual(['created', 'expired', 'code_over_limit', 'paid']);
+  });
+});
+
+describe('review fixes', () => {
+  it("replaces the same buyer's open checkout that holds their code, even for a different item, but never another buyer's", async () => {
+    await addCode('PTS-R1', 1);
+    await oneOff('R1A');
+    await oneOff('R1B');
+    await oneOff('R1C');
+    // Aki starts a checkout with their single-use points code, closes the window, and checks out another item with it
+    const first = await intent('R1A_V', { auth: aki.auth, code: 'PTS-R1' }).expect(200);
+    const second = await intent('R1B_V', { auth: aki.auth, code: 'PTS-R1' }).expect(200);
+    expect(await discountOf(second.body.orderId)).toBe(500);
+    expect((await order(first.body.orderId)).status).toBe('cancelled');
+    expect(await events(first.body.orderId)).toEqual(['created', 'superseded']);
+    // Ben typing the same code does not replace Aki's checkout: he is told it is used up
+    const other = await intent('R1C_V', { auth: ben.auth, code: 'PTS-R1' }).expect(409);
+    expect(other.body.quote.discountMessage).toBe('That code has been used up.');
+    expect((await order(second.body.orderId)).status).toBe('pending');
   });
 });
