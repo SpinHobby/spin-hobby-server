@@ -13,6 +13,7 @@ import {
 import { isManualId } from '../../catalog/manual-id.js';
 import { OrdersService } from '../../orders/orders.service.js';
 import { RewardsService } from '../../rewards/rewards.service.js';
+import { testPaymentsActive } from '../../payments/test-payments.js';
 import { SAMPLE_PREFIX } from '../../sample/catalog.js';
 import { AdminLog } from '../admin-log.service.js';
 import type { CancelOrderDto, RefundOrderDto } from './dto/orders.dto.js';
@@ -88,10 +89,13 @@ const counted = (refunds: RefundRow[]) =>
   refunds.filter((r) => r.status !== 'failed').reduce((sum, r) => sum + r.amount_cents, 0);
 
 /**
- * The provider said no for certain (a 4xx answer other than a timeout or rate limit), so no money moved and the refund can be let go.
- * Anything else (a network error, a 5xx) leaves the outcome unknown, so the refund stays pending and counts against what is left.
+ * The provider said no for certain (a 4xx answer other than a timeout or rate limit), or was never asked (no keys: our client's own
+ * 503), so no money moved and the refund can be let go. Anything else (a network error, a 5xx) leaves the outcome unknown, so the
+ * refund stays pending and counts against what is left.
  */
 const definitelyRefused = (error: unknown) => {
+  if (error instanceof AppError && !(error instanceof SquareRequestError) && error.status === 503)
+    return true;
   const status =
     error instanceof SquareRequestError
       ? error.httpStatus
@@ -294,6 +298,9 @@ export class OrderRefundsService {
    * outcome keeps it pending, to be finished by the next request for this order.
    */
   private async ask(order: Order, refund: RefundRow) {
+    // a test payment on a local copy with no payment keys (PaymentsService.captureTest) moved no money, so its refund moves none either
+    if (order.provider_payment_id === `test-${order.id}` && testPaymentsActive(order.provider))
+      return;
     const key = `spin-hobby-refund-${order.id}-n${refund.seq}`;
     try {
       if (order.provider === 'paypal') {
