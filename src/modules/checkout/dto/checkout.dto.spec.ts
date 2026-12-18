@@ -155,7 +155,17 @@ describe('CheckoutIntentDto', () => {
 });
 
 describe('pickup and gift fields', () => {
-  const buyer = { email: 'fan@example.com', billing: {}, shipping: {} };
+  // a shipped cart's addresses must be complete (checkout-truth's address check)
+  const toronto = {
+    firstName: 'Hana',
+    lastName: 'Sato',
+    address1: '1 Yonge St',
+    city: 'Toronto',
+    province: 'ON',
+    postalCode: 'M5E 1W7',
+    country: 'CA',
+  };
+  const buyer = { email: 'fan@example.com', billing: toronto, shipping: toronto };
 
   it('a cart is shipped unless it asks for pickup', async () => {
     expect(((await body(QuoteRequestDto, cart)) as QuoteRequestDto).delivery).toBe('ship');
