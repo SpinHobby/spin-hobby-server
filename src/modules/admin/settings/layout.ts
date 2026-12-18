@@ -1,5 +1,6 @@
 import { AppError } from '../../../common/errors.js';
 import { findsBlocksEnabled } from '../../../config/app.config.js';
+import { announcement, type Announcement } from './announcement.js';
 
 /** The homepage's blocks, top to bottom by default. `shop` is the product grid, which is never hidden. */
 export const LAYOUT_SECTIONS = [
@@ -46,6 +47,8 @@ export interface StorefrontLayout {
   announcementBar: boolean;
   /** The header logo: the original badge picture, or a clean wordmark (the mascot and "Spin Hobby" in the heading font). */
   logo: (typeof LOGOS)[number];
+  /** The owner's own message for the top bar, with its dates and an optional countdown (announcement.ts); null: none. */
+  announcement: Announcement | null;
 }
 
 export const DEFAULT_LAYOUT: StorefrontLayout = {
@@ -57,6 +60,7 @@ export const DEFAULT_LAYOUT: StorefrontLayout = {
   width: 'standard',
   announcementBar: true,
   logo: 'badge',
+  announcement: null,
 };
 
 function pick<T>(field: string, allowed: readonly T[], value: unknown, fallback: T): T {
@@ -100,6 +104,7 @@ export function storefrontLayout(value: unknown): StorefrontLayout {
     width: pick('width', WIDTHS, v.width, DEFAULT_LAYOUT.width),
     announcementBar: v.announcementBar ?? DEFAULT_LAYOUT.announcementBar,
     logo: pick('logo', LOGOS, v.logo, DEFAULT_LAYOUT.logo),
+    announcement: announcement(v.announcement),
   };
 }
 
