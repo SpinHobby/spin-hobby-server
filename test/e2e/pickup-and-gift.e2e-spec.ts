@@ -206,6 +206,26 @@ describe('a pickup quote and order are priced on the server', () => {
       country: 'CA',
     });
     expect(res.body.amountCents).toBe(4095);
+    // the billing address the buyer typed is kept
+    const billing = (
+      await pglite.query<{ billing_address: Record<string, unknown> }>(
+        'select billing_address from public.orders where id = $1',
+        [res.body.orderId],
+      )
+    ).rows[0].billing_address;
+    expect(billing).toMatchObject({ address1: '1 Yonge St', city: 'Toronto' });
+    // with none (the pickup form asks for none), the collector stands for it
+    const bare = await intent({
+      shipping: { firstName: 'Hana', lastName: 'Sato', phone: '+1 403-555-0100' },
+      billing: { firstName: 'Hana', lastName: 'Sato', phone: '+1 403-555-0100' },
+    }).expect(200);
+    const bareRow = (
+      await pglite.query<{ billing_address: Record<string, unknown> }>(
+        'select billing_address from public.orders where id = $1',
+        [bare.body.orderId],
+      )
+    ).rows[0];
+    expect(bareRow.billing_address).toEqual(order.shipping_address);
   });
 
   it('needs the name and phone of whoever collects it', async () => {
