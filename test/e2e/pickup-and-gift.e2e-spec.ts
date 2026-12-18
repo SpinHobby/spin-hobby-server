@@ -471,6 +471,26 @@ describe('staff mark a pickup order ready, then picked up', () => {
     const dash = await http.get('/admin/dashboard').set('Authorization', staff.auth).expect(200);
     expect((dash.body.toShipList as { id: number }[]).map((o) => o.id)).not.toContain(orderId);
   });
+
+  it("the guest's order status says pickup and shows the handover", async () => {
+    const { orderId } = await paidPickup();
+    await http
+      .post(`/admin/orders/${orderId}/picked-up`)
+      .set('Authorization', staff.auth)
+      .expect(200);
+    const lookup = await http
+      .get('/orders/lookup')
+      .query({ order: orderId, email: BUYER })
+      .expect(200);
+    expect(lookup.body.order).toMatchObject({
+      delivery: 'pickup',
+      status: 'shipped',
+      trackingNumber: null,
+    });
+    expect((lookup.body.order.events as { type: string }[]).map((e) => e.type)).toEqual(
+      expect.arrayContaining(['paid', 'picked_up']),
+    );
+  });
 });
 
 describe('the gift note and tick', () => {
