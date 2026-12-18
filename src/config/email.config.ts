@@ -77,3 +77,13 @@ export const emailSignupEnabled = () => {
   const v = env('EMAIL_SIGNUP');
   return v ? v === 'on' : !isProduction() || isStaging();
 };
+
+/**
+ * At most this many email-list confirmation emails a day, from every sender together (`MAILING_LIST_DAILY_CONFIRMS`, default 30; 0 sends
+ * none). Past it, asking to join still gets the usual answer, so a bot filling the form with made-up addresses cannot use up Resend's
+ * daily limit, which order emails and sign-in codes share.
+ */
+export const mailingListDailyConfirms = () => {
+  const n = envNumber('MAILING_LIST_DAILY_CONFIRMS', 30);
+  return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 30;
+};

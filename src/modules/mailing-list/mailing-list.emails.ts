@@ -13,22 +13,21 @@ export const stopUrl = (stopToken: string) => `${api()}/mailing-list/stop?token=
 /**
  * Every email to the list ends with this: why they get it, a one-click unsubscribe link and who sent it (Canada's anti-spam law). The
  * link is on the API (`/mailing-list/stop`), so the mail app's own Unsubscribe button works too (`unsubscribeHeaders`); opened in a
- * browser it goes on to the website's page, which asks before unsubscribing. A later broadcast email must end with this too.
+ * browser it shows a small page on the API that asks first, which works even when the website is down or its sign-up is switched
+ * off. A later broadcast email must end with this too.
  */
 export const listFooter = (stopToken: string, why: string) =>
   `<p style="font-size:12px">${why} <a href="${escape(stopUrl(stopToken))}">Unsubscribe</a>. ${senderLine()}</p>`;
 
-/** The double opt-in email: nothing is sent to the list until its button is used. */
-export function confirmEmail(
-  firstName: string | null,
-  confirmToken: string,
-  stopToken: string,
-  days: number,
-) {
+/**
+ * The double opt-in email: nothing is sent to the list until its button is used. It goes to whatever address was typed, so it carries
+ * nothing else that was typed (no first name): the form cannot be used to send a stranger words of someone else's choosing.
+ */
+export function confirmEmail(confirmToken: string, stopToken: string, days: number) {
   return {
     subject: 'Confirm your Spin Hobby email sign-up',
     html:
-      `<p>${firstName ? `Hi ${escape(firstName)},` : 'Hi,'}</p>` +
+      `<p>Hi,</p>` +
       `<p>Someone, hopefully you, asked for emails about new arrivals, restocks and sales from Spin Hobby at this address.</p>` +
       `<p>Please confirm. You won't get any of these emails until you do.</p>` +
       emailButton(confirmUrl(confirmToken), 'Yes, sign me up') +

@@ -7,14 +7,18 @@ export class JoinMailingListDto {
   @EmailAddress()
   email!: string;
 
-  /** Optional, for "Hi Hana" in the emails: up to 60 characters. */
+  /** Optional, for "Thanks, Hana!" in the welcome email after confirming (never in the confirmation email): up to 60 characters. */
   @Rule((v) => {
     if (v === undefined || v === null || v === '') return null;
-    if (typeof v !== 'string' || v.trim().length > 60)
-      throw new AppError('First name: up to 60 characters.');
+    if (typeof v !== 'string') throw new AppError('First name must be text.');
+    if (v.trim().length > 60) throw new AppError('First name: up to 60 characters.');
     return v.trim() || null;
   })
   firstName!: string | null;
+
+  /** The form's hidden field ("website"), left empty by people and filled in by bots: anything in it and nothing is sent. */
+  @Rule((v) => v !== undefined && v !== null && v !== '')
+  website!: boolean;
 
   /** Where the form was shown: footer, home, product, sold-out, account or convention. */
   @Rule((v) => {

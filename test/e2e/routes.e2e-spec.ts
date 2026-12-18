@@ -325,7 +325,7 @@ const EXPECTED: string[] = [
   'POST /gleamshelf/updates/usage [public] limit 10/3600s',
   'POST /mailing-list [public] limit 5/600s',
   'POST /mailing-list/confirm [public] limit 20/600s',
-  'POST /mailing-list/stop [public] limit 20/60s',
+  'POST /mailing-list/stop [public] limit 120/60s',
   'POST /paypal/capture [public] limit 20/60s',
   'POST /reminders/stop [public] limit 20/60s',
   'POST /requests [public] limit 10/600s',

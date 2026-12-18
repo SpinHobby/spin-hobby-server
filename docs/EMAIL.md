@@ -97,7 +97,10 @@ The website's footer has a small sign-up (behind its `emailSignup` flag). It is 
 - **Asking to join** (`POST /mailing-list`: email, optional first name, where the form was shown, the version of the words it showed)
   makes a `pending` row and sends one email, "Confirm your Spin Hobby email sign-up". Nobody is on the list until they use its link.
   The answer is the same whatever the address's state, so the form never tells a stranger who is on the list; an address already on
-  the list gets no email. Limits: 5 asks per 10 minutes per sender, and at most 3 confirmation emails a day per address.
+  the list gets no email. Limits: 5 asks per 10 minutes per sender, at most 3 confirmation emails a day per address and
+  `MAILING_LIST_DAILY_CONFIRMS` (default 30) a day in all, so a bot cannot use up Resend's daily limit; the form's hidden `website`
+  field, filled in only by bots, sends nothing. Past any of these the answer is still the same. The confirmation email is sent as
+  news (it waits behind sign-in codes and order emails near the limit) and carries nothing typed into the form but the address.
 - **The words of consent** come from the server (`GET /mailing-list`, `consent.ts`), so the website shows exactly what is stored. Each
   row keeps when (`requested_at`, `confirmed_at`), where (`source`: footer, home, ...) and the exact words with their version
   (`consent_text`, `consent_version`: the version changes by itself whenever the words do, including when `SHOP_MAILING_ADDRESS` is set).
@@ -106,9 +109,9 @@ The website's footer has a small sign-up (behind its `emailSignup` flag). It is 
   "You're on the Spin Hobby list" email.
 - **Every email to the list** (the confirmation included) ends with `listFooter`: why they get it, an Unsubscribe link and the
   sender line (name, mailing address or "Canada", site), and is sent with the one-click `List-Unsubscribe` headers. The link
-  (`/mailing-list/stop`) opened in a browser goes on to the website's `/email/unsubscribe` page, which asks first; a POST to it (that
-  page's button, or the mail app's own button) unsubscribes at once. Unsubscribing also adds the address to `marketing_stops` (no
-  win-back email). Joining again later starts a new `pending` and needs the new link.
+  (`/mailing-list/stop`) opened in a browser shows a small page on the API that asks first (like the other stop links, so it works
+  even when the website is down or its sign-up is off); a POST to it (the mail app's own button) unsubscribes at once. Unsubscribing
+  also adds the address to `marketing_stops` (no win-back email). Joining again later starts a new `pending` and needs the new link.
 - **The owner** sees the counts (confirmed, waiting, unsubscribed, by where they signed up) and downloads a CSV of confirmed
   subscribers in Admin > Dashboard (`GET /admin/mailing-list`, `GET /admin/mailing-list/export`, owner only). Each CSV row has its own
   unsubscribe link, to put in any email sent to them by another tool.
@@ -118,7 +121,8 @@ The website's footer has a small sign-up (behind its `emailSignup` flag). It is 
 
 Nothing sends to the list yet: there is no broadcast. A later "send to the list" must use `listFooter`, send only to `confirmed`
 rows, and fit Resend's plan (100 a day and 3,000 a month on the free plan, shared with order emails), so a list of more than a few
-dozen needs a paid plan or Resend's Broadcasts/Audiences, sent in batches.
+dozen needs a paid plan or Resend's Broadcasts/Audiences, sent in batches. The one-click `POST /mailing-list/stop` allows 120 a
+minute per sender (Gmail and Yahoo post them from a few servers); check that still holds for the list's size before a first send.
 
 ## Asking for a review
 

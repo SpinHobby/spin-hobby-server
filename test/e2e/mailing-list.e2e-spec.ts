@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { RateLimitGuard } from '../../src/common/guards/rate-limit.guard.js';
+import { RateLimitGuard, type RateLimiter } from '../../src/common/guards/rate-limit.guard.js';
+import { MailingListService } from '../../src/modules/mailing-list/mailing-list.service.js';
 import { mockFetch } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
 
@@ -17,6 +18,7 @@ beforeEach(() => {
 afterEach(() => {
   mail.restore();
   delete process.env.EMAIL_SIGNUP;
+  delete process.env.MAILING_LIST_DAILY_CONFIRMS;
 });
 
 const version = async () =>
@@ -59,7 +61,9 @@ describe('the email list (double opt-in)', () => {
     expect(emails).toHaveLength(1);
     expect(emails[0].to).toEqual(['hana@example.com']);
     expect(emails[0].subject).toBe('Confirm your Spin Hobby email sign-up');
-    expect(emails[0].html).toContain('Hi Hana,');
+    // nothing typed into the form but the address goes into this email (it reaches whatever address was typed)
+    expect(emails[0].html).toContain('<p>Hi,</p>');
+    expect(emails[0].html).not.toContain('Hana');
     expect(emails[0].html).toMatch(/\/email\/confirm\?token=/);
     // the confirmation already carries the unsubscribe link, the mail app's own button and who sent it
     expect(emails[0].html).toMatch(/\/mailing-list\/stop\?token=[0-9a-f-]{36}/);
@@ -97,7 +101,7 @@ describe('the email list (double opt-in)', () => {
   });
 
   it('the link confirms once, then sends a welcome email with the unsubscribe link', async () => {
-    await join('once@example.com');
+    await join('once@example.com', { firstName: 'Aiko' });
     const token = confirmToken(sent()[0].html);
     expect((await http.post('/mailing-list/confirm').send({ token }).expect(200)).body).toEqual({
       success: true,
@@ -105,6 +109,7 @@ describe('the email list (double opt-in)', () => {
     });
     const welcome = sent()[1];
     expect(welcome.subject).toBe("You're on the Spin Hobby list");
+    expect(welcome.html).toContain('Thanks, Aiko!');
     expect(welcome.html).toMatch(/\/mailing-list\/stop\?token=[0-9a-f-]{36}/);
     expect(welcome.headers?.['List-Unsubscribe-Post']).toBe('List-Unsubscribe=One-Click');
     expect(welcome.html).toContain('Spin Hobby, Canada');
@@ -155,12 +160,14 @@ describe('the email list (double opt-in)', () => {
       .expect(200);
     const stop = stopToken(sent()[1].html);
 
-    // the link opened in a browser goes on to the website's page, which asks first
-    const page = await http.get(`/mailing-list/stop?token=${stop}`).expect(303);
-    expect(page.headers.location).toMatch(/\/email\/unsubscribe\?token=/);
+    // the link opened in a browser: a page on the API that asks first (a mail scanner opening it unsubscribes no one)
+    const page = await http.get(`/mailing-list/stop?token=${stop}`).expect(200);
+    expect(page.headers['content-type']).toMatch(/^text\/html/);
+    expect(page.text).toContain('Unsubscribe from Spin Hobby news?');
+    expect(page.text).toContain(`?token=${stop}&amp;confirm=1`);
     expect((await row('leave@example.com'))[0].status).toBe('confirmed');
 
-    // one click (the website's button, or the mail app's own Unsubscribe button)
+    // one click (the mail app's own Unsubscribe button)
     expect((await http.post(`/mailing-list/stop?token=${stop}`).expect(200)).body.status).toBe(
       'unsubscribed',
     );
@@ -189,6 +196,27 @@ describe('the email list (double opt-in)', () => {
     expect(stopToken(sent()[3].html)).toBe(stop); // an old email's link still works
   });
 
+  it("the unsubscribe page's button unsubscribes, and works without the website", async () => {
+    await join('page@example.com');
+    await http
+      .post('/mailing-list/confirm')
+      .send({ token: confirmToken(sent()[0].html) })
+      .expect(200);
+    const stop = stopToken(sent()[1].html);
+    const done = await http.get(`/mailing-list/stop?token=${stop}&confirm=1`).expect(200);
+    expect(done.text).toContain('<h1>You&#039;re unsubscribed</h1>');
+    expect((await row('page@example.com'))[0].status).toBe('unsubscribed');
+    await http.get(`/mailing-list/stop?token=${stop}&confirm=1`).expect(200); // again: not an error
+
+    // an unknown or broken link says how else to leave the list
+    const unknown = await http
+      .get('/mailing-list/stop?token=00000000-0000-4000-8000-000000000000&confirm=1')
+      .expect(404);
+    expect(unknown.text).toContain('take you off the list');
+    expect(unknown.text).toContain('mailto:');
+    await http.get('/mailing-list/stop?token=nope').expect(400);
+  });
+
   it('a pending sign-up can be unsubscribed from the confirmation email, and its link then stops working', async () => {
     await join('nope@example.com');
     const { html } = sent()[0];
@@ -208,6 +236,9 @@ describe('the email list (double opt-in)', () => {
     await join('src@example.com', { source: 'somewhere' }, 400);
     await join('ver@example.com', { consentVersion: 'v0.old' }, 409);
     await join('long@example.com', { firstName: 'x'.repeat(61) }, 400);
+    expect((await join('obj@example.com', { firstName: { a: 1 } }, 400)).body.error).toBe(
+      'First name must be text.',
+    );
     expect(sent()).toHaveLength(0);
   });
 
@@ -216,6 +247,47 @@ describe('the email list (double opt-in)', () => {
     for (let i = 0; i < 5; i++) answers.push((await join('flood@example.com')).body);
     expect(new Set(answers.map((a) => JSON.stringify(a))).size).toBe(1);
     expect(sent()).toHaveLength(3);
+  });
+
+  it("sends nothing when the form's hidden field is filled in (a bot), with the same answer", async () => {
+    const res = await join('bot@example.com', { website: 'http://spam.example' });
+    expect(res.body).toEqual({ success: true, status: 'check-inbox' });
+    expect(sent()).toHaveLength(0);
+    expect(await row('bot@example.com')).toHaveLength(0);
+  });
+
+  it('sends at most MAILING_LIST_DAILY_CONFIRMS confirmation emails a day in all, with the same answer past it', async () => {
+    const service = app.get<MailingListService, { allConfirms: RateLimiter }>(MailingListService);
+    service.allConfirms.reset();
+    process.env.MAILING_LIST_DAILY_CONFIRMS = '2';
+    try {
+      const answers = [];
+      for (let i = 0; i < 4; i++) answers.push((await join(`cap${i}@example.com`)).body);
+      expect(new Set(answers.map((a) => JSON.stringify(a))).size).toBe(1);
+      expect(sent()).toHaveLength(2);
+    } finally {
+      service.allConfirms.reset();
+    }
+  });
+
+  it("waits behind order emails and sign-in codes near Resend's limit (sent as news)", async () => {
+    process.env.RESEND_DAILY_LIMIT = '10';
+    await pglite.query(
+      `insert into public.email_usage (day, sent) values ((now() at time zone 'utc')::date, 8)
+       on conflict (day) do update set sent = 8`,
+    );
+    try {
+      expect((await join('queued@example.com')).body.status).toBe('check-inbox');
+      expect(sent()).toHaveLength(0);
+      const queued = await pglite.query<{ kind: string }>(
+        `select kind from public.email_queue where to_email = 'queued@example.com' and sent_at is null`,
+      );
+      expect(queued.rows).toEqual([{ kind: 'news' }]);
+    } finally {
+      delete process.env.RESEND_DAILY_LIMIT;
+      await pglite.query('delete from public.email_usage');
+      await pglite.query(`delete from public.email_queue where to_email = 'queued@example.com'`);
+    }
   });
 
   it('limits how often one sender may ask', async () => {
