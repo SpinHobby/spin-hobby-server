@@ -287,9 +287,65 @@ export const COMMON_WORDS = [
 /** A name word used by at least this many products counts as a real word, unless a trusted word is a letter away. */
 const COMMON_IN_CATALOG = 3;
 
+/**
+ * Real English words a letter away from a COMMON_WORDS entry, which product names use on purpose ("Straw Hat Crew", "Tower of God",
+ * "Battle", "Status"). They are never flagged. Add to it when the report flags a real word.
+ */
+export const REAL_WORDS = [
+  'auction',
+  'badger',
+  'battle',
+  'bland',
+  'blink',
+  'blond',
+  'blush',
+  'budge',
+  'canvass',
+  'chair',
+  'chart',
+  'chasm',
+  'clean',
+  'couch',
+  'dowel',
+  'flush',
+  'grading',
+  'lager',
+  'mallet',
+  'modem',
+  'motel',
+  'pooch',
+  'posted',
+  'pride',
+  'roster',
+  'rubble',
+  'scalp',
+  'scrap',
+  'shale',
+  'shall',
+  'short',
+  'skirt',
+  'smell',
+  'stall',
+  'status',
+  'stature',
+  'straw',
+  'stray',
+  'strip',
+  'touch',
+  'tower',
+  'vowel',
+  'walled',
+  'willow',
+];
+
+/** A word used in at least this many descriptions is a real word (descriptions are written out, names are typed in a hurry). */
+const REAL_IN_DESCRIPTIONS = 2;
+
 export interface Vocabulary {
   /** Words that are right by definition: COMMON_WORDS, series and shop category names. */
   trusted: Set<string>;
+  /** Words that are right but should not be suggested as corrections: REAL_WORDS and words of the shop's descriptions. */
+  real: Set<string>;
   /** How many products use each word in their name (the whole catalog, sold out too). */
   frequency: Map<string, number>;
 }
@@ -298,14 +354,23 @@ export interface Vocabulary {
 const latinWords = (text: string) =>
   (text.toLowerCase().match(/[a-z]+/g) ?? []).filter((w) => w.length >= 5);
 
-/** Builds the vocabulary from trusted text (series, categories) and every product name in the catalog. */
-export function buildVocabulary(trustedTexts: string[], allNames: string[]): Vocabulary {
+/** Builds the vocabulary from trusted text (series, categories), every product name and every description in the catalog. */
+export function buildVocabulary(
+  trustedTexts: string[],
+  allNames: string[],
+  descriptions: string[] = [],
+): Vocabulary {
   const trusted = new Set(COMMON_WORDS);
   for (const t of trustedTexts) for (const w of latinWords(t)) trusted.add(w);
-  const frequency = new Map<string, number>();
-  for (const name of allNames)
-    for (const w of new Set(latinWords(name))) frequency.set(w, (frequency.get(w) ?? 0) + 1);
-  return { trusted, frequency };
+  const count = (texts: string[]) => {
+    const n = new Map<string, number>();
+    for (const text of texts)
+      for (const w of new Set(latinWords(text))) n.set(w, (n.get(w) ?? 0) + 1);
+    return n;
+  };
+  const real = new Set(REAL_WORDS);
+  for (const [w, n] of count(descriptions)) if (n >= REAL_IN_DESCRIPTIONS) real.add(w);
+  return { trusted, real, frequency: count(allNames) };
 }
 
 const isPluralOf = (a: string, b: string) =>
@@ -323,7 +388,7 @@ export function correctionFor(word: string, vocab: Vocabulary): string | null {
 }
 
 function findCorrection(word: string, vocab: Vocabulary): string | null {
-  if (vocab.trusted.has(word)) return null;
+  if (vocab.trusted.has(word) || vocab.real.has(word)) return null;
   const allowed = allowedEdits(word.length);
   const ownCount = vocab.frequency.get(word) ?? 0;
   let best: { w: string; distance: number; count: number } | null = null;

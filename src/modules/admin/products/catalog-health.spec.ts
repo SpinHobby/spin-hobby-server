@@ -181,6 +181,16 @@ describe('findMisspellings', () => {
     expect(findMisspellings('name', 'Nick Rem Yui', vocab)).toEqual([]);
     expect(findMisspellings('category', null, vocab)).toEqual([]);
   });
+
+  it('leaves real words a letter from a common word: REAL_WORDS and words of the descriptions', () => {
+    expect(findMisspellings('name', 'One Piece Starter Deck - Straw Hat Crew', vocab)).toEqual([]);
+    // a word written out in two or more descriptions is taken as real, even next to a common word
+    const fromDescriptions = buildVocabulary([], [], ['A towle in one', 'Another towle']);
+    expect(findMisspellings('category', 'Towle', fromDescriptions)).toEqual([]);
+    expect(
+      findMisspellings('category', 'Towle', buildVocabulary([], [], ['Only one towle'])),
+    ).toHaveLength(1);
+  });
 });
 
 describe('buildCatalogHealth', () => {
