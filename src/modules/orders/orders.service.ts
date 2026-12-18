@@ -91,8 +91,17 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
   ): Promise<CreatedOrder> {
     // a pickup order is handed over in Calgary: only who collects it is kept, never a street (the quote prices it in Alberta)
     const pickup = input.delivery === 'pickup';
-    if (pickup)
-      details = { ...details, shipping: pickupContact(details.shipping, details.billing) };
+    if (pickup) {
+      const contact = pickupContact(details.shipping, details.billing);
+      // a billing address the buyer typed is kept; with none (the pickup form asks for none) the collector stands for it
+      const billing = (details.billing ?? {}) as { address1?: unknown };
+      details = {
+        ...details,
+        shipping: contact,
+        billing:
+          typeof billing.address1 === 'string' && billing.address1.trim() ? billing : contact,
+      };
+    }
     // the address being paid for decides the courier rates, whatever the quote form had typed so far
     const ship = (details.shipping ?? {}) as { postalCode?: unknown; city?: unknown };
     input = {
