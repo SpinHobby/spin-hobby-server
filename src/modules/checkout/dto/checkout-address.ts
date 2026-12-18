@@ -1,0 +1,115 @@
+import { AppError } from '../../../common/errors.js';
+
+/*
+ * The address an order is paid for decides its tax and shipping zone, so when an order is created its addresses must be complete and
+ * agree with themselves: a Canadian postal code's first letter belongs to the province chosen, a US ZIP has the right shape and the
+ * state is a real one. (The quote stays forgiving while the buyer is still typing.)
+ */
+
+/** Provinces and territories, with the name used in messages. */
+export const CA_PROVINCES: Record<string, string> = {
+  AB: 'Alberta',
+  BC: 'British Columbia',
+  MB: 'Manitoba',
+  NB: 'New Brunswick',
+  NL: 'Newfoundland and Labrador',
+  NS: 'Nova Scotia',
+  NT: 'the Northwest Territories',
+  NU: 'Nunavut',
+  ON: 'Ontario',
+  PE: 'Prince Edward Island',
+  QC: 'Quebec',
+  SK: 'Saskatchewan',
+  YT: 'Yukon',
+};
+
+/** Canada Post's first letter of a postal code and the provinces it serves. X is shared by the Northwest Territories and Nunavut. */
+export const CA_POSTAL_FIRST_LETTER: Record<string, string[]> = {
+  A: ['NL'],
+  B: ['NS'],
+  C: ['PE'],
+  E: ['NB'],
+  G: ['QC'],
+  H: ['QC'],
+  J: ['QC'],
+  K: ['ON'],
+  L: ['ON'],
+  M: ['ON'],
+  N: ['ON'],
+  P: ['ON'],
+  R: ['MB'],
+  S: ['SK'],
+  T: ['AB'],
+  V: ['BC'],
+  X: ['NT', 'NU'],
+  Y: ['YT'],
+};
+
+/** The 50 states and the District of Columbia (the states the checkout offers). */
+export const US_STATES = new Set(
+  (
+    'AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC ' +
+    'SD TN TX UT VT VA WA WV WI WY'
+  ).split(' '),
+);
+
+const REQUIRED = [
+  ['firstName', 'first name'],
+  ['lastName', 'last name'],
+  ['address1', 'street address'],
+  ['city', 'city'],
+] as const;
+
+/** "Ontario", "the Northwest Territories or Nunavut". */
+const provinceNames = (codes: string[]) => codes.map((c) => CA_PROVINCES[c]).join(' or ');
+
+/**
+ * Checks one address of a checkout and returns it cleaned (parts trimmed, country and province upper-cased, the postal code as
+ * "T2P 1J9" or "98101" / "98101-1234"), keeping any other fields (address2, phone) as sent. Each refusal names the address and the
+ * field to fix.
+ */
+export function checkoutAddress(which: 'shipping' | 'billing') {
+  const label = which === 'shipping' ? 'Shipping address' : 'Billing address';
+  const refuse = (message: string) => new AppError(`${label}: ${message}`);
+  return (value: unknown): Record<string, unknown> => {
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      throw new AppError('Billing and shipping addresses are required.');
+    const sent = value as Record<string, unknown>;
+    const text = (key: string) => (typeof sent[key] === 'string' ? sent[key].trim() : '');
+    const cleaned: Record<string, unknown> = { ...sent };
+    for (const [key, name] of REQUIRED) {
+      if (!text(key)) throw refuse(`enter the ${name}.`);
+      cleaned[key] = text(key);
+    }
+    const country = text('country').toUpperCase();
+    const province = text('province').toUpperCase();
+    const postal = text('postalCode').toUpperCase().replace(/\s+/g, '');
+    if (country === 'CA') {
+      if (!CA_PROVINCES[province]) throw refuse('choose a province or territory.');
+      if (!/^[A-Z]\d[A-Z]\d[A-Z]\d$/.test(postal))
+        throw refuse('enter the postal code as A1A 1A1.');
+      const shown = `${postal.slice(0, 3)} ${postal.slice(3)}`;
+      const served = CA_POSTAL_FIRST_LETTER[postal.charAt(0)];
+      if (!served)
+        throw refuse(
+          `the postal code ${shown} isn't a Canadian postal code. Check the postal code.`,
+        );
+      if (!served.includes(province))
+        throw refuse(
+          `the postal code ${shown} is in ${provinceNames(served)}, but the province chosen is ${CA_PROVINCES[province]}. ` +
+            'Check the postal code and the province.',
+        );
+      cleaned.postalCode = shown;
+    } else if (country === 'US') {
+      if (!US_STATES.has(province)) throw refuse('choose a state.');
+      const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(postal);
+      if (!zip) throw refuse('enter the ZIP code as 12345 or 12345-6789.');
+      cleaned.postalCode = zip[2] ? `${zip[1]}-${zip[2]}` : zip[1];
+    } else {
+      throw refuse('we ship to Canada and the United States only.');
+    }
+    cleaned.country = country;
+    cleaned.province = province;
+    return cleaned;
+  };
+}

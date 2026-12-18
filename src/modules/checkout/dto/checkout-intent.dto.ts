@@ -1,15 +1,8 @@
 import { Expose, Transform } from 'class-transformer';
-import { AppError } from '../../../common/errors.js';
 import { EmailAddress, Rule } from '../../../common/validation/decorators.js';
 import type { QuoteInput } from '../../orders/quote.service.js';
+import { checkoutAddress } from './checkout-address.js';
 import { cartRequest } from './quote-request.dto.js';
-
-/** A billing or shipping address: any object is accepted and stored as sent. */
-const address = (value: unknown) => {
-  if (!value || typeof value !== 'object')
-    throw new AppError('Billing and shipping addresses are required.');
-  return value as Record<string, unknown>;
-};
 
 /** What `POST /checkout/intent` takes: the cart, who is buying, and where it goes and is billed. */
 export class CheckoutIntentDto {
@@ -26,11 +19,15 @@ export class CheckoutIntentDto {
   @EmailAddress()
   email!: string;
 
-  /** Billing address, e.g. `{ firstName, lastName, address1, city, province, postalCode, country }`. */
-  @Rule(address)
+  /**
+   * Billing address: `{ firstName, lastName, address1, address2?, city, province, postalCode, country, phone? }`. Name, street,
+   * city, province and postal code are required; a Canadian postal code must belong to the province, a US ZIP is 12345 or
+   * 12345-6789 with a real state.
+   */
+  @Rule(checkoutAddress('billing'))
   billing!: Record<string, unknown>;
 
-  /** Shipping address, same shape as billing. */
-  @Rule(address)
+  /** Shipping address, same shape and checks as billing. Its country and province decide the order's tax and shipping zone. */
+  @Rule(checkoutAddress('shipping'))
   shipping!: Record<string, unknown>;
 }
