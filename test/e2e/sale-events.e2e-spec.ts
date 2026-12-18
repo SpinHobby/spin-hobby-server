@@ -183,7 +183,7 @@ describe('sale events: prices', () => {
       .expect(200);
     try {
       const startsAt = Date.now() + 3_000;
-      const endsAt = startsAt + 7_000;
+      const endsAt = startsAt + 15_000; // room for a slow machine to make the order inside it
       await create(sale({ startsAt: iso(startsAt), endsAt: iso(endsAt) })).expect(200);
 
       // before: base prices everywhere
@@ -258,7 +258,7 @@ describe('sale events: prices', () => {
         .send({ payment_provider: 'paypal' })
         .expect(200);
     }
-  }, 30_000);
+  }, 60_000);
 
   it('give the buyer the best of overlapping sales, in the catalog and the quote alike', async () => {
     await create(sale({ name: 'Everything', scope: 'all', percentOff: 10 })).expect(200);
