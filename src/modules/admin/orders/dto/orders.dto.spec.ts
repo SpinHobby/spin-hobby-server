@@ -89,4 +89,47 @@ describe('packingSlipHtml', () => {
   it('copes with an order that has no address or items', () => {
     expect(() => packingSlipHtml({ id: 1 })).not.toThrow();
   });
+
+  it('a shipped order without a gift prints no pickup or gift lines', () => {
+    const html = packingSlipHtml(order);
+    expect(html).toContain('<strong>Ship to</strong>');
+    expect(html).not.toContain('Pickup in Calgary');
+    expect(html).not.toContain('Gift');
+  });
+
+  it('a pickup order names who collects it and their phone, not a street', () => {
+    const html = packingSlipHtml({
+      id: 7,
+      delivery_method: 'pickup',
+      shipping_address: {
+        firstName: 'Hana',
+        lastName: 'Sato',
+        phone: '+1 403-555-0100',
+        city: 'Calgary',
+        province: 'AB',
+      },
+      order_items: [{ name: 'Miku Prize Figure', quantity: 1 }],
+    });
+    expect(html).toContain('<strong>Pickup in Calgary</strong>');
+    expect(html).toContain('Hana Sato');
+    expect(html).toContain('+1 403-555-0100');
+    expect(html).not.toContain('Ship to');
+  });
+
+  it('a gift order says to leave prices out and prints the note escaped, with its line breaks', () => {
+    const html = packingSlipHtml({
+      ...order,
+      gift_hide_prices: true,
+      gift_message: 'Happy holidays <img src=x onerror=alert(1)>\nLove, A',
+    });
+    expect(html).toContain(
+      '<strong>Gift order:</strong> leave the receipt and anything priced out of the box.',
+    );
+    expect(html).toContain('Happy holidays &lt;img src=x onerror=alert(1)&gt;<br>Love, A');
+    expect(html).not.toContain('<img');
+    // a note without the tick: the note, but no gift warning
+    const noted = packingSlipHtml({ ...order, gift_message: 'Enjoy' });
+    expect(noted).toContain('Gift note');
+    expect(noted).not.toContain('Gift order:');
+  });
 });

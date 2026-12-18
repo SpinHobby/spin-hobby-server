@@ -66,6 +66,8 @@ import { AdminMerchController } from './merch/admin-merch.controller.js';
 import { AdminMerchService } from './merch/admin-merch.service.js';
 import { AdminOrdersController } from './orders/admin-orders.controller.js';
 import { AdminOrdersService } from './orders/admin-orders.service.js';
+import { AdminPickupController } from './orders/admin-pickup.controller.js';
+import { AdminPickupService } from './orders/admin-pickup.service.js';
 import { AdminProductsController } from './products/admin-products.controller.js';
 import { AdminProductsService } from './products/admin-products.service.js';
 import { CatalogSearchService } from './products/catalog-search.service.js';
@@ -108,6 +110,7 @@ import { ProductCodesService } from './product-lists/product-codes.service.js';
     AdminDashboardController,
     AdminProductsController,
     AdminOrdersController,
+    AdminPickupController,
     AdminCategoriesController,
     AdminMerchController,
     AdminSettingsController,
@@ -165,6 +168,7 @@ import { ProductCodesService } from './product-lists/product-codes.service.js';
     AdminCategoriesService,
     CategorySortingService,
     AdminOrdersService,
+    AdminPickupService,
     AdminSettingsService,
     AdminHomepageService,
     AdminEventsService,
