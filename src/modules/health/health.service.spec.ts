@@ -98,10 +98,23 @@ describe('HealthService', () => {
     expect(body.integrations).toEqual({
       paypal: 'not_configured',
       square: 'configured',
+      squareWebhook: 'not_configured',
       email: 'not_configured',
       cashierAi: 'not_configured',
       auditDrive: 'not_configured',
     });
+  });
+
+  it('reports the Square webhook as configured only with both its key and its URL, never showing the key', async () => {
+    process.env.SQUARE_WEBHOOK_SIGNATURE_KEY = 'whsec-very-secret-signature-key';
+    const before = await healthOf(fakeDb()).report();
+    expect(before.ok).toBe(true); // reported, never a reason to fail readiness
+    expect(before.body.integrations.squareWebhook).toBe('not_configured'); // no URL: signatures can't be checked
+    process.env.SQUARE_WEBHOOK_URL = 'https://api.example.com/webhooks/square';
+    const after = await healthOf(fakeDb()).report();
+    expect(after.body.integrations.squareWebhook).toBe('configured');
+    for (const { body } of [before, after])
+      expect(JSON.stringify(body)).not.toContain('whsec-very-secret-signature-key');
   });
 
   it('never includes secrets in its output', async () => {
