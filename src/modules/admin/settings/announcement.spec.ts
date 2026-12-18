@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ANNOUNCEMENT_MAX_TEXT, announcement } from './announcement.js';
-import { storefrontLayout } from './layout.js';
+import { shopperLayout, storefrontLayout } from './layout.js';
 
 describe('announcement', () => {
   it('is none when nothing, null or blank text is sent', () => {
@@ -106,5 +106,23 @@ describe('announcement', () => {
       },
     });
     expect(storefrontLayout(once)).toEqual(once);
+  });
+});
+
+describe('shopperLayout with a stored announcement', () => {
+  it('drops an announcement the rules no longer take, instead of failing the storefront', () => {
+    // as if saved before a rule was tightened: too long for today's limit
+    const stored = { columns: 3, announcement: { text: 'x'.repeat(ANNOUNCEMENT_MAX_TEXT + 1) } };
+    expect(() => storefrontLayout(stored)).toThrow();
+    const layout = shopperLayout(stored);
+    expect(layout.announcement).toBeNull();
+    expect(layout.columns).toBe(3);
+  });
+
+  it('keeps a good announcement, and still refuses a layout that is wrong elsewhere', () => {
+    const good = { announcement: { text: 'Order by Dec 22 with Express', link: '/shipping' } };
+    expect(shopperLayout(good).announcement?.text).toBe('Order by Dec 22 with Express');
+    expect(() => shopperLayout({ columns: 9, announcement: { text: '<b>' } })).toThrow();
+    expect(() => shopperLayout('grid')).toThrow();
   });
 });
