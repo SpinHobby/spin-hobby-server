@@ -1,10 +1,10 @@
+import { SHOP_TIME_ZONE } from '../../config/shop.config.js';
 import { Injectable, Logger } from '@nestjs/common';
 import { AppError } from '../../common/errors.js';
 import { reportError } from '../../integrations/sentry/sentry.js';
 import { Db } from '../../database/db.service.js';
 import { UNKNOWN_SOURCE, type VisitSource } from './source.js';
 
-const SHOP_TIME_ZONE = 'America/Toronto';
 export const EVENTS = ['visit', 'product_view', 'add_to_cart', 'checkout_view'] as const;
 /** The shopping steps in the dashboard's funnel. */
 export type FunnelEvent = (typeof EVENTS)[number];

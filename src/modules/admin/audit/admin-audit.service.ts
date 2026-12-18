@@ -1,3 +1,4 @@
+import { SHOP_TIME_ZONE } from '../../../config/shop.config.js';
 import { Injectable } from '@nestjs/common';
 import { AppError, notFound } from '../../../common/errors.js';
 import { auditDriveFolderId } from '../../../config/google.config.js';
@@ -12,8 +13,6 @@ import { atLeast, rolesFrom } from '../../auth/roles.js';
 
 /** Roles that need the owner's say-so for Audit (staff and up, below owner, who always has it). */
 const STAFF_BELOW_OWNER = rolesFrom('staff').filter((r) => !atLeast(r, 'owner'));
-/** The shop's time zone: a "day" in the sales report starts and ends at midnight here. */
-const SHOP_TIME_ZONE = 'America/Toronto';
 /** The longest period one report covers. */
 const MAX_DAYS = 400;
 /** How far up the folder tree a file is looked for before it counts as outside the audit folder. */

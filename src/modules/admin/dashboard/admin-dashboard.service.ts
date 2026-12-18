@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { shopDayStart } from '../../../common/shop-day.js';
 import { Db } from '../../../database/db.service.js';
 import type { OrderRow, StorefrontProductRow } from '../../../database/rows.js';
 import { isPickup, type OrderDeliveryColumns } from '../../orders/delivery.js';
@@ -12,13 +13,20 @@ const SALE_STATUSES = ['paid', 'preorder_reserved', 'fulfilled', 'shipped'];
 export class AdminDashboardService {
   constructor(private readonly db: Db) {}
 
-  async summary() {
+  /** `now` is for tests: "today" is the shop's day (Calgary) that contains it. */
+  async summary(now = new Date()) {
+    const dayStart = shopDayStart(now);
     const [orders, alerts, products, reserved] = await Promise.all([
       this.db.many<
         Pick<OrderRow, 'id' | 'billing_email' | 'total_cents' | 'status' | 'created_at'> &
           Pick<OrderDeliveryColumns, 'delivery_method'>
       >(
-        'select id, billing_email, total_cents, status, created_at, delivery_method from public.orders order by created_at desc limit 100',
+        // every order still to ship or waiting for its pre-order (however old: a busy week must not push one off the list), and
+        // every order placed since midnight in Calgary (the "Today" numbers)
+        `select id, billing_email, total_cents, status, created_at, delivery_method from public.orders
+          where status in ('paid', 'preorder_reserved') or created_at >= $1
+          order by created_at desc limit 2000`,
+        [dayStart.toISOString()],
       ),
       this.db.one<{ count: number }>(
         'select count(*)::int as count from public.stock_alerts where notified_at is null',
@@ -36,8 +44,9 @@ export class AdminDashboardService {
            join public.orders o on o.id = i.order_id where o.status = 'preorder_reserved' and i.is_preorder`,
       ),
     ]);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const today = dayStart.getTime();
+    const placedToday = (o: Pick<OrderRow, 'created_at'>) =>
+      new Date(o.created_at).getTime() >= today;
     // a pickup order is handed over in Calgary, not shipped, so it is never on the to-ship list
     const toShip = orders.filter((o) => o.status === 'paid' && !isPickup(o));
     const preorders = orders.filter((o) => o.status === 'preorder_reserved');
@@ -49,7 +58,7 @@ export class AdminDashboardService {
     const waiting = await this.alertsWaitingByVariation(lowStockList.map((p) => p.variation_id));
     return {
       salesTodayCents: orders
-        .filter((o) => new Date(o.created_at) >= today && SALE_STATUSES.includes(o.status))
+        .filter((o) => placedToday(o) && SALE_STATUSES.includes(o.status))
         .reduce((total, o) => total + Number(o.total_cents), 0),
       toShip: toShip.length,
       oldestToShipDays: toShip.length
@@ -60,7 +69,7 @@ export class AdminDashboardService {
         : 0,
       openPreorders: preorders.length,
       preorderProducts: products.filter((p) => p.status === 'pre').length,
-      ordersToday: orders.filter((o) => new Date(o.created_at) >= today).length,
+      ordersToday: orders.filter(placedToday).length,
       reservedUnits: reserved?.units ?? 0, // units, not orders
       lowStock: low.length,
       alertsWaiting: alerts?.count ?? 0,

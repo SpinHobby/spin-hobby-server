@@ -1,3 +1,4 @@
+import { SHOP_TIME_ZONE } from '../../src/config/shop.config.js';
 import { exportPKCS8, generateKeyPair } from 'jose';
 import { afterAll, describe, expect, it } from 'vitest';
 import { mockFetch } from '../support/harness.js';
@@ -14,7 +15,7 @@ await placeSampleOrders(shop);
 
 /** A day in the shop's time zone, `offset` days from today. */
 const shopDay = (offset = 0) =>
-  new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(
+  new Intl.DateTimeFormat('en-CA', { timeZone: SHOP_TIME_ZONE }).format(
     new Date(Date.now() + offset * 86_400_000),
   );
 
