@@ -1,4 +1,5 @@
 import { env, envList, envNumber } from './env.js';
+import { ownerEmails, staffEmails } from './auth.config.js';
 
 /** Resend API key and the From address. Email is skipped (not an error) when either is missing. */
 export const resendApiKey = () => env('RESEND_API_KEY');
@@ -44,6 +45,17 @@ export const resendMonthlyLimit = () => Math.max(0, envNumber('RESEND_MONTHLY_LI
 /** How often waiting emails are tried again (minutes; 0 = never, e.g. tests). */
 export const emailQueueIntervalMinutes = () =>
   Math.max(0, envNumber('EMAIL_QUEUE_INTERVAL_MINUTES', 10));
+
+/**
+ * Who gets the shop's "New order #N" email when a web order is paid. Unset: everyone in OWNER_EMAILS and STAFF_EMAILS. A comma-separated
+ * list: only those addresses. `off` (or `false`, `0`, `no`, `none`): nobody. Addresses are lower-cased and each gets one email.
+ */
+export const orderAlertEmails = (): string[] => {
+  const chosen = env('ORDER_ALERT_EMAILS')?.trim();
+  if (chosen && ['off', 'false', '0', 'no', 'none'].includes(chosen.toLowerCase())) return [];
+  const list = chosen ? envList('ORDER_ALERT_EMAILS') : [...ownerEmails(), ...staffEmails()];
+  return [...new Set(list.map((e) => e.toLowerCase()).filter((e) => e.includes('@')))];
+};
 
 /**
  * Days after an order ships before its shopper is asked for a review (default 10: long enough to arrive in Canada or the US);
