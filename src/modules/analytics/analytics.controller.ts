@@ -1,13 +1,16 @@
-import { Body, Controller, Get, HttpCode, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Ip, Post, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { AppError } from '../../common/errors.js';
-import { RateLimit } from '../../common/guards/rate-limit.guard.js';
+import { RateLimit, RateLimiter, SkipRateLimit } from '../../common/guards/rate-limit.guard.js';
 import { Access } from '../auth/access.js';
 import { AnalyticsService } from './analytics.service.js';
 import { parseCspReport } from './csp-report.js';
 import { SourceReportQuery } from './dto/source-report.dto.js';
 import { parseEvents } from './events.js';
 import { parseSource } from './source.js';
+
+/** Content-Security-Policy reports logged per address (see cspReport). */
+const cspReportLimiter = new RateLimiter();
 
 const text = (v: unknown, max: number) =>
   typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null;
@@ -56,15 +59,20 @@ export class AnalyticsController {
   /**
    * What the website's Content-Security-Policy refused, or would refuse, as the browser reports it (the `report-uri` shape or the
    * Reporting API's; see csp-report.ts). Browsers send these on their own, so the body is the browser's, not a DTO.
+   *
+   * Outside the usual limits on purpose: a page can cause dozens of reports at once, and counted against the shopper's address they
+   * could use up its global allowance and get the shop's own calls (cart, checkout) refused. Instead, past 30 a minute from one
+   * address the reports are dropped quietly (a browser does nothing with the answer).
    */
   @Post('csp-reports')
   @HttpCode(204)
   @Access('public')
-  @RateLimit({ limit: 30, windowMs: 60_000 })
-  cspReport(@Body() body: unknown) {
+  @SkipRateLimit()
+  cspReport(@Body() body: unknown, @Ip() ip: string) {
     const violations = parseCspReport(body);
     if (!violations) throw new AppError('Send a CSP violation report.');
-    this.analytics.cspViolations(violations);
+    if (cspReportLimiter.hit(ip ?? 'unknown', 30, 60_000).allowed)
+      this.analytics.cspViolations(violations);
   }
 
   /** Visits, product views, add-to-carts, checkouts and paid orders over the last `days` (default 30), for the dashboard. */
