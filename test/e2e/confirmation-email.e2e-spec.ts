@@ -124,7 +124,10 @@ describe('order confirmation email', () => {
       expect(html).toContain(`#${orderId}`);
       expect(html).toContain('$50.00'); // 2 × $25.00 line
       expect(html).toContain('Total (CAD)');
-      expect(html).toContain(`/order-status?order=${orderId}"`); // the number only, never the email
+      // the number only, never the email (and the tags that count the visit under "email")
+      expect(html).toContain(
+        `/order-status?order=${orderId}&amp;utm_source=email&amp;utm_medium=order"`,
+      );
       expect(html).toContain('Edmonton');
       expect(html).toContain('2–3 business days');
       expect(html).not.toContain('<script>');
