@@ -128,6 +128,8 @@ describe('order confirmation email', () => {
       expect(html).toContain(
         `/order-status?order=${orderId}&amp;utm_source=email&amp;utm_medium=order"`,
       );
+      // the layout's own links (logo, footer) are tagged as the same kind of email
+      expect(html).toMatch(/<a href="[^"]*\/\?utm_source=email&amp;utm_medium=order"><img/);
       expect(html).toContain('Edmonton');
       expect(html).toContain('2–3 business days');
       expect(html).not.toContain('<script>');

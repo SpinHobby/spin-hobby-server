@@ -1,4 +1,5 @@
 import { escapeHtml } from '../../common/html.js';
+import type { EmailKind } from './email-quota.service.js';
 
 /** What kind of email a link was in: the utm_medium on its links, and what the owner's source report lists under "email". */
 export type EmailMedium =
@@ -10,7 +11,26 @@ export type EmailMedium =
   | 'win_back'
   | 'preorder_news'
   | 'restock'
-  | 'request';
+  | 'request'
+  | 'account'
+  | 'news';
+
+/** The medium for a link no template tagged (the logo and footer, or a new template): from the kind of email it is. */
+const KIND_MEDIUM: Record<EmailKind, EmailMedium> = {
+  code: 'account',
+  order: 'order',
+  welcome: 'welcome',
+  news: 'news',
+};
+
+/**
+ * The medium for the links the layout adds around a body (logo, footer): the one the template gave its own links, so a whole email
+ * counts under one kind, or else the kind of email.
+ */
+export function layoutMedium(body: string, kind: EmailKind): EmailMedium {
+  const own = /[?&;]utm_medium=([a-z_]+)/.exec(body)?.[1];
+  return (own as EmailMedium | undefined) ?? KIND_MEDIUM[kind];
+}
 
 const unescapeAttr = (v: string) =>
   v
