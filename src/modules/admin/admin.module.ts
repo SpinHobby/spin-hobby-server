@@ -73,6 +73,8 @@ import { AdminMerchController } from './merch/admin-merch.controller.js';
 import { AdminMerchService } from './merch/admin-merch.service.js';
 import { AdminOrdersController } from './orders/admin-orders.controller.js';
 import { AdminOrdersService } from './orders/admin-orders.service.js';
+import { OrderRefundsService } from './orders/order-refunds.service.js';
+import { OrdersModule } from '../orders/orders.module.js';
 import { AdminProductsController } from './products/admin-products.controller.js';
 import { AdminProductsService } from './products/admin-products.service.js';
 import { CatalogSearchService } from './products/catalog-search.service.js';
@@ -95,6 +97,7 @@ import { ProductCodesService } from './product-lists/product-codes.service.js';
 @Module({
   imports: [
     RewardsModule,
+    OrdersModule,
     AssistantModule,
     DiscountsModule,
     CatalogModule,
@@ -176,6 +179,7 @@ import { ProductCodesService } from './product-lists/product-codes.service.js';
     AdminCategoriesService,
     CategorySortingService,
     AdminOrdersService,
+    OrderRefundsService,
     AdminSettingsService,
     AdminHomepageService,
     AdminEventsService,
