@@ -6,6 +6,7 @@ import { ShippingModule } from '../shipping/shipping.module.js';
 import { StoreModule } from '../store/store.module.js';
 import { OrderHistoryController } from './order-history.controller.js';
 import { OrderHistoryService } from './order-history.service.js';
+import { OrderAlertsService } from './order-alerts.service.js';
 import { OrdersService } from './orders.service.js';
 import { QuoteService } from './quote.service.js';
 
@@ -13,7 +14,7 @@ import { QuoteService } from './quote.service.js';
 @Module({
   imports: [StoreModule, EmailModule, DiscountsModule, ShippingModule, RewardsModule],
   controllers: [OrderHistoryController],
-  providers: [QuoteService, OrdersService, OrderHistoryService],
+  providers: [QuoteService, OrdersService, OrderHistoryService, OrderAlertsService],
   exports: [QuoteService, OrdersService],
 })
 export class OrdersModule {}

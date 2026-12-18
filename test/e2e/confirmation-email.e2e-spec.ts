@@ -61,8 +61,9 @@ const square = (resend: () => unknown) =>
     }),
     'api.resend.com': resend,
   });
+/** The emails to the buyer (the shop's own "New order" email to OWNER_EMAILS is tested in order-alerts.e2e-spec.ts). */
 const emails = (m: ReturnType<typeof mockFetch>) =>
-  m.calls.filter((c) => c.url.includes('api.resend.com'));
+  m.calls.filter((c) => c.url.includes('api.resend.com') && c.body?.to?.[0] === 'fan@example.com');
 
 beforeAll(async () => {
   Object.assign(process.env, {
