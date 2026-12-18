@@ -1,5 +1,17 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { Readable } from 'node:stream';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Param,
+  Post,
+  Query,
+  Res,
+  StreamableFile,
+} from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { Access, CurrentUser } from '../../auth/access.js';
 import type { AppUser } from '../../auth/auth.service.js';
 import { atLeast } from '../../auth/roles.js';
@@ -8,10 +20,14 @@ import { AdminOrdersService } from './admin-orders.service.js';
 import {
   AdminOrdersQuery,
   CancelOrderDto,
+  NewPaidQuery,
+  OrdersExportQuery,
+  PackingSlipsQuery,
   RefundOrderDto,
   ShipOrderDto,
 } from './dto/orders.dto.js';
 import { OrderRefundsService } from './order-refunds.service.js';
+import { OrdersExportService } from './orders-export.service.js';
 
 /** Customers' orders: browse, print a packing slip, mark shipped, refund, cancel, put a refunded order's items back on sale. */
 @ApiTags('Admin: orders')
@@ -21,11 +37,40 @@ export class AdminOrdersController {
   constructor(
     private readonly orders: AdminOrdersService,
     private readonly refunds: OrderRefundsService,
+    private readonly exports: OrdersExportService,
   ) {}
 
+  /** A page of orders, newest first: one tab (`view`) or status, a search, `offset` for the next pages; with each tab's count. */
   @Get()
   async list(@Query() query: AdminOrdersQuery) {
-    return { success: true, ...(await this.orders.list(query.status, query.limit)) };
+    return { success: true, ...(await this.orders.list(query)) };
+  }
+
+  /** How many orders were paid since `since` (the "new" badge on the Orders tab), and the moment to ask from next time. */
+  @Get('new-paid')
+  async newPaid(@Query() query: NewPaidQuery) {
+    return { success: true, ...(await this.orders.newPaid(query.since)) };
+  }
+
+  /** Several orders' packing slips as one printable HTML page, one slip per sheet, oldest paid first. */
+  @Get('packing-slips')
+  async packingSlips(@Query() query: PackingSlipsQuery) {
+    return { success: true, html: await this.orders.packingSlips(query.ids) };
+  }
+
+  /**
+   * The orders paid in a period (Calgary days, both included) as a CSV file for bookkeeping: number, date, status, buyer,
+   * destination, items, every money line, payment and tracking. Owner only. Streamed, a batch of orders at a time.
+   */
+  @Get('export.csv')
+  @Access('owner')
+  exportCsv(@Query() query: OrdersExportQuery, @Res({ passthrough: true }) res: Response) {
+    this.exports.check(query.from, query.to);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return new StreamableFile(Readable.from(this.exports.csv(query.from, query.to)), {
+      type: 'text/csv; charset=utf-8',
+      disposition: `attachment; filename="spin-hobby-orders-${query.from}-to-${query.to}.csv"`,
+    });
   }
 
   @Get(':id')
