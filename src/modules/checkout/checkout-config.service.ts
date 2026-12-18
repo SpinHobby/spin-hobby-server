@@ -5,6 +5,7 @@ import { storefrontLayout } from '../admin/settings/layout.js';
 import { storefrontTheme } from '../admin/settings/themes.js';
 import { ExchangeRateService } from '../../integrations/fx/exchange-rate.service.js';
 import { testPaymentsActive } from '../payments/test-payments.js';
+import { localPickupOffered } from '../../config/pickup.config.js';
 import { paypalClientId, paypalIsLive } from '../../config/paypal.config.js';
 import {
   squareApplicationId,
@@ -54,6 +55,8 @@ export class CheckoutConfigService {
       // the storefront's look (Admin > Homepage > Theme)
       theme: storefrontTheme(s.storefront_theme),
       productBackground: background ? { id: background.id, url: background.image_url } : null,
+      // local pickup in Calgary: the owner's instructions while it is offered, null while it isn't (src/config/pickup.config.ts)
+      pickupInstructions: localPickupOffered(),
     };
   }
 }

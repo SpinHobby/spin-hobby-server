@@ -10,6 +10,13 @@ import { requirementProblem } from '../rewards/rewards-math.js';
 import { priceCartLine, totalsWithShipping, type QuoteRow } from './quote-math.js';
 import { normalizePostal, pickOption, type ShippingOption } from '../shipping/shipping-math.js';
 import { ShippingRatesService } from '../shipping/shipping-rates.service.js';
+import { localPickupOffered } from '../../config/pickup.config.js';
+import {
+  PICKUP_OFF_MESSAGE,
+  PICKUP_PLACE,
+  PICKUP_PREORDER_MESSAGE,
+  type DeliveryMethod,
+} from './delivery.js';
 
 export interface QuoteInput {
   items: { variationId: string; quantity: number }[];
@@ -25,6 +32,8 @@ export interface QuoteInput {
   shippingOption?: string | null;
   /** The signed-in buyer (set by the server, never by the browser): some products are only for customers with enough points. */
   userId?: string | null;
+  /** `pickup`: collected in Calgary (free, Alberta tax, no courier); `ship` when left out. See delivery.ts. */
+  delivery?: DeliveryMethod;
 }
 export interface QuoteLine {
   variationId: string;
@@ -69,6 +78,30 @@ export interface Quote {
   shippingLive: boolean;
   /** Rewards points this cart earns a signed-in customer (null while rewards are off). */
   rewardPoints: number | null;
+  /** How this quote is delivered: `pickup` has no shipping options and no shipping charge. */
+  delivery: DeliveryMethod;
+  /** The owner's pickup instructions, on a pickup quote only (else null). */
+  pickupInstructions: string | null;
+}
+
+/**
+ * A pickup cart priced as a sale in Calgary: Alberta's tax and no courier, whatever province, postal code or courier option came
+ * with it. Throws while pickup isn't offered (switch off or no instructions). A shipped cart is returned unchanged.
+ */
+export function forDelivery(input: QuoteInput): QuoteInput & { pickupInstructions: string | null } {
+  if (input.delivery !== 'pickup') return { ...input, delivery: 'ship', pickupInstructions: null };
+  const pickupInstructions = localPickupOffered();
+  if (!pickupInstructions) throw new AppError(PICKUP_OFF_MESSAGE, 400, 'PICKUP_UNAVAILABLE');
+  return {
+    ...input,
+    country: PICKUP_PLACE.country,
+    province: PICKUP_PLACE.province,
+    postalCode: null,
+    city: null,
+    shippingOption: null,
+    shippingMethod: 'standard',
+    pickupInstructions,
+  };
 }
 
 /** Server-side price/stock/tax check. Never trusts prices from the browser. The rules live in quote-math.ts. */
@@ -163,6 +196,9 @@ export class QuoteService {
       openCodeUses?: number;
     } = {},
   ): Promise<Quote> {
+    const { pickupInstructions, ...normalized } = forDelivery(input);
+    input = normalized;
+    const pickup = input.delivery === 'pickup';
     const ids = input.items.map((i) => i.variationId);
     const rows = await this.db.many<QuoteRow>(
       `select v.square_variation_id, v.square_item_id, v.name as variation_name, v.price_cents, v.is_sellable,
@@ -203,6 +239,8 @@ export class QuoteService {
       if (priced.line) lines.push(priced.line);
     }
     await this.checkRequirements(lines, warnings, input.userId ?? null, tx);
+    if (pickup && lines.some((l) => l.isPreorder))
+      throw new AppError(PICKUP_PREORDER_MESSAGE, 400, 'PICKUP_UNAVAILABLE');
     const subtotal = lines.reduce((sum, l) => sum + l.lineCents, 0);
     const typed = input.discountCode?.trim();
     const rule = typed ? await this.discounts.find(typed, tx) : null;
@@ -212,20 +250,25 @@ export class QuoteService {
     const discount =
       rule && applied && !applied.message ? { code: rule.code, label: discountLabel(rule) } : null;
     const discountCents = discount ? applied!.cents : 0;
-    // courier options for what can be bought (not lines that dropped out), priced with the free-shipping rule on the discounted goods
-    const shipping = await this.shipping.options(
-      {
-        country: input.country,
-        province: input.province,
-        postalCode: normalizePostal(input.country, input.postalCode),
-        city: input.city ?? null,
-        items: lines.map((l) => ({ variationId: l.variationId, quantity: l.quantity })),
-      },
-      settings,
-      Math.max(0, subtotal - Math.min(discountCents, subtotal)),
-      tx,
-    );
-    const chosen = pickOption(shipping.options, input.shippingOption, input.shippingMethod);
+    // courier options for what can be bought (not lines that dropped out), priced with the free-shipping rule on the discounted goods;
+    // none at all for pickup (no courier, no threshold)
+    const shipping = pickup
+      ? { options: [] as ShippingOption[], live: false }
+      : await this.shipping.options(
+          {
+            country: input.country,
+            province: input.province,
+            postalCode: normalizePostal(input.country, input.postalCode),
+            city: input.city ?? null,
+            items: lines.map((l) => ({ variationId: l.variationId, quantity: l.quantity })),
+          },
+          settings,
+          Math.max(0, subtotal - Math.min(discountCents, subtotal)),
+          tx,
+        );
+    const chosen = pickup
+      ? null
+      : pickOption(shipping.options, input.shippingOption, input.shippingMethod);
     return {
       lines,
       ...totalsWithShipping(lines, chosen?.cents ?? 0, Number(tax?.rate ?? 0), discountCents),
@@ -241,6 +284,8 @@ export class QuoteService {
         discountCents,
         tx,
       ),
+      delivery: pickup ? 'pickup' : 'ship',
+      pickupInstructions,
     };
   }
 }

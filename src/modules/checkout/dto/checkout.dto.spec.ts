@@ -145,6 +145,55 @@ describe('CheckoutIntentDto', () => {
   });
 });
 
+describe('pickup and gift fields', () => {
+  const buyer = { email: 'fan@example.com', billing: {}, shipping: {} };
+
+  it('a cart is shipped unless it asks for pickup', async () => {
+    expect(((await body(QuoteRequestDto, cart)) as QuoteRequestDto).delivery).toBe('ship');
+    expect(
+      ((await body(QuoteRequestDto, { ...cart, delivery: 'pickup' })) as QuoteRequestDto).delivery,
+    ).toBe('pickup');
+    expect(
+      (
+        (await body(CheckoutIntentDto, {
+          ...buyer,
+          quote: { ...cart, delivery: 'pickup' },
+        })) as CheckoutIntentDto
+      ).quote.delivery,
+    ).toBe('pickup');
+    await expect(body(QuoteRequestDto, { ...cart, delivery: 'drone' })).rejects.toMatchObject({
+      message: 'Choose shipping or pickup.',
+    });
+  });
+
+  it('takes an optional gift note and tick; no note and no tick by default', async () => {
+    const plain = (await body(CheckoutIntentDto, { ...buyer, quote: cart })) as CheckoutIntentDto;
+    expect(plain.giftMessage).toBeNull();
+    expect(plain.giftHidePrices).toBe(false);
+    const gift = (await body(CheckoutIntentDto, {
+      ...buyer,
+      quote: cart,
+      giftMessage: '  For Hana <3  ',
+      giftHidePrices: true,
+    })) as CheckoutIntentDto;
+    expect(gift.giftMessage).toBe('For Hana <3');
+    expect(gift.giftHidePrices).toBe(true);
+    // only a real true ticks it
+    expect(
+      (
+        (await body(CheckoutIntentDto, {
+          ...buyer,
+          quote: cart,
+          giftHidePrices: 'yes',
+        })) as CheckoutIntentDto
+      ).giftHidePrices,
+    ).toBe(false);
+    await expect(
+      body(CheckoutIntentDto, { ...buyer, quote: cart, giftMessage: 'x'.repeat(201) }),
+    ).rejects.toMatchObject({ message: 'Keep the gift message to 200 characters.' });
+  });
+});
+
 describe('payment DTOs', () => {
   it('PayPalCaptureDto needs the PayPal order id', async () => {
     expect(await body(PayPalCaptureDto, { paypalOrderId: 'PP-1' })).toMatchObject({
