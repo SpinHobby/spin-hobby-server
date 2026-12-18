@@ -2,11 +2,12 @@ import { Injectable, Logger } from '@nestjs/common';
 import { createHash, randomBytes } from 'node:crypto';
 import { AppError } from '../../common/errors.js';
 import { RateLimiter } from '../../common/guards/rate-limit.guard.js';
+import { isProduction } from '../../config/app.config.js';
 import { emailSignupEnabled } from '../../config/email.config.js';
 import { Db } from '../../database/db.service.js';
-import { api, EmailService } from '../../integrations/email/email.service.js';
+import { EmailService } from '../../integrations/email/email.service.js';
 import { consentText, consentVersion, type Source } from './consent.js';
-import { confirmEmail, welcomeEmail } from './mailing-list.emails.js';
+import { confirmEmail, confirmUrl, stopUrl, welcomeEmail } from './mailing-list.emails.js';
 
 /** How long a confirmation link works. */
 export const CONFIRM_DAYS = 3;
@@ -114,11 +115,16 @@ export class MailingListService {
     const ok = await this.email
       .send(row.email, mail.subject, mail.html, 'welcome')
       .catch(() => false);
-    if (!ok)
+    if (!ok && isProduction())
       throw new AppError(
         "We couldn't send the confirmation email. Please try again later.",
         503,
         'EMAIL_FAILED',
+      );
+    // on this computer without a local inbox (Mailpit): the links in the log instead, like sign-up codes
+    if (!ok)
+      this.logger.log(
+        `Email list: confirm ${row.email} at ${confirmUrl(token)} (unsubscribe: ${stopUrl(row.stop_token)}); the local inbox didn't take it`,
       );
   }
 
@@ -207,7 +213,7 @@ export class MailingListService {
         r.confirmed_at,
         r.consent_version,
         r.consent_text,
-        `${api()}/mailing-list/stop?token=${String(r.stop_token)}`,
+        stopUrl(String(r.stop_token)),
       ]
         .map(cell)
         .join(','),
