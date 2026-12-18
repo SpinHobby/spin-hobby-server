@@ -207,11 +207,18 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
    * young the order: a hold only keeps other online shoppers away, while a unit sold in person meanwhile lowers the stock snapshot
    * (Square's inventory webhook). Available is the snapshot minus everyone else's holds; if this order no longer fits, it is cancelled
    * (freeing the rest of its items) and the buyer is told the item just sold.
+   *
+   * Except on a retry of a charge that was already asked for (capture_started_at): its stock was checked before that first attempt,
+   * and the first charge may have gone through and lowered the snapshot itself (Square's payment carries the catalog lines). Telling
+   * that buyer "not charged" could be false, so the retry goes to the provider, whose idempotency key returns the first answer.
    */
-  async assertCapturable(order: Pick<OrderRow, 'id' | 'status'>): Promise<void> {
+  async assertCapturable(
+    order: Pick<OrderRow, 'id' | 'status' | 'provider_metadata'>,
+  ): Promise<void> {
     if (order.status === 'cancelled') throw new AppError(EXPIRED_MESSAGE, 409, 'ORDER_EXPIRED');
     if (order.status !== 'pending')
       throw new AppError('This order can no longer be captured.', 409);
+    if (order.provider_metadata?.capture_started_at) return;
 
     const items = await this.db.many<Pick<OrderItemRow, 'square_variation_id'> & { qty: number }>(
       'select square_variation_id, sum(quantity)::int as qty from public.order_items where order_id = $1 and not is_preorder group by 1',

@@ -117,6 +117,30 @@ const paymentCalls = (mock: ReturnType<typeof mockFetch>) =>
   mock.calls.filter((c) => c.url.endsWith('/v2/payments'));
 const oneOff = (id: string, stock = 1) =>
   seedProduct(pglite, { id, name: `One-off ${id}`, category: 'Figures', priceCents: 5000, stock });
+/** Square's inventory webhook, as when the shop sells units at the counter. */
+const soldInPerson = async (variationId: string, left: number) => {
+  const raw = JSON.stringify({
+    event_id: `evt-${variationId}-${left}`,
+    type: 'inventory.count.updated',
+    created_at: new Date().toISOString(),
+    data: {
+      object: {
+        inventory_counts: [
+          { catalog_object_id: variationId, state: 'IN_STOCK', quantity: String(left) },
+        ],
+      },
+    },
+  });
+  const sig = createHmac('sha256', 'whsec')
+    .update('https://api.spinhobby.com/webhooks/square' + raw)
+    .digest('base64');
+  await http
+    .post('/webhooks/square')
+    .set('Content-Type', 'application/json')
+    .set('x-square-hmacsha256-signature', sig)
+    .send(raw)
+    .expect(200);
+};
 
 beforeAll(async () => {
   Object.assign(process.env, {
@@ -494,5 +518,62 @@ describe('review fixes', () => {
     const other = await intent('R1C_V', { auth: ben.auth, code: 'PTS-R1' }).expect(409);
     expect(other.body.quote.discountMessage).toBe('That code has been used up.');
     expect((await order(second.body.orderId)).status).toBe('pending');
+  });
+
+  it('sends a retry of a charge that already started to Square, even when the count dropped meanwhile', async () => {
+    await oneOff('RETRY');
+    const lost = square(() => new Response('{}', { status: 503 }));
+    let id: number;
+    try {
+      id = (await intent('RETRY_V').expect(200)).body.orderId;
+      await pay(id).expect(502);
+    } finally {
+      lost.restore();
+    }
+    // the lost charge went through, and Square's count for the unit it sold reaches us first
+    await soldInPerson('RETRY_V', 0);
+    const ok = square(completed);
+    try {
+      const res = await pay(id).expect(200);
+      expect(res.body.status).toBe('paid');
+      // one key for the order, so Square answers with the first payment instead of charging again
+      expect(paymentCalls(ok).map((c) => c.body.idempotency_key)).toEqual([
+        `spin-hobby-payment-${id}`,
+      ]);
+    } finally {
+      ok.restore();
+    }
+  });
+
+  it('cancels a several-item order whole when one unit sold in person, and frees the rest', async () => {
+    await oneOff('MULTA');
+    await oneOff('MULTB');
+    const res = await http
+      .post('/checkout/intent')
+      .send({
+        quote: {
+          items: [
+            { variationId: 'MULTA_V', quantity: 1 },
+            { variationId: 'MULTB_V', quantity: 1 },
+          ],
+          shippingMethod: 'standard',
+          country: 'CA',
+          province: 'AB',
+        },
+        email: 'fan@example.com',
+        billing: address,
+        shipping: address,
+      })
+      .expect(200);
+    await soldInPerson('MULTB_V', 0);
+    const mock = square(completed);
+    try {
+      expect((await pay(res.body.orderId).expect(409)).body.error).toContain('not been charged');
+      expect(mock.calls).toHaveLength(0);
+    } finally {
+      mock.restore();
+    }
+    expect((await order(res.body.orderId)).status).toBe('cancelled');
+    expect((await quote('MULTA_V').expect(200)).body.warnings).toEqual([]);
   });
 });

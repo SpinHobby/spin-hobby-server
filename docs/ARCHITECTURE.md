@@ -249,7 +249,10 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
 - **Stock is re-checked before every charge**, however young the order (`OrdersService.assertCapturable`): available is
   the stock snapshot minus everyone else's holds. A hold only keeps other online shoppers away; a unit sold at the
   counter lowers the snapshot (Square's inventory webhook) during the hold. If the order no longer fits, it is cancelled
-  (`sold_out` in its history) and the buyer is told the item just sold, without being charged.
+  (`sold_out` in its history) and the buyer is told the item just sold, without being charged. The one exception is a
+  retry of an order whose charge was already asked for (`capture_started_at`, below): its stock was checked before
+  that first attempt, and the first charge may itself have lowered Square's count, so "you have not been charged"
+  could be false. The retry goes to the provider, whose payment key returns the first answer.
 - **A charge in progress is marked.** Right before asking Square, PayPal or the test payment for money,
   `OrdersService.beginCapture` checks the order is still pending and stamps `capture_started_at` in its
   `provider_metadata`. From then on the order is only cancelled by a definite "no" from the provider or by the hold
