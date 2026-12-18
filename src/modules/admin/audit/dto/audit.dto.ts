@@ -9,7 +9,7 @@ const day = (field: string) => (value: unknown) => {
   throw new AppError(`${field} must be a date like 2026-10-01.`);
 };
 
-/** A period of sales, both days included, in the shop's time zone (Toronto). */
+/** A period of sales, both days included, in the shop's time zone (Calgary). */
 export class SalesQuery {
   /** First day, e.g. `2026-10-01`. */
   @Rule(day('from'))

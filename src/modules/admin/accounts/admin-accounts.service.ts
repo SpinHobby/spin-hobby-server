@@ -1,3 +1,4 @@
+import { SHOP_TIME_ZONE } from '../../../config/shop.config.js';
 import { Injectable } from '@nestjs/common';
 import { AppError, notFound } from '../../../common/errors.js';
 import { Db } from '../../../database/db.service.js';
@@ -8,7 +9,6 @@ import type { AccountsQuery, RestrictionDto } from './dto/accounts.dto.js';
 
 /** The longest suspension: anything longer is a ban. */
 const MAX_SUSPENSION_DAYS = 5 * 366;
-const SHOP_TIME_ZONE = 'America/Toronto';
 
 interface AccountRow {
   id: string;
