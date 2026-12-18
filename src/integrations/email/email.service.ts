@@ -569,7 +569,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   /**
    * The shop's own "New order #N" email, sent to the owner and staff when a web order is paid: a stock warning first when a unit it
    * bought may already be gone (sold in person too), then the total, each item, the shipping method, the city it ships to (never the
-   * street: staff open the admin for that) and a button to the Orders screen. `test` marks an order that needs no packing (a test
+   * street: staff open the admin for that) and a button that opens the order in the admin (after sign-in). `test` marks an order that needs no packing (a test
    * payment, or the staging server); `oversoldLater` is the later "Check stock" email, sent when Square's count went below zero after
    * the order was paid (stockIssues then carry Square's `squareCount`).
    */
@@ -643,7 +643,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
         ? `<p><strong>Gift:</strong> ${order.gift_hide_prices ? 'leave prices and the receipt out of the box.' : 'see the note.'}` +
           `${order.gift_message ? `<br><strong>Note:</strong> ${multiline(order.gift_message)}` : ''}</p>`
         : '') +
-      emailButton(`${site()}/admin#Orders`, `Find #${order.id} in Admin > Orders`) +
+      emailButton(`${site()}/admin#Orders/${order.id}`, `Open order #${order.id} in Admin`) +
       `<p style="font-size:12px;color:${C.muted}">You get this for every paid web order. The owner can change who gets it in the server settings.</p>`
     );
   }
