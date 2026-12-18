@@ -7,6 +7,11 @@ import type { OrderRow, OrderWithDetails, OrderWithItems } from '../../../databa
 import { EmailService } from '../../../integrations/email/email.service.js';
 import { PayPalClient } from '../../../integrations/paypal/paypal.client.js';
 import { SquareHttpClient } from '../../../integrations/square/square-http.client.js';
+import {
+  isPickup,
+  PICKUP_NOT_SHIPPED_MESSAGE,
+  type OrderDeliveryColumns,
+} from '../../orders/delivery.js';
 import { EVENTS_AS_JSON, ITEMS_AS_JSON } from '../../orders/order-history.service.js';
 import { AdminLog } from '../admin-log.service.js';
 import type { RefundOrderDto, ShipOrderDto } from './dto/orders.dto.js';
@@ -77,13 +82,17 @@ export class AdminOrdersService {
    */
   async ship(adminId: string, orderId: number, dto: ShipOrderDto) {
     const order = await this.db.transaction(async (tx) => {
-      const current = await this.db.one<Pick<OrderRow, 'id' | 'status' | 'billing_email'>>(
-        'select id, status, billing_email from public.orders where id = $1 for update',
+      const current = await this.db.one<
+        Pick<OrderRow, 'id' | 'status' | 'billing_email'> & OrderDeliveryColumns
+      >(
+        'select id, status, billing_email, delivery_method from public.orders where id = $1 for update',
         [orderId],
         tx,
       );
       if (!current || !['paid', 'fulfilled'].includes(current.status))
         throw new AppError('Only paid orders can be shipped.');
+      // a pickup order is handed over in Calgary, never shipped: no carrier, no tracking, no "has shipped" email
+      if (isPickup(current)) throw new AppError(PICKUP_NOT_SHIPPED_MESSAGE);
       await this.db.exec(
         "update public.orders set status = 'shipped', tracking_number = $2, carrier = $3, shipped_at = now() where id = $1",
         [orderId, dto.trackingNumber, dto.carrier],

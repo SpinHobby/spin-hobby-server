@@ -394,6 +394,33 @@ describe('staff mark a pickup order ready, then picked up', () => {
     await http.post(`/admin/orders/${unpaid}/picked-up`).expect(401);
     await http.post('/admin/orders/999999/picked-up').set('Authorization', staff.auth).expect(404);
   });
+
+  it('the ship step refuses a pickup order, and the dashboard does not list it to ship', async () => {
+    const { orderId } = await paidPickup();
+    const mail = providers();
+    try {
+      const res = await http
+        .post(`/admin/orders/${orderId}/ship`)
+        .set('Authorization', staff.auth)
+        .send({ trackingNumber: '1Z999', carrier: 'UPS' })
+        .expect(400);
+      expect(res.body.error).toBe(
+        'This order is picked up in Calgary: use Ready for pickup, then Picked up.',
+      );
+      expect(sent(mail)).toHaveLength(0);
+    } finally {
+      mail.restore();
+    }
+    const row = (
+      await pglite.query<{ status: string; carrier: string | null }>(
+        'select status, carrier from public.orders where id = $1',
+        [orderId],
+      )
+    ).rows[0];
+    expect(row).toEqual({ status: 'paid', carrier: null });
+    const dash = await http.get('/admin/dashboard').set('Authorization', staff.auth).expect(200);
+    expect((dash.body.toShipList as { id: number }[]).map((o) => o.id)).not.toContain(orderId);
+  });
 });
 
 describe('the gift note and tick', () => {
