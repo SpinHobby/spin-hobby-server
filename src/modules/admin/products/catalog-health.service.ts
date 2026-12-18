@@ -74,7 +74,9 @@ export class CatalogHealthService {
       }>(FOR_SALE_SQL, [MENU_PATTERN]),
       this.db.many<KnownSeries>('select id, name, aliases from public.series order by lower(name)'),
       this.db.many<{ text: string }>(TRUSTED_TEXT_SQL),
-      this.db.many<{ name: string }>('select name from public.catalog_products'),
+      this.db.many<{ name: string; description: string | null }>(
+        'select name, description from public.catalog_products',
+      ),
     ]);
     const products: HealthProduct[] = rows.map((r) => ({
       id: r.id,
@@ -93,6 +95,7 @@ export class CatalogHealthService {
     const vocab = buildVocabulary(
       trusted.map((t) => t.text),
       names.map((n) => n.name),
+      names.map((n) => n.description ?? ''),
     );
     return buildCatalogHealth(products, series, vocab);
   }
