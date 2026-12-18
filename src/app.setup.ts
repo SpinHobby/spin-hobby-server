@@ -16,6 +16,11 @@ import { localUploadDir } from './config/storage.config.js';
 export function configureApp(app: INestApplication) {
   // Base64 photo uploads (already resized in the browser) need more than the 100 kB default.
   (app as NestExpressApplication).useBodyParser('json', { limit: '8mb' });
+  // Browsers send Content-Security-Policy reports (POST /csp-reports) as JSON under their own content types.
+  (app as NestExpressApplication).useBodyParser('json', {
+    type: ['application/csp-report', 'application/reports+json'],
+    limit: '64kb',
+  });
   app.use(requestContext());
   // The storefront loads sample images from this origin, so the default same-origin resource policy would block them.
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));

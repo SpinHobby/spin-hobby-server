@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { AppError } from '../../common/errors.js';
 import { reportError } from '../../integrations/sentry/sentry.js';
 import { Db } from '../../database/db.service.js';
+import type { CspViolation } from './csp-report.js';
 import { UNKNOWN_SOURCE, type VisitSource } from './source.js';
 
 const SHOP_TIME_ZONE = 'America/Toronto';
@@ -82,6 +83,7 @@ export interface ClientErrorReport {
 @Injectable()
 export class AnalyticsService {
   private readonly logger = new Logger('ClientError');
+  private readonly cspLogger = new Logger('CSP');
 
   constructor(private readonly db: Db) {}
 
@@ -219,6 +221,17 @@ export class AnalyticsService {
       `${report.message}${report.page ? ` (on ${report.page})` : ''}${report.release ? ` [${report.release}]` : ''}`,
     );
     reportError(error);
+  }
+
+  /**
+   * Content-Security-Policy violations the website's visitors' browsers reported, one log line each ("CSP" in the server's logs),
+   * so the owner can see what the policy would block before it is enforced. Not sent to Sentry: a stray report is not an error.
+   */
+  cspViolations(violations: CspViolation[]) {
+    for (const v of violations)
+      this.cspLogger.warn(
+        `${v.reportOnly ? 'would block' : 'blocked'} ${v.directive} ${v.blocked} on ${v.page}${v.source ? ` (from ${v.source})` : ''}`,
+      );
   }
 
   /**
