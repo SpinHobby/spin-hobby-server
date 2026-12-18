@@ -258,11 +258,13 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   answered `FAILED`/`CANCELED`), the order is cancelled (`payment_failed`) and its hold and code use are released, so
   the buyer's next Pay press (a new checkout) gets the item. When the outcome is unknown (a timeout, a 5xx), the order
   and its hold stay: the money may still move. PayPal capture failures are still treated as unknown.
-- **The same signed-in buyer checking out again replaces their earlier unpaid checkout** for the same items (the browser
-  closed, a 3-D Secure step or the PayPal window abandoned): it is cancelled (`superseded`) inside the new checkout's
-  transaction. Only orders with the same signed-in customer id are replaced, never one whose charge was started. Guests
-  are not recognised (an email address is not proof of who someone is), so a guest's abandoned checkout still holds its
-  items until the hold ends.
+- **The same signed-in buyer checking out again replaces their earlier unpaid checkout** when it shares an item or
+  carries the same code (the browser closed, a 3-D Secure step or the PayPal window abandoned, then the cart changed):
+  it is cancelled (`superseded`) inside the new checkout's transaction. Only orders with the same signed-in customer id
+  are replaced, never one whose charge was started. Guests are not recognised (an email address is not proof of who
+  someone is), so a guest's abandoned checkout still holds its items until the hold ends. The main case is a guest who
+  opens the PayPal window, closes it and then pays by card: they are told the item is sold out for up to 30 minutes.
+  Fixing that needs a checkout token the website sends back (a website change, not made yet).
 - **One payment key per order** (`spin-hobby-payment-{orderId}` for Square, `spin-hobby-capture-{orderId}` for PayPal)
   keeps double charges impossible: a retry returns the first answer, and trying again after a decline means a new
   order with a new key while the old order can no longer be charged. The reasoning is written where the key is built
