@@ -138,8 +138,10 @@ describe('the new-order email to the shop', () => {
       expect(html).toContain('<strong>Shipping:</strong> Spin Hobby Standard'); // the courier option picked at checkout
       expect(html).toContain('Edmonton, AB, Canada');
       expect(html).not.toContain('10 Jasper Ave'); // the street stays in the admin
-      // the email layout's last pass tags website links (attribution), so the Admin link carries ?utm_... before #Orders
-      expect(html).toMatch(/\/admin(\?[^"#]*)?#Orders/);
+      // the button opens this order in the admin; the email layout's last pass tags website links (attribution), so the link
+      // carries ?utm_... before #Orders/<id>
+      expect(html).toMatch(new RegExp(`/admin(\\?[^"#]*)?#Orders/${orderId}"`));
+      expect(html).toContain(`Open order #${orderId} in Admin`);
       expect(html).not.toContain('Check stock');
       // the buyer's receipt still goes, once
       expect(sent(mail).filter((e) => e.to === BUYER)).toHaveLength(1);
