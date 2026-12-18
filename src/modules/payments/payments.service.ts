@@ -138,16 +138,18 @@ export class PaymentsService {
     if (!order) throw new AppError('Checkout order not found.', 404);
     if (alreadyPaid(order)) return { orderId: order.id, status: order.status };
     await this.orders.assertCapturable(order);
-    await this.orders.beginCapture(order.id);
 
+    // Square's order comes first, before the charge is marked as started: if this call fails, no payment was asked for by this
+    // request, so the order is freed and the buyer can simply check out again; unless another request for the same order (a double
+    // press) has started its charge meanwhile, in which case releaseBeforeCapture leaves it alone.
     let squareOrderId: string;
     try {
       squareOrderId = order.square_order_id ?? (await this.createSquareOrder(order, locationId));
     } catch (error) {
-      // nothing was charged yet: free the order so the buyer can simply check out again
-      await this.orders.releaseFailedCapture(order.id, { reason: 'square_order_failed' });
+      await this.orders.releaseBeforeCapture(order.id, { reason: 'square_order_failed' });
       throw error;
     }
+    await this.orders.beginCapture(order.id);
     // Double charges are impossible because one order has exactly one payment key, spin-hobby-payment-{orderId}, whatever happens:
     //  - a retry of the same order (a double click, a timeout tried again) returns Square's first answer instead of charging again;
     //  - a declined order is cancelled below, so trying again means a new checkout, a new order and so a new key; the old order can

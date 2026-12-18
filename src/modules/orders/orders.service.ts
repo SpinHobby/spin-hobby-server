@@ -309,6 +309,14 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Something failed before any charge was asked for (Square's order call): the order is cancelled so the buyer can check out again,
+   * unless a charge for it has started meanwhile (another request for the same order, a double press), which is left alone.
+   */
+  async releaseBeforeCapture(orderId: number, data: Record<string, unknown>): Promise<void> {
+    await this.db.transaction((tx) => this.cancelPending(tx, [orderId], 'payment_failed', data));
+  }
+
+  /**
    * Cancels those of `ids` that are still pending, gives back the code uses they claimed and records why. Unless `evenIfCapturing`,
    * an order whose charge was already asked for is left alone. Returns the ids it cancelled.
    */

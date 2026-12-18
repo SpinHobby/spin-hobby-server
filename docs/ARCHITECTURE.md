@@ -268,6 +268,8 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   someone is), so a guest's abandoned checkout still holds its items until the hold ends. The main case is a guest who
   opens the PayPal window, closes it and then pays by card: they are told the item is sold out for up to 30 minutes.
   Fixing that needs a checkout token the website sends back (a website change, not made yet).
+- If Square's order call fails before the charge, the order is cancelled so the buyer can check out again, unless a
+  charge for it was started meanwhile by another request for the same order (a double press).
 - **One payment key per order** (`spin-hobby-payment-{orderId}` for Square, `spin-hobby-capture-{orderId}` for PayPal)
   keeps double charges impossible: a retry returns the first answer, and trying again after a decline means a new
   order with a new key while the old order can no longer be charged. The reasoning is written where the key is built

@@ -545,6 +545,32 @@ describe('review fixes', () => {
     }
   });
 
+  it("frees the order when Square's order call fails before any charge, unless a charge for it has started", async () => {
+    await oneOff('SQORD1');
+    await oneOff('SQORD2');
+    const broken = mockFetch({
+      '/v2/orders': () => new Response('{}', { status: 500 }),
+      '/v2/payments': () => completed(),
+    });
+    try {
+      const free = (await intent('SQORD1_V').expect(200)).body.orderId;
+      await pay(free).expect(502);
+      expect(paymentCalls(broken)).toHaveLength(0);
+      expect((await order(free)).status).toBe('cancelled');
+      expect((await quote('SQORD1_V').expect(200)).body.warnings).toEqual([]);
+
+      // another request for the same order (a double press) has started its charge: this one's failure leaves the order alone
+      const busy = (await intent('SQORD2_V').expect(200)).body.orderId;
+      await app.get(OrdersService).beginCapture(busy);
+      await pay(busy).expect(502);
+      expect(paymentCalls(broken)).toHaveLength(0);
+      expect((await order(busy)).status).toBe('pending');
+      expect(await events(busy)).toEqual(['created']);
+    } finally {
+      broken.restore();
+    }
+  });
+
   it('cancels a several-item order whole when one unit sold in person, and frees the rest', async () => {
     await oneOff('MULTA');
     await oneOff('MULTB');
