@@ -54,6 +54,7 @@ export class CheckoutController {
         gift: { message: dto.giftMessage, hidePrices: dto.giftHidePrices },
       },
       user,
+      dto.source,
     );
     return { success: true, ...started };
   }

@@ -4,6 +4,7 @@ import { AppError } from '../../../common/errors.js';
 import { EmailAddress, Rule } from '../../../common/validation/decorators.js';
 import { giftMessage } from '../../orders/delivery.js';
 import type { QuoteInput } from '../../orders/quote.service.js';
+import { parseSource, type VisitSource } from '../../analytics/source.js';
 import { checkoutAddress } from './checkout-address.js';
 import { cartRequest } from './quote-request.dto.js';
 
@@ -105,4 +106,12 @@ export class CheckoutIntentDto {
   /** "This is a gift": nothing priced goes in the box (the packing slip says so). */
   @Rule((v) => v === true)
   giftHidePrices = false;
+
+  /**
+   * Where the visit came from, `{ source, medium, campaign, landing }`, kept with the order for the owner's source report.
+   * Optional: older websites and browsers that ask not to be tracked send none. Unknown sources become `other`, and an unsafe
+   * campaign or medium is dropped rather than refusing the checkout.
+   */
+  @Rule((v) => parseSource(v))
+  source: VisitSource | null = null;
 }
