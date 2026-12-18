@@ -1,11 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { inventoryEvents } from '../../../common/inventory-events.js';
 import { AppError, errorText, notFound } from '../../../common/errors.js';
-import { squareLocationId } from '../../../config/square.config.js';
 import { Db, type Queryable } from '../../../database/db.service.js';
 import type { OrderRow } from '../../../database/rows.js';
 import { EmailService } from '../../../integrations/email/email.service.js';
 import { PayPalClient } from '../../../integrations/paypal/paypal.client.js';
+import { SquareCatalogClient } from '../../../integrations/square/square-catalog.client.js';
 import {
   SquareHttpClient,
   SquareRequestError,
@@ -18,6 +18,10 @@ import { SAMPLE_PREFIX } from '../../sample/catalog.js';
 import { AdminLog } from '../admin-log.service.js';
 import type { CancelOrderDto, RefundOrderDto } from './dto/orders.dto.js';
 
+/** A timestamp as a fixed ISO string (to the second, UTC), so a repeated Square call sends exactly the same body. */
+const ISO = (column: string) =>
+  `to_char(${column} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
+
 /** Statuses an order has been paid in, so it can still be refunded. */
 const REFUNDABLE = ['paid', 'preorder_reserved', 'shipped', 'fulfilled'];
 
@@ -26,8 +30,7 @@ export const REFUND_TOTALS_AS_JSON = `(select coalesce(sum(r.amount_cents), 0) f
      where r.order_id = o.id and r.status <> 'failed')::int as refunded_cents`;
 
 /** The order's refunds, oldest first. */
-const REFUNDS_OF = `select id, seq, amount_cents, status, restock, cancel, request_key,
-       to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as created_iso
+const REFUNDS_OF = `select id, seq, amount_cents, status, restock, cancel, request_key
   from public.order_refunds where order_id = $1 order by seq`;
 
 /** Puts a hand-entered product's units back: the exact reverse of what OrdersService.recordPayment takes off when it is paid. */
@@ -51,10 +54,12 @@ interface RefundRow {
   restock: boolean;
   cancel: boolean;
   request_key: string | null;
-  /** created_at as a fixed ISO string: Square's restock call repeats it exactly, so a retry matches the first request. */
-  created_iso: string;
 }
-type Order = OrderRow & { restocked_at: string | null };
+type Order = OrderRow & { restocked_at: string | null; shop_restocked_at: string | null };
+interface SquareLine {
+  square_variation_id: string;
+  quantity: number;
+}
 
 export interface RefundResult {
   status: string;
@@ -68,7 +73,10 @@ export interface RefundResult {
   remainingCents: number;
   /** Whether the order's items are back on sale (by this request or an earlier one). */
   restocked: boolean;
-  /** Why putting the items back in Square failed; the refund itself stands, and repeating the request tries again. */
+  /**
+   * Why putting the items back in Square failed. The refund stands and our own stock already has its units back; POST
+   * /admin/orders/:id/restock ("Put items back on sale") tries Square again.
+   */
   restockError?: string;
   /** True when this was a repeat of a request that had already gone through: nothing was refunded again. */
   replayed?: boolean;
@@ -114,8 +122,8 @@ const definitelyRefused = (error: unknown) => {
  *
  * Restocking happens at most once per order (orders.restocked_at) and mirrors what a paid web order took: hand-entered products get
  * their units back in our own stock, and Square-stocked products paid through Square (whose Square order took them off Square's
- * count) get a Square adjustment from SOLD back to IN_STOCK; Square's webhook then brings our snapshot up to date as it does after a
- * sale. A PayPal or test order never touched Square's count, so it gets nothing there.
+ * count) get their units added back in Square, the way a cancelled eBay sale's are; Square's webhook then brings our snapshot up to
+ * date as it does after a sale. A PayPal or test order never touched Square's count, so it gets nothing there.
  */
 @Injectable()
 export class OrderRefundsService {
@@ -127,6 +135,7 @@ export class OrderRefundsService {
     private readonly email: EmailService,
     private readonly paypal: PayPalClient,
     private readonly square: SquareHttpClient,
+    private readonly squareCatalog: SquareCatalogClient,
     private readonly rewards: RewardsService,
     private readonly orders: OrdersService,
   ) {}
@@ -191,14 +200,12 @@ export class OrderRefundsService {
   private async run(adminId: string, orderId: number, request: Request): Promise<RefundResult> {
     const { order, refund, replay, earlier } = await this.reserve(adminId, orderId, request);
     if (!replay) await this.ask(order, refund);
-    const restockError =
-      refund.restock && !order.restocked_at ? await this.restockSquare(order, refund) : undefined;
-    const { first, restocked, refundedCents } = await this.complete(
-      adminId,
-      order,
-      refund,
-      restockError,
-    );
+    const { first, refundedCents } = await this.complete(adminId, order, refund);
+    const { restocked, restockError } = refund.restock
+      ? await this.putBack(adminId, order)
+      : { restocked: await this.isRestocked(order.id), restockError: undefined };
+    // the buyer hears about every refund once, an earlier one finished by this request included
+    const customerEmailed = first ? await this.emailBuyer(order, refund, refundedCents) : false;
     if (earlier)
       throw new AppError(
         `An earlier refund of ${money(refund.amount_cents)} on this order had not been confirmed; it has now gone through. Check what is left before refunding again.`,
@@ -209,7 +216,7 @@ export class OrderRefundsService {
     const status = refundedCents >= total ? 'refunded' : order.status;
     return {
       status,
-      customerEmailed: first ? await this.emailBuyer(order, refund.amount_cents) : false,
+      customerEmailed,
       amountCents: refund.amount_cents,
       refundedCents,
       remainingCents: Math.max(total - refundedCents, 0),
@@ -267,7 +274,10 @@ export class OrderRefundsService {
           { remainingCents: remaining },
         );
       const completes = amount === remaining;
-      const restock = request.restock ?? (completes && !hasShipped(order));
+      // a refund restocks only when asked (the admin's refund dialog always says, ticked by default for an order that has not
+      // shipped), so a request that leaves it out (the older Refund button) never puts items back unannounced; a cancel restocks
+      // unless told not to, since only an unshipped order can be cancelled
+      const restock = request.restock ?? (request.cancel && completes);
       if (restock && !completes)
         throw new AppError(
           'Items go back on sale only with the refund that completes the order’s refund.',
@@ -275,8 +285,7 @@ export class OrderRefundsService {
       const refund = await this.db.one<RefundRow>(
         `insert into public.order_refunds (order_id, seq, amount_cents, restock, cancel, request_key, actor_id)
          values ($1, $2, $3, $4, $5, $6, $7)
-         returning id, seq, amount_cents, status, restock, cancel, request_key,
-                   to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as created_iso`,
+         returning id, seq, amount_cents, status, restock, cancel, request_key`,
         [
           orderId,
           (refunds.at(-1)?.seq ?? 0) + 1,
@@ -327,62 +336,29 @@ export class OrderRefundsService {
   }
 
   /**
-   * The Square half of a restock: only the lines a paid Square order sent to Square with their catalog id (PaymentsService
-   * .createSquareOrder), and only for an order paid through Square. One key per order, so a repeat never adds the units twice.
-   * Returns why it failed, or nothing.
+   * Puts a fully refunded order's items back on sale when that did not happen with the refund: staff left restock unticked, or
+   * Square refused its half ("Put items back on sale" in the admin; owner only, as for a refund). Repeating it changes nothing.
    */
-  private async restockSquare(order: Order, refund: RefundRow): Promise<string | undefined> {
-    if (order.provider !== 'square' || !order.square_order_id) return undefined;
-    const lines = (
-      await this.db.many<{ square_item_id: string; square_variation_id: string; quantity: number }>(
-        `select square_item_id, square_variation_id, sum(quantity)::int as quantity
-           from public.order_items where order_id = $1 group by 1, 2 order by 2`,
-        [order.id],
-      )
-    ).filter((l) => !isManualId(l.square_item_id) && !l.square_item_id.startsWith(SAMPLE_PREFIX));
-    if (!lines.length) return undefined;
-    const locationId = squareLocationId();
-    if (!locationId) return 'Square is not configured.';
-    const key = `spin-hobby-restock-${order.id}`;
-    try {
-      await this.square.request(
-        '/v2/inventory/changes/batch-create',
-        {
-          idempotency_key: key,
-          changes: lines.map((l) => ({
-            type: 'ADJUSTMENT',
-            adjustment: {
-              catalog_object_id: l.square_variation_id,
-              location_id: locationId,
-              from_state: 'SOLD',
-              to_state: 'IN_STOCK',
-              quantity: String(l.quantity),
-              occurred_at: refund.created_iso,
-              reference_id: `spin-hobby-${order.id}`,
-            },
-          })),
-        },
-        key,
+  async restock(adminId: string, orderId: number) {
+    const order = await this.db.one<Order>('select * from public.orders where id = $1', [orderId]);
+    if (!order) throw notFound('Order');
+    if (order.status !== 'refunded')
+      throw new AppError(
+        'Only a fully refunded order’s items can be put back on sale this way.',
+        409,
       );
-      inventoryEvents.changed(lines.map((l) => l.square_variation_id));
-      return undefined;
-    } catch (error) {
-      this.logger.warn(`Restocking order #${order.id} in Square failed: ${errorText(error)}`);
-      return errorText(error);
-    }
+    if (order.restocked_at) return { status: order.status, restocked: true, replayed: true };
+    const { restocked, restockError } = await this.putBack(adminId, order);
+    await this.log.write(adminId, 'order.restocked', String(orderId), { restocked });
+    return { status: order.status, restocked, ...(restockError ? { restockError } : {}) };
   }
 
   /**
-   * Records the refund once (the first request to complete it; a repeat finds it done), then the restock once per order. Both in one
-   * transaction with the order's status, history, the admin log and the rewards points the refunded money had earned.
+   * Records the refund once (the first request to complete it; a repeat finds it done), in one transaction with the order's status,
+   * history, the admin log and the rewards points the refunded money had earned.
    */
-  private async complete(
-    adminId: string,
-    order: Order,
-    refund: RefundRow,
-    restockError: string | undefined,
-  ) {
-    const result = await this.db.transaction(async (tx) => {
+  private async complete(adminId: string, order: Order, refund: RefundRow) {
+    return this.db.transaction(async (tx) => {
       await this.db.exec('select 1 from public.orders where id = $1 for update', [order.id], tx);
       const first = !!(await this.db.one(
         "update public.order_refunds set status = 'completed', completed_at = now() where id = $1 and status = 'pending' returning id",
@@ -390,9 +366,8 @@ export class OrderRefundsService {
         tx,
       ));
       const refundedCents = await this.refundedCents(order.id, tx);
-      const full = refundedCents >= Number(order.total_cents);
       if (first) {
-        if (full)
+        if (refundedCents >= Number(order.total_cents))
           await this.db.exec(
             "update public.orders set status = 'refunded' where id = $1",
             [order.id],
@@ -417,34 +392,128 @@ export class OrderRefundsService {
         // the refunded share of the rewards points the order earned
         await this.rewards.takeBackForRefund(order.id, refund.amount_cents, adminId, tx);
       }
-      let restockedNow: { variation_id: string; quantity: number }[] = [];
-      if (refund.restock && !restockError) {
-        const marked = await this.db.one(
-          'update public.orders set restocked_at = now() where id = $1 and restocked_at is null returning id',
-          [order.id],
-          tx,
-        );
-        if (marked) {
-          restockedNow = await this.db.many(RESTOCK_SHOP_ITEMS, [order.id], tx);
-          const items = await this.db.many<{ square_variation_id: string; quantity: number }>(
-            'select square_variation_id, sum(quantity)::int as quantity from public.order_items where order_id = $1 group by 1 order by 1',
-            [order.id],
-            tx,
-          );
-          await this.event(tx, order.id, adminId, 'restocked', { items });
-        }
-      } else if (refund.restock && restockError) {
-        await this.event(tx, order.id, adminId, 'restock_failed', { error: restockError });
-      }
-      const restocked = !!(await this.db.one(
-        'select 1 from public.orders where id = $1 and restocked_at is not null',
+      return { first, refundedCents };
+    });
+  }
+
+  /**
+   * Puts the order's items back on sale, at most once per order, in two halves marked apart so that a Square outage never keeps
+   * our own units off sale: first our own stock (hand-entered products, orders.shop_restocked_at), then Square's count for the
+   * Square-stocked lines of a Square-paid order. orders.restocked_at is set (with a 'restocked' event) once both are done; a Square
+   * failure is recorded as 'restock_failed' and the next try asks Square again with the same keys.
+   */
+  private async putBack(
+    adminId: string,
+    order: Order,
+  ): Promise<{ restocked: boolean; restockError?: string }> {
+    const lines = await this.squareLines(order);
+    const own = await this.db.transaction(async (tx) => {
+      const row = await this.db.one<{ done: boolean; shop_at: string | null }>(
+        `select restocked_at is not null as done, ${ISO('shop_restocked_at')} as shop_at
+           from public.orders where id = $1 for update`,
         [order.id],
         tx,
-      ));
-      return { first, restocked, refundedCents, restockedNow };
+      );
+      if (row!.done) return { done: true, at: null, changed: [] as string[] };
+      let at = row!.shop_at;
+      let changed: string[] = [];
+      if (!at) {
+        at = (await this.db.one<{ at: string }>(
+          `update public.orders set shop_restocked_at = now() where id = $1 returning ${ISO('shop_restocked_at')} as at`,
+          [order.id],
+          tx,
+        ))!.at;
+        changed = (
+          await this.db.many<{ variation_id: string }>(RESTOCK_SHOP_ITEMS, [order.id], tx)
+        ).map((r) => r.variation_id);
+      }
+      const done = !lines.length && (await this.markRestocked(tx, order.id, adminId));
+      return { done: !lines.length || done, at, changed };
     });
-    inventoryEvents.changed(result.restockedNow.map((r) => r.variation_id));
-    return result;
+    inventoryEvents.changed(own.changed);
+    if (own.done) return { restocked: true };
+
+    const error = await this.restockSquare(order, lines, own.at!);
+    if (error) {
+      await this.event(undefined, order.id, adminId, 'restock_failed', {
+        error,
+        own_stock_back: true,
+      });
+      return { restocked: false, restockError: error };
+    }
+    await this.db.transaction(async (tx) => {
+      await this.db.exec('select 1 from public.orders where id = $1 for update', [order.id], tx);
+      await this.markRestocked(tx, order.id, adminId);
+    });
+    return { restocked: true };
+  }
+
+  /** Sets orders.restocked_at and records the 'restocked' event, once. */
+  private async markRestocked(tx: Queryable, orderId: number, adminId: string) {
+    const marked = await this.db.one(
+      'update public.orders set restocked_at = now() where id = $1 and restocked_at is null returning id',
+      [orderId],
+      tx,
+    );
+    if (marked) {
+      const items = await this.db.many<{ square_variation_id: string; quantity: number }>(
+        'select square_variation_id, sum(quantity)::int as quantity from public.order_items where order_id = $1 group by 1 order by 1',
+        [orderId],
+        tx,
+      );
+      await this.event(tx, orderId, adminId, 'restocked', { items });
+    }
+    return true;
+  }
+
+  private async isRestocked(orderId: number) {
+    return !!(await this.db.one(
+      'select 1 from public.orders where id = $1 and restocked_at is not null',
+      [orderId],
+    ));
+  }
+
+  /**
+   * The lines whose units Square's own count took when the order was paid: only for an order paid through Square, and only the
+   * lines its Square order carried with their catalog id (PaymentsService.createSquareOrder), not hand-entered or sample products.
+   */
+  private async squareLines(order: Order): Promise<SquareLine[]> {
+    if (order.provider !== 'square' || !order.square_order_id) return [];
+    const lines = await this.db.many<SquareLine & { square_item_id: string }>(
+      `select square_item_id, square_variation_id, sum(quantity)::int as quantity
+         from public.order_items where order_id = $1 group by 1, 2 order by 2`,
+      [order.id],
+    );
+    return lines.filter(
+      (l) => !isManualId(l.square_item_id) && !l.square_item_id.startsWith(SAMPLE_PREFIX),
+    );
+  }
+
+  /**
+   * The Square half: adds each line's units back to Square's count the way the shop already does when a sale elsewhere is
+   * cancelled (SquareCatalogClient.adjustStock, as for a cancelled eBay sale: NONE to IN_STOCK). One key per order and variation
+   * and a fixed time (when our own half was done), so a retry repeats the same request and Square counts it once. Returns why it
+   * failed, or nothing.
+   */
+  private async restockSquare(
+    order: Order,
+    lines: SquareLine[],
+    occurredAt: string,
+  ): Promise<string | undefined> {
+    try {
+      for (const line of lines)
+        await this.squareCatalog.adjustStock(
+          line.square_variation_id,
+          line.quantity,
+          `spin-hobby-restock-${order.id}-${line.square_variation_id}`,
+          occurredAt,
+        );
+      inventoryEvents.changed(lines.map((l) => l.square_variation_id));
+      return undefined;
+    } catch (error) {
+      this.logger.warn(`Restocking order #${order.id} in Square failed: ${errorText(error)}`);
+      return errorText(error);
+    }
   }
 
   private async refundedCents(orderId: number, tx: Queryable): Promise<number> {
@@ -457,7 +526,7 @@ export class OrderRefundsService {
   }
 
   private event(
-    tx: Queryable,
+    tx: Queryable | undefined,
     orderId: number,
     adminId: string,
     type: string,
@@ -470,17 +539,24 @@ export class OrderRefundsService {
     );
   }
 
-  /** The existing refund email; a mail problem never undoes the refund. */
-  private async emailBuyer(order: Order, amountCents: number): Promise<boolean> {
+  /**
+   * The existing refund email; a mail problem never undoes the refund. It says "cancelled and refunded in full" when this refund
+   * cancels the order or completes its refund, and "we've refunded $X" for a part.
+   */
+  private async emailBuyer(
+    order: Order,
+    refund: RefundRow,
+    refundedCents: number,
+  ): Promise<boolean> {
     if (!order.billing_email || !this.email.configured) return false;
-    const full = amountCents === Number(order.total_cents);
+    const full = refund.cancel || refundedCents >= Number(order.total_cents);
     return this.email
       .send(
         order.billing_email,
         full
           ? `Your Spin Hobby order #${order.id} has been refunded`
           : `A refund on your Spin Hobby order #${order.id}`,
-        this.email.refundedHtml(order.id, amountCents, full),
+        this.email.refundedHtml(order.id, full ? refundedCents : refund.amount_cents, full),
       )
       .catch((e) => {
         this.logger.warn(`Refund email for #${order.id} failed: ${e}`);

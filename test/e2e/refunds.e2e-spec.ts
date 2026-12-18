@@ -160,7 +160,9 @@ describe('a full refund puts the items back on sale', () => {
 
     const fake = providers();
     try {
-      const res = await refund(paid.id, { requestKey: 'full-restock-1' }).expect(200);
+      const res = await refund(paid.id, { restock: true, requestKey: 'full-restock-1' }).expect(
+        200,
+      );
       expect(res.body).toMatchObject({
         status: 'refunded',
         amountCents: paid.total_cents,
@@ -170,17 +172,19 @@ describe('a full refund puts the items back on sale', () => {
         customerEmailed: true,
       });
       expect(await stock(KEY)).toBe(1);
-      // the reverse of what the paid Square order took: only the Square-catalog line, from SOLD back to IN_STOCK
+      // what the paid Square order took, added back the way a cancelled eBay sale's units are (SquareCatalogClient.adjustStock):
+      // only the Square-catalog line, NONE to IN_STOCK at the shop's location
       const [adjust] = callsTo(fake, '/v2/inventory/changes/batch-create');
       expect(adjust.body).toMatchObject({
-        idempotency_key: `spin-hobby-restock-${paid.id}`,
+        idempotency_key: `spin-hobby-restock-${paid.id}-${SQR}`,
         changes: [
           {
             type: 'ADJUSTMENT',
             adjustment: {
               catalog_object_id: SQR,
-              location_id: 'LOC1',
-              from_state: 'SOLD',
+              from_location_id: 'LOC1',
+              to_location_id: 'LOC1',
+              from_state: 'NONE',
               to_state: 'IN_STOCK',
               quantity: '1',
             },
@@ -193,7 +197,9 @@ describe('a full refund puts the items back on sale', () => {
       });
 
       // the same press again: nothing is refunded, restocked or emailed twice
-      const again = await refund(paid.id, { requestKey: 'full-restock-1' }).expect(200);
+      const again = await refund(paid.id, { restock: true, requestKey: 'full-restock-1' }).expect(
+        200,
+      );
       expect(again.body).toMatchObject({ replayed: true, restocked: true, customerEmailed: false });
       expect(await stock(KEY)).toBe(1);
       expect(callsTo(fake, '/v2/refunds')).toHaveLength(1);
@@ -219,7 +225,7 @@ describe('a full refund puts the items back on sale', () => {
     const paid = await buy([KEY, SQR], 'paypal');
     const fake = providers();
     try {
-      await refund(paid.id).expect(200);
+      await refund(paid.id, { restock: true }).expect(200);
       expect(await stock(KEY)).toBe(1);
       expect(callsTo(fake, '/v2/inventory')).toHaveLength(0);
       expect(callsTo(fake, '/captures/')[0].body.amount.value).toBe(
@@ -230,7 +236,7 @@ describe('a full refund puts the items back on sale', () => {
     }
   });
 
-  it('when Square refuses the restock, the refund stands and repeating the press restocks once', async () => {
+  it('when Square refuses the restock, our own stock is back at once and "Put items back on sale" finishes it once', async () => {
     await setStock(KEY, 1);
     const paid = await buy([KEY, SQR], 'square');
     let squareDown = true;
@@ -242,24 +248,37 @@ describe('a full refund puts the items back on sale', () => {
             })
           : { counts: [] },
     });
+    const restock = (who = owner) =>
+      http.post(`/admin/orders/${paid.id}/restock`).set('Authorization', who.auth);
     try {
-      const first = await refund(paid.id, { requestKey: 'restock-retry-1' }).expect(200);
-      expect(first.body).toMatchObject({
-        status: 'refunded',
-        restocked: false,
-        restockError: 'Service unavailable',
-      });
-      expect(await stock(KEY)).toBe(0); // all or nothing: the hand-entered unit waits for Square's too
-      squareDown = false;
-      const second = await refund(paid.id, { requestKey: 'restock-retry-1' }).expect(200);
-      expect(second.body).toMatchObject({ replayed: true, restocked: true });
+      const first = await refund(paid.id, { restock: true, requestKey: 'restock-retry-1' }).expect(
+        200,
+      );
+      expect(first.body).toMatchObject({ status: 'refunded', restocked: false });
+      expect(first.body.restockError).toEqual(expect.any(String));
+      // the hand-entered unit does not wait for Square's
       expect(await stock(KEY)).toBe(1);
+      expect((await order(paid.id)).restocked_at).toBeNull();
+
+      // a new refund press is refused (nothing is left to refund), and staff can't restock
+      await refund(paid.id, { restock: true, requestKey: 'restock-retry-2' }).expect(400);
+      await restock(staff).expect(403);
+
+      squareDown = false;
+      const retry = await restock().expect(200);
+      expect(retry.body).toMatchObject({ success: true, status: 'refunded', restocked: true });
+      expect(await stock(KEY)).toBe(1); // our own unit is not added twice
+      // every try (the Square SDK retries a 503 itself) sends the same key and body, so Square applies it once
       const adjustments = callsTo(fake, '/v2/inventory/changes/batch-create');
-      expect(adjustments).toHaveLength(2);
-      expect(adjustments[1].body).toEqual(adjustments[0].body); // the same key and body, so Square applies it once
+      expect(adjustments.length).toBeGreaterThanOrEqual(2);
+      for (const a of adjustments) expect(a.body).toEqual(adjustments[0].body);
       expect(callsTo(fake, '/v2/refunds')).toHaveLength(1);
-      await refund(paid.id, { requestKey: 'restock-retry-1' }).expect(200);
-      expect(callsTo(fake, '/v2/inventory/changes/batch-create')).toHaveLength(2);
+
+      // pressing it again, or replaying the first refund, changes nothing
+      expect((await restock().expect(200)).body).toMatchObject({ restocked: true, replayed: true });
+      await refund(paid.id, { restock: true, requestKey: 'restock-retry-1' }).expect(200);
+      expect(callsTo(fake, '/v2/inventory/changes/batch-create')).toHaveLength(adjustments.length);
+      expect(await stock(KEY)).toBe(1);
     } finally {
       fake.restore();
     }
@@ -270,6 +289,30 @@ describe('a full refund puts the items back on sale', () => {
       'restock_failed',
       'restocked',
     ]);
+  });
+
+  it('a refund that leaves restock out (the older Refund button) restocks nothing; "Put items back on sale" does it later', async () => {
+    await setStock(KEY, 1);
+    const paid = await buy([KEY], 'paypal');
+    const restock = (id: number) =>
+      http.post(`/admin/orders/${id}/restock`).set('Authorization', owner.auth);
+    const fake = providers();
+    try {
+      const res = await refund(paid.id).expect(200);
+      expect(res.body).toMatchObject({ status: 'refunded', restocked: false });
+      expect(await stock(KEY)).toBe(0);
+      expect((await restock(paid.id).expect(200)).body).toMatchObject({ restocked: true });
+      expect(await stock(KEY)).toBe(1);
+      await restock(paid.id).expect(200);
+      expect(await stock(KEY)).toBe(1);
+    } finally {
+      fake.restore();
+    }
+    expect(await events(paid.id)).toEqual(['created', 'paid', 'refunded', 'restocked']);
+    // an order that is not fully refunded can't be restocked this way
+    const open = await buy([SQR], 'paypal');
+    await restock(open.id).expect(409);
+    await settle(open.id);
   });
 
   it('without restock the stock is unchanged', async () => {
@@ -363,7 +406,7 @@ describe('partial refunds add up', () => {
       const over = await refund(paid.id, { amountCents: total - 999 }).expect(400);
       expect(over.body).toMatchObject({ code: 'MORE_THAN_LEFT', remainingCents: total - 1000 });
 
-      const rest = await refund(paid.id).expect(200);
+      const rest = await refund(paid.id, { restock: true }).expect(200);
       expect(rest.body).toMatchObject({
         status: 'refunded',
         amountCents: total - 1000,
@@ -380,7 +423,13 @@ describe('partial refunds add up', () => {
         success: false,
         error: 'This order cannot be refunded.',
       });
-      expect(refundMails(fake)).toHaveLength(3);
+      const mails = refundMails(fake);
+      expect(mails).toHaveLength(3);
+      expect(mails[0].body.html).toContain("We've refunded <strong>$5.00</strong>");
+      // the refund that completes the order says so, with the order's whole refunded total
+      expect(mails[2].body.html).toContain(
+        `refunded in full: <strong>$${(total / 100).toFixed(2)}</strong>`,
+      );
     } finally {
       fake.restore();
     }
@@ -440,6 +489,10 @@ describe('partial refunds add up', () => {
       answer = 'ok';
       const next = await refund(paid.id, { amountCents: 200 }).expect(409);
       expect(next.body.code).toBe('EARLIER_REFUND_COMPLETED');
+      // the buyer still hears about the refund that went through
+      expect(refundMails(fake).map((m) => m.body.html)).toEqual([
+        expect.stringContaining("We've refunded <strong>$3.00</strong>"),
+      ]);
       const keys = callsTo(fake, '/v2/refunds').map((c) => c.body.idempotency_key);
       expect(keys).toEqual([`spin-hobby-refund-${paid.id}-n1`, `spin-hobby-refund-${paid.id}-n1`]);
       // a definite "no" lets the reserved amount go
@@ -517,6 +570,26 @@ describe('cancelling an order', () => {
       'cancelled',
       'restocked',
     ]);
+  });
+
+  it('after a partial refund, cancelling refunds the rest and tells the buyer the order was cancelled', async () => {
+    const paid = await buy([SQR], 'paypal');
+    const fake = providers();
+    try {
+      await refund(paid.id, { amountCents: 100 }).expect(200);
+      const res = await cancel(paid.id, { requestKey: 'cancel-after-part' }).expect(200);
+      expect(res.body).toMatchObject({
+        status: 'refunded',
+        amountCents: paid.total_cents - 100,
+        refundedCents: paid.total_cents,
+      });
+      const mails = refundMails(fake);
+      expect(mails).toHaveLength(2);
+      expect(mails[1].body.subject).toBe(`Your Spin Hobby order #${paid.id} has been refunded`);
+      expect(mails[1].body.html).toContain('cancelled and refunded in full');
+    } finally {
+      fake.restore();
+    }
   });
 
   it('refuses a shipped order', async () => {

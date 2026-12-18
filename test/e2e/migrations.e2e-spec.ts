@@ -134,3 +134,20 @@ describe('20261218010000_order_refunds', () => {
     await pglite.close();
   });
 });
+
+describe('20261218020000_order_shop_restocked_at', () => {
+  it('adds an empty shop_restocked_at to existing orders and is safe to run twice', async () => {
+    const FILE = '20261218020000_order_shop_restocked_at.sql';
+    const { pglite } = await createDatabase({ migrations: FILES.filter((f) => f < FILE) });
+    await pglite.query(
+      `insert into public.orders (status, provider, subtotal_cents, shipping_cents, total_cents, shipping_method, billing_email, billing_address, shipping_address)
+       values ('refunded', 'square', 1000, 0, 1000, 'standard', 'fan@example.com', '{}', '{}')`,
+    );
+    const sql = readFileSync(join(SOURCE, FILE), 'utf8');
+    await pglite.exec(sql);
+    await pglite.exec(sql);
+    const rows = await pglite.query('select shop_restocked_at from public.orders');
+    expect(rows.rows).toEqual([{ shop_restocked_at: null }]);
+    await pglite.close();
+  });
+});
