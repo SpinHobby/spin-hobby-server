@@ -26,7 +26,7 @@ import {
 } from '../../config/email.config.js';
 import { EmailQuotaService, type EmailKind } from './email-quota.service.js';
 import { EMAIL_COLORS, emailButton, emailLayout, trackingUrl } from './layout.js';
-import { tagEmailLinks, type EmailMedium } from './utm.js';
+import { layoutMedium, tagEmailLinks, type EmailMedium } from './utm.js';
 
 const money = (cents: unknown) =>
   `${Number(cents) < 0 ? '-' : ''}$${(Math.abs(Number(cents)) / 100).toFixed(2)}`;
@@ -195,12 +195,17 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const transport = mailTransport();
     if (transport === 'off')
       throw new AppError('Email is not configured (RESEND_API_KEY, FROM_EMAIL).', 503);
-    const page = emailLayout({
-      body: html,
-      preheader: preheaderOf(html),
-      site: site(),
-      supportEmail: supportEmail(),
-    });
+    // the last pass of tagging: links the template tagged keep their medium; the logo, the footer and any untagged link get one too
+    const page = tagEmailLinks(
+      emailLayout({
+        body: html,
+        preheader: preheaderOf(html),
+        site: site(),
+        supportEmail: supportEmail(),
+      }),
+      site(),
+      layoutMedium(html, kind),
+    );
     if (transport === 'mailpit')
       return (await this.toMailpit(to, subject, page)) ? 'sent' : 'failed';
     if (!mayEmail(to)) {

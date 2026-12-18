@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { StorefrontProductRow } from '../../database/rows.js';
 import { EmailService, unsubscribeHeaders } from './email.service.js';
-import { tagEmailLinks } from './utm.js';
+import { emailLayout } from './layout.js';
+import { layoutMedium, tagEmailLinks } from './utm.js';
 
 const SITE = 'https://spinhobby.com';
 const hrefs = (html: string) =>
@@ -32,6 +33,30 @@ describe('tagEmailLinks', () => {
       `<img src="${SITE}/assets/mascot/clover.png">` +
       `<a href="mailto:shop@spinhobby.com">mail</a>`;
     expect(tagEmailLinks(html, SITE, 'reminder')).toBe(html);
+  });
+
+  it("gives the layout's logo and footer links the body's own medium, or else the kind of email", () => {
+    const body = tagEmailLinks(`<a href="${SITE}/cart">cart</a>`, SITE, 'reminder');
+    expect(layoutMedium(body, 'news')).toBe('reminder');
+    expect(layoutMedium('<p>Your code is 123456</p>', 'code')).toBe('account');
+    expect(layoutMedium(`<a href="${SITE}/order-status?order=1">status</a>`, 'order')).toBe(
+      'order',
+    );
+    // the pass deliver() makes on the finished page: every link to the website is tagged once, the mailto left alone
+    const page = emailLayout({
+      body,
+      preheader: '',
+      site: SITE,
+      supportEmail: 'shop@spinhobby.com',
+    });
+    const links = hrefs(tagEmailLinks(page, SITE, layoutMedium(body, 'news')));
+    const toSite = links.filter((h) => h.startsWith(SITE));
+    expect(toSite.length).toBeGreaterThanOrEqual(3); // logo, the body's link, footer
+    for (const h of toSite) {
+      expect(new URL(h).searchParams.getAll('utm_source')).toEqual(['email']);
+      expect(new URL(h).searchParams.getAll('utm_medium')).toEqual(['reminder']);
+    }
+    expect(links).toContain('mailto:shop@spinhobby.com');
   });
 });
 
