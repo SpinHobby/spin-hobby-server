@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Db } from '../../../database/db.service.js';
 import type { OrderRow, StorefrontProductRow } from '../../../database/rows.js';
+import { isPickup, type OrderDeliveryColumns } from '../../orders/delivery.js';
 
 const DAY_MS = 86_400_000;
 /** Order statuses that count as a sale. */
@@ -14,9 +15,10 @@ export class AdminDashboardService {
   async summary() {
     const [orders, alerts, products, reserved] = await Promise.all([
       this.db.many<
-        Pick<OrderRow, 'id' | 'billing_email' | 'total_cents' | 'status' | 'created_at'>
+        Pick<OrderRow, 'id' | 'billing_email' | 'total_cents' | 'status' | 'created_at'> &
+          Pick<OrderDeliveryColumns, 'delivery_method'>
       >(
-        'select id, billing_email, total_cents, status, created_at from public.orders order by created_at desc limit 100',
+        'select id, billing_email, total_cents, status, created_at, delivery_method from public.orders order by created_at desc limit 100',
       ),
       this.db.one<{ count: number }>(
         'select count(*)::int as count from public.stock_alerts where notified_at is null',
@@ -36,7 +38,8 @@ export class AdminDashboardService {
     ]);
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    const toShip = orders.filter((o) => o.status === 'paid');
+    // a pickup order is handed over in Calgary, not shipped, so it is never on the to-ship list
+    const toShip = orders.filter((o) => o.status === 'paid' && !isPickup(o));
     const preorders = orders.filter((o) => o.status === 'preorder_reserved');
     // The "Low stock" card leads with items that are running low, then the ones already sold out.
     const low = products

@@ -239,6 +239,8 @@ const EXPECTED: string[] = [
   'POST /admin/model-jobs/:jobId/retry [staff]',
   'POST /admin/model-jobs/:jobId/use [staff]',
   'POST /admin/orders/:id/cancel [staff]',
+  'POST /admin/orders/:id/picked-up [staff]',
+  'POST /admin/orders/:id/pickup-ready [staff]',
   'POST /admin/orders/:id/refund [owner]',
   'POST /admin/orders/:id/restock [owner]',
   'POST /admin/orders/:id/ship [staff]',

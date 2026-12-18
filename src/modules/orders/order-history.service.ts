@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { AppError, notFound } from '../../common/errors.js';
 import { Db } from '../../database/db.service.js';
 import type { AppUser } from '../auth/auth.service.js';
+import { isPickup, type OrderDeliveryColumns } from './delivery.js';
 import type { OrderRow, OrderWithDetails } from '../../database/rows.js';
 
 /** Looking up orders as the customer who placed them (or as staff). */
@@ -50,6 +51,8 @@ export class OrderHistoryService {
       status: order.status,
       createdAt: order.created_at,
       shippingMethod: order.shipping_method,
+      // 'pickup' for an order collected in Calgary: the status page words it as a pickup (no tracking, no shipping)
+      delivery: isPickup(order as OrderDeliveryColumns) ? 'pickup' : 'ship',
       subtotalCents: Number(order.subtotal_cents),
       discountCode: order.discount_code,
       discountCents: Number(order.discount_cents ?? 0),
@@ -73,7 +76,9 @@ export class OrderHistoryService {
         isPreorder: i.is_preorder,
       })),
       events: order.order_events
-        .filter((e) => ['created', 'paid', 'shipped', 'refunded'].includes(e.event_type))
+        .filter((e) =>
+          ['created', 'paid', 'shipped', 'picked_up', 'refunded'].includes(e.event_type),
+        )
         .map((e) => ({ type: e.event_type, at: e.created_at })),
     };
   }
