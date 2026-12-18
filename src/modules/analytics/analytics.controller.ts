@@ -4,6 +4,7 @@ import { AppError } from '../../common/errors.js';
 import { RateLimit } from '../../common/guards/rate-limit.guard.js';
 import { Access } from '../auth/access.js';
 import { AnalyticsService } from './analytics.service.js';
+import { parseCspReport } from './csp-report.js';
 import { SourceReportQuery } from './dto/source-report.dto.js';
 import { parseEvents } from './events.js';
 import { parseSource } from './source.js';
@@ -50,6 +51,20 @@ export class AnalyticsController {
       page: text(b.page, 300),
       release: text(b.release, 40),
     });
+  }
+
+  /**
+   * What the website's Content-Security-Policy refused, or would refuse, as the browser reports it (the `report-uri` shape or the
+   * Reporting API's; see csp-report.ts). Browsers send these on their own, so the body is the browser's, not a DTO.
+   */
+  @Post('csp-reports')
+  @HttpCode(204)
+  @Access('public')
+  @RateLimit({ limit: 30, windowMs: 60_000 })
+  cspReport(@Body() body: unknown) {
+    const violations = parseCspReport(body);
+    if (!violations) throw new AppError('Send a CSP violation report.');
+    this.analytics.cspViolations(violations);
   }
 
   /** Visits, product views, add-to-carts, checkouts and paid orders over the last `days` (default 30), for the dashboard. */
