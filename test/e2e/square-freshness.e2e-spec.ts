@@ -15,6 +15,10 @@ describe('Square stock freshness on GET /health', () => {
       .update('https://api.spinhobby.com/webhooks/square' + raw)
       .digest('base64');
   const health = async () => {
+    const saved = {
+      DATABASE_URL: process.env.DATABASE_URL,
+      SUPABASE_PUBLISHABLE_KEY: process.env.SUPABASE_PUBLISHABLE_KEY,
+    };
     process.env.DATABASE_URL = 'postgresql://unused-in-tests';
     process.env.SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_test';
     const supabase = mockFetch({
@@ -25,6 +29,9 @@ describe('Square stock freshness on GET /health', () => {
       return (await http.get('/health')).body;
     } finally {
       supabase.restore();
+      for (const [key, value] of Object.entries(saved))
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
     }
   };
 
