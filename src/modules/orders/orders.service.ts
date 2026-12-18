@@ -103,12 +103,28 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       };
     }
     // the address being paid for decides the courier rates, whatever the quote form had typed so far
-    const ship = (details.shipping ?? {}) as { postalCode?: unknown; city?: unknown };
+    const ship = (details.shipping ?? {}) as {
+      postalCode?: unknown;
+      city?: unknown;
+      country?: unknown;
+      province?: unknown;
+    };
+    // ...and so do the tax and the shipping zone (CheckoutIntentDto checked that its postal code belongs to its province). When the
+    // quote was priced for somewhere else, the buyer sees the address's prices before any order is made.
+    const country = ship.country === 'CA' || ship.country === 'US' ? ship.country : input.country;
+    const province =
+      typeof ship.province === 'string' && ship.province.trim()
+        ? ship.province.trim().toUpperCase()
+        : input.province;
+    // (a pickup order is priced in Alberta whatever the cart was sent with, so its collector's contact never moves it)
+    const elsewhere = !pickup && (country !== input.country || province !== input.province);
     input = {
       ...input,
       userId: user?.id ?? null,
       postalCode: typeof ship.postalCode === 'string' ? ship.postalCode : input.postalCode,
       city: typeof ship.city === 'string' ? ship.city.slice(0, 80) : input.city,
+      country,
+      province,
     };
     await this.quotes.warmShipping(input);
     return this.db.transaction(async (tx) => {
@@ -163,7 +179,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       // the courier option the shopper picked isn't offered any more (rates changed): show them the new choices first
       const lostOption =
         !pickup && !!input.shippingOption && quote.shippingOption?.id !== input.shippingOption;
-      if (!quote.lines.length || quote.warnings.length || lostCode || lostOption)
+      if (!quote.lines.length || quote.warnings.length || lostCode || lostOption || elsewhere)
         return { changed: quote };
       const settings = await this.store.settings(tx);
       const order = await this.db.one<Pick<OrderRow, 'id' | 'total_cents' | 'provider'>>(

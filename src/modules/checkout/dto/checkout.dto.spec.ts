@@ -79,10 +79,19 @@ describe('QuoteRequestDto', () => {
 });
 
 describe('CheckoutIntentDto', () => {
+  const home = {
+    firstName: 'Aki',
+    lastName: 'Tanaka',
+    address1: '10 Jasper Ave',
+    city: 'Edmonton',
+    province: 'AB',
+    postalCode: 'T5J 0N3',
+    country: 'CA',
+  };
   const buyer = {
     email: ' Fan@Example.com ',
-    billing: { city: 'Edmonton' },
-    shipping: { city: 'Calgary' },
+    billing: home,
+    shipping: { ...home, city: 'Calgary', postalCode: 't2p1j9' },
   };
 
   it('takes the cart under `quote`', async () => {
@@ -93,8 +102,8 @@ describe('CheckoutIntentDto', () => {
     });
     expect(dto).toMatchObject({
       email: 'fan@example.com',
-      billing: { city: 'Edmonton' },
-      shipping: { city: 'Calgary' },
+      billing: { city: 'Edmonton', postalCode: 'T5J 0N3' },
+      shipping: { city: 'Calgary', postalCode: 'T2P 1J9' },
     });
   });
 

@@ -169,6 +169,7 @@ const EXPECTED: string[] = [
   'GET /ops/database [owner]',
   'GET /orders [user]',
   'GET /orders/:id [user]',
+  'GET /orders/confirmation [public] limit 10/600s',
   'GET /orders/lookup [public] limit 10/600s',
   'GET /product-photos/backgrounds [public]',
   'GET /product-photos/on-background [public]',
