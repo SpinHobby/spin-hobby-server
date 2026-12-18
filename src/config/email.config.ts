@@ -1,3 +1,4 @@
+import { isProduction, isStaging } from './app.config.js';
 import { env, envList, envNumber } from './env.js';
 import { ownerEmails, staffEmails } from './auth.config.js';
 
@@ -82,4 +83,25 @@ export const winBackOn = () =>
 export const winBackDays = () => {
   const days = envNumber('WIN_BACK_DAYS', 90);
   return Number.isFinite(days) ? Math.max(30, Math.round(days)) : 90;
+};
+
+/**
+ * Whether shoppers may join the shop's email list (`POST /mailing-list`, the website's footer form). `EMAIL_SIGNUP=on` or `off`; on by
+ * default everywhere but the live site, where it is off until the owner switches it on (and has set SHOP_MAILING_ADDRESS). Off, asking
+ * to join is refused; confirming, unsubscribing and the owner's count and export keep working. Staging runs with NODE_ENV=production
+ * too, so it is told apart by APP_ENV.
+ */
+export const emailSignupEnabled = () => {
+  const v = env('EMAIL_SIGNUP');
+  return v ? v === 'on' : !isProduction() || isStaging();
+};
+
+/**
+ * At most this many email-list confirmation emails a day, from every sender together (`MAILING_LIST_DAILY_CONFIRMS`, default 30; 0 sends
+ * none). Past it, asking to join still gets the usual answer, so a bot filling the form with made-up addresses cannot use up Resend's
+ * daily limit, which order emails and sign-in codes share.
+ */
+export const mailingListDailyConfirms = () => {
+  const n = envNumber('MAILING_LIST_DAILY_CONFIRMS', 30);
+  return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 30;
 };
