@@ -89,6 +89,37 @@ Since December 2026 they also carry:
 
 Order emails (confirmation, shipped, refund, sign-in codes) have no stop link and none of this: a shopper cannot opt out of them.
 
+## The email list ("New arrivals and sales by email")
+
+The website's footer has a small sign-up (behind its `emailSignup` flag). It is double opt-in, as Canada's anti-spam law (CASL) expects
+(`src/modules/mailing-list/`, table `mailing_list`):
+
+- **Asking to join** (`POST /mailing-list`: email, optional first name, where the form was shown, the version of the words it showed)
+  makes a `pending` row and sends one email, "Confirm your Spin Hobby email sign-up". Nobody is on the list until they use its link.
+  The answer is the same whatever the address's state, so the form never tells a stranger who is on the list; an address already on
+  the list gets no email. Limits: 5 asks per 10 minutes per sender, and at most 3 confirmation emails a day per address.
+- **The words of consent** come from the server (`GET /mailing-list`, `consent.ts`), so the website shows exactly what is stored. Each
+  row keeps when (`requested_at`, `confirmed_at`), where (`source`: footer, home, ...) and the exact words with their version
+  (`consent_text`, `consent_version`: the version changes by itself whenever the words do, including when `SHOP_MAILING_ADDRESS` is set).
+- **The confirmation link** opens the website's `/email/confirm` page, whose button confirms. It works once, for 3 days; asking again
+  sends a fresh link and the older one stops working. Only a SHA-256 of the link's secret is stored. Confirming sends one short
+  "You're on the Spin Hobby list" email.
+- **Every email to the list** (the confirmation included) ends with `listFooter`: why they get it, an Unsubscribe link and the
+  sender line (name, mailing address or "Canada", site), and is sent with the one-click `List-Unsubscribe` headers. The link
+  (`/mailing-list/stop`) opened in a browser goes on to the website's `/email/unsubscribe` page, which asks first; a POST to it (that
+  page's button, or the mail app's own button) unsubscribes at once. Unsubscribing also adds the address to `marketing_stops` (no
+  win-back email). Joining again later starts a new `pending` and needs the new link.
+- **The owner** sees the counts (confirmed, waiting, unsubscribed, by where they signed up) and downloads a CSV of confirmed
+  subscribers in Admin > Dashboard (`GET /admin/mailing-list`, `GET /admin/mailing-list/export`, owner only). Each CSV row has its own
+  unsubscribe link, to put in any email sent to them by another tool.
+- **The server switch:** `EMAIL_SIGNUP=on|off`. On by default locally and on staging, **off on the live site** until it is set to
+  `on`; off, asking to join is refused (503) and the website hides the form, while confirming, unsubscribing and the owner's view keep
+  working. Set `SHOP_MAILING_ADDRESS` before switching it on.
+
+Nothing sends to the list yet: there is no broadcast. A later "send to the list" must use `listFooter`, send only to `confirmed`
+rows, and fit Resend's plan (100 a day and 3,000 a month on the free plan, shared with order emails), so a list of more than a few
+dozen needs a paid plan or Resend's Broadcasts/Audiences, sent in batches.
+
 ## Asking for a review
 
 Ten days after an order ships (`REVIEW_REQUEST_DAYS`; `0` turns it off), its shopper gets one email, "How is your Spin Hobby
