@@ -1,0 +1,312 @@
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { errorText } from '../../common/errors.js';
+import type { ExternalJson } from '../../common/external-json.js';
+import { Db } from '../../database/db.service.js';
+import type { OrderRow } from '../../database/rows.js';
+import { PayPalClient } from '../../integrations/paypal/paypal.client.js';
+import { SquareHttpClient } from '../../integrations/square/square-http.client.js';
+import { squareLocationId } from '../../config/square.config.js';
+import {
+  paymentProviderTimeoutMs,
+  paymentRecoveryAfterMinutes,
+  paymentRecoveryIntervalMinutes,
+} from '../../config/payments.config.js';
+import { OrdersService } from '../orders/orders.service.js';
+import { testPaymentsActive } from './test-payments.js';
+import { UNSETTLED_CHARGE } from './stuck-payments.service.js';
+
+type Order = Pick<
+  OrderRow,
+  'id' | 'provider' | 'status' | 'total_cents' | 'square_order_id' | 'provider_metadata'
+>;
+const COLUMNS = 'o.id, o.provider, o.status, o.total_cents, o.square_order_id, o.provider_metadata';
+
+/** Orders whose charge started more than $1 minutes ago with no answer recorded, oldest first. */
+const DUE = `select ${COLUMNS} from public.orders o
+  where ${UNSETTLED_CHARGE}
+    and (o.provider_metadata ->> 'capture_started_at')::timestamptz < now() - make_interval(mins => $1::int)
+  order by o.id limit 50`;
+const BY_SQUARE_ORDER = `select ${COLUMNS} from public.orders o
+  where o.provider = 'square' and o.square_order_id = $1 and ${UNSETTLED_CHARGE}`;
+const BY_PAYPAL_ORDER = `select ${COLUMNS} from public.orders o
+  where o.provider = 'paypal' and o.provider_metadata ->> 'paypal_order_id' = $1 and ${UNSETTLED_CHARGE}`;
+const MARK_CHECKED = `update public.orders
+    set provider_metadata = provider_metadata || jsonb_build_object('payment_checked_at', now())
+  where id = $1`;
+
+/** What the provider says became of an order's charge. */
+type Verdict =
+  | {
+      kind: 'paid';
+      paymentId: string;
+      receiptUrl: string | null;
+      data: Record<string, unknown>;
+    }
+  /** The provider holds no payment for it (or only failed ones): no money moved. */
+  | { kind: 'none' }
+  /** Still in progress, or an answer that needs a person (an amount that does not match): asked again next time. */
+  | { kind: 'unknown'; reason: string };
+
+export type RecoveryOutcome = 'recovered' | 'released' | 'unknown';
+export interface RecoverySummary {
+  checked: number;
+  recovered: number;
+  released: number;
+  unknown: number;
+}
+type Via = 'payment_check' | 'square_webhook' | 'paypal_webhook';
+
+/** Square's ListPayments pages followed for one order (100 payments each) before giving up for this pass. */
+const MAX_PAGES = 20;
+
+/** When the order's charge was asked for (NaN if never). */
+const startedAt = (order: Order) => {
+  const at = order.provider_metadata?.capture_started_at;
+  return typeof at === 'string' ? Date.parse(at) : NaN;
+};
+const cents = (value: unknown) => Math.round(Number(value) * 100);
+
+/**
+ * Finishes charges whose answer was lost (a timeout, a restart, the browser closing between the provider taking the money and the shop
+ * recording it). Every PAYMENT_RECOVERY_INTERVAL_MINUTES it asks the provider about each order whose charge started more than
+ * PAYMENT_RECOVERY_AFTER_MINUTES ago with no answer: Square by the Square order the charge was made for, PayPal by its checkout order.
+ * A completed payment is recorded through OrdersService.markPaid, the same path as a live answer (stock, receipt, the shop's alert),
+ * which only ever records it once; a provider holding no payment lets the order go, as a declined card does. Anything else is left
+ * as it is and asked again. A provider's payment webhook is a second way to learn of a completed payment. Safe to run twice, in two
+ * processes at once and across a restart: every write is conditional on the order's current state.
+ */
+@Injectable()
+export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(PaymentRecoveryService.name);
+  private timer?: NodeJS.Timeout;
+  private running: Promise<RecoverySummary> | null = null;
+
+  constructor(
+    private readonly db: Db,
+    private readonly orders: OrdersService,
+    private readonly square: SquareHttpClient,
+    private readonly paypal: PayPalClient,
+  ) {}
+
+  onModuleInit() {
+    const minutes = paymentRecoveryIntervalMinutes();
+    if (!minutes) return;
+    this.timer = setInterval(() => {
+      this.run()
+        .then((s) => {
+          if (s.recovered || s.released)
+            this.logger.log(
+              `Payment check: ${s.recovered} payment(s) recovered, ${s.released} order(s) released.`,
+            );
+        })
+        .catch((e) => this.logger.error(`Payment check failed: ${errorText(e)}`));
+    }, minutes * 60_000);
+    this.timer.unref();
+  }
+
+  onModuleDestroy() {
+    clearInterval(this.timer);
+  }
+
+  /** One pass over the orders due a check. A pass already running in this process is joined rather than started twice. */
+  run(): Promise<RecoverySummary> {
+    this.running ??= this.pass().finally(() => {
+      this.running = null;
+    });
+    return this.running;
+  }
+
+  private async pass(): Promise<RecoverySummary> {
+    const due = await this.db.many<Order>(DUE, [paymentRecoveryAfterMinutes()]);
+    const summary: RecoverySummary = { checked: 0, recovered: 0, released: 0, unknown: 0 };
+    for (const order of due) {
+      // a local copy with no payment keys has no provider to ask
+      if (testPaymentsActive(order.provider)) continue;
+      summary.checked++;
+      try {
+        summary[await this.check(order)]++;
+      } catch (e) {
+        summary.unknown++;
+        this.logger.warn(`Payment check for order #${order.id} failed: ${errorText(e)}`);
+      }
+    }
+    return summary;
+  }
+
+  private async check(order: Order): Promise<RecoveryOutcome> {
+    const verdict =
+      order.provider === 'square' ? await this.askSquare(order) : await this.askPayPal(order);
+    if (verdict.kind === 'paid') {
+      await this.settle(order.id, verdict, 'payment_check');
+      return 'recovered';
+    }
+    if (verdict.kind === 'unknown') {
+      this.logger.warn(`Order #${order.id}: payment still unknown (${verdict.reason}).`);
+      return 'unknown';
+    }
+    // nothing was taken: a pending order is let go as a declined card is (stock and code use freed); one the hold already cancelled is
+    // only noted as checked. Both writes leave an order that a late answer has just paid untouched.
+    if (order.status === 'pending')
+      await this.orders.releaseFailedCapture(order.id, {
+        reason: 'no_payment_at_provider',
+        by: 'payment_check',
+      });
+    await this.db.exec(MARK_CHECKED, [order.id]);
+    return 'released';
+  }
+
+  /**
+   * Square: the payments made in the minutes around the charge, matched by the Square order it was made for (each of our orders has its
+   * own, spin-hobby-{id}). The time window is on Square's created_at and is wide enough for any request that could have reached it.
+   */
+  private async askSquare(order: Order): Promise<Verdict> {
+    const squareOrderId = order.square_order_id;
+    const started = startedAt(order);
+    if (!squareOrderId || Number.isNaN(started))
+      return { kind: 'unknown', reason: 'no Square order to look up' };
+    const location = squareLocationId();
+    if (!location) return { kind: 'unknown', reason: 'Square is not configured' };
+    const query = new URLSearchParams({
+      location_id: location,
+      begin_time: new Date(started - 5 * 60_000).toISOString(),
+      end_time: new Date(started + 30 * 60_000).toISOString(),
+      sort_order: 'ASC',
+      limit: '100',
+    });
+    const mine: ExternalJson[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; ; page++) {
+      if (page === MAX_PAGES)
+        return { kind: 'unknown', reason: 'too many Square payments to list' };
+      if (cursor) query.set('cursor', cursor);
+      const body = await this.square.get(`/v2/payments?${query}`);
+      for (const p of (body.payments ?? []) as ExternalJson[])
+        if (p.order_id === squareOrderId) mine.push(p);
+      cursor = body.cursor;
+      if (!cursor) break;
+    }
+    const done = mine.find((p) => p.status === 'COMPLETED');
+    if (done) return this.squareVerdict(order, done);
+    if (mine.some((p) => p.status === 'APPROVED' || p.status === 'PENDING'))
+      return { kind: 'unknown', reason: 'the Square payment is still in progress' };
+    return { kind: 'none' };
+  }
+
+  private squareVerdict(order: Order, payment: ExternalJson): Verdict {
+    const amount = payment.amount_money;
+    if (Number(amount?.amount) !== Number(order.total_cents) || amount?.currency !== 'CAD')
+      return {
+        kind: 'unknown',
+        reason: `Square took ${amount?.amount} ${amount?.currency} for a ${order.total_cents} CAD order`,
+      };
+    return {
+      kind: 'paid',
+      paymentId: String(payment.id),
+      receiptUrl: payment.receipt_url ?? null,
+      data: { square_order_id: order.square_order_id, payment_id: payment.id },
+    };
+  }
+
+  /** PayPal: the checkout order the buyer approved, and its captures (the same lookup a capture's own answer would carry). */
+  private async askPayPal(order: Order): Promise<Verdict> {
+    const paypalOrderId = order.provider_metadata?.paypal_order_id;
+    if (typeof paypalOrderId !== 'string' || !paypalOrderId)
+      return { kind: 'unknown', reason: 'no PayPal order to look up' };
+    const found = await this.paypal.getOrder(paypalOrderId);
+    const captures = ((found.purchase_units ?? []) as ExternalJson[]).flatMap(
+      (u) => (u.payments?.captures ?? []) as ExternalJson[],
+    );
+    const done = captures.find((c) => c.status === 'COMPLETED');
+    if (done) return this.paypalVerdict(order, paypalOrderId, done);
+    if (captures.some((c) => c.status === 'PENDING'))
+      return { kind: 'unknown', reason: 'the PayPal capture is pending' };
+    // no capture, or only declined or failed ones: the buyer's approval never turned into money
+    if (
+      captures.length ||
+      ['CREATED', 'SAVED', 'APPROVED', 'VOIDED', 'PAYER_ACTION_REQUIRED'].includes(found.status)
+    )
+      return { kind: 'none' };
+    return { kind: 'unknown', reason: `PayPal order status ${found.status}` };
+  }
+
+  private paypalVerdict(order: Order, paypalOrderId: string, capture: ExternalJson): Verdict {
+    const amount = capture.amount;
+    if (cents(amount?.value) !== Number(order.total_cents) || amount?.currency_code !== 'CAD')
+      return {
+        kind: 'unknown',
+        reason: `PayPal captured ${amount?.value} ${amount?.currency_code} for a ${order.total_cents} CAD order`,
+      };
+    return {
+      kind: 'paid',
+      paymentId: String(capture.id),
+      receiptUrl: null,
+      data: { paypal_order_id: paypalOrderId, capture_id: capture.id },
+    };
+  }
+
+  /**
+   * Records a recovered payment through the normal paid path. markPaid moves the order only the first time (whoever gets there first:
+   * this, a webhook, or the charge's own late answer), so the receipt and the shop's alert go out once; only that first time is the
+   * recovery noted in the order's history.
+   */
+  private async settle(
+    orderId: number,
+    verdict: Extract<Verdict, { kind: 'paid' }>,
+    via: Via,
+  ): Promise<boolean> {
+    const { first } = await this.orders.markPaid(orderId, verdict.paymentId, verdict.receiptUrl, {
+      ...verdict.data,
+      recovered_by: via,
+    });
+    if (first) {
+      await this.db.exec(
+        "insert into public.order_events (order_id, event_type, data) values ($1, 'payment_recovered', $2)",
+        [orderId, JSON.stringify({ via, payment_id: verdict.paymentId })],
+      );
+      this.logger.warn(
+        `Order #${orderId}: recorded a payment whose answer was lost (${via}, ${verdict.paymentId}).`,
+      );
+    }
+    return first;
+  }
+
+  /**
+   * A webhook only stands in for a lost answer: while the charge's own request can still be running, that request records the
+   * payment (and the order's history stays honest about how it was paid).
+   */
+  private answerLost(order: Order) {
+    const started = startedAt(order);
+    return !Number.isNaN(started) && Date.now() - started > paymentProviderTimeoutMs() + 10_000;
+  }
+
+  /** Square's payment.created / payment.updated webhook. Returns whether it recorded a payment. */
+  async fromSquareWebhook(payment: ExternalJson): Promise<boolean> {
+    if (payment?.status !== 'COMPLETED' || typeof payment.order_id !== 'string') return false;
+    const order = await this.db.one<Order>(BY_SQUARE_ORDER, [payment.order_id]);
+    if (!order || !this.answerLost(order)) return false;
+    const verdict = this.squareVerdict(order, payment);
+    if (verdict.kind !== 'paid') {
+      this.logger.warn(
+        `Order #${order.id}: Square webhook not recorded (${'reason' in verdict ? verdict.reason : ''}).`,
+      );
+      return false;
+    }
+    return this.settle(order.id, verdict, 'square_webhook');
+  }
+
+  /** PayPal's PAYMENT.CAPTURE.COMPLETED webhook (its resource is the capture). Returns whether it recorded a payment. */
+  async fromPayPalWebhook(capture: ExternalJson): Promise<boolean> {
+    const paypalOrderId = capture?.supplementary_data?.related_ids?.order_id;
+    if (capture?.status !== 'COMPLETED' || typeof paypalOrderId !== 'string') return false;
+    const order = await this.db.one<Order>(BY_PAYPAL_ORDER, [paypalOrderId]);
+    if (!order || !this.answerLost(order)) return false;
+    const verdict = this.paypalVerdict(order, paypalOrderId, capture);
+    if (verdict.kind !== 'paid') {
+      this.logger.warn(
+        `Order #${order.id}: PayPal webhook not recorded (${'reason' in verdict ? verdict.reason : ''}).`,
+      );
+      return false;
+    }
+    return this.settle(order.id, verdict, 'paypal_webhook');
+  }
+}

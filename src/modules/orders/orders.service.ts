@@ -432,14 +432,17 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
   ): Promise<{ status: string; first: boolean }> {
     return this.db.transaction(async (tx) => {
       const current = await this.db.one<
-        Pick<OrderRow, 'status' | 'discount_code' | 'provider_metadata'>
+        Pick<OrderRow, 'status' | 'discount_code' | 'provider_metadata' | 'provider_payment_id'>
       >(
-        'select status, discount_code, provider_metadata from public.orders where id = $1 for update',
+        'select status, discount_code, provider_metadata, provider_payment_id from public.orders where id = $1 for update',
         [orderId],
         tx,
       );
       if (!current) throw new AppError('Checkout order not found.', 404);
       if (current.status !== 'pending' && current.status !== 'cancelled')
+        return { status: current.status, first: false };
+      // an order that was paid once and then cancelled by staff is never paid again by a late or replayed provider message
+      if (current.status === 'cancelled' && current.provider_payment_id)
         return { status: current.status, first: false };
 
       const preorder = await this.db.one(

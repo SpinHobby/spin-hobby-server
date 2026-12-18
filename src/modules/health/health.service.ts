@@ -4,6 +4,7 @@ import { MigrationService } from '../../database/migrations/migration.service.js
 import { stagingAdmin } from '../auth/staging-admin.js';
 import { explainDbError } from './db-error.js';
 import { SquareFreshnessService } from '../square-sync/square-freshness.service.js';
+import { StuckPaymentsService } from '../payments/stuck-payments.service.js';
 import { environmentName, isEnvSet, releaseVersion } from '../../config/app.config.js';
 import {
   supabasePublishableKey,
@@ -60,6 +61,7 @@ export class HealthService {
     private readonly db: Db,
     private readonly migrations: MigrationService,
     private readonly squareFreshness: SquareFreshnessService,
+    private readonly stuckPayments: StuckPaymentsService,
   ) {}
 
   /** `npm run dev:local`: no Supabase at all; sign-in and uploads are simulated locally. */
@@ -79,6 +81,9 @@ export class HealthService {
     checks.storage = await this.storage();
     checks.squareStock = checks.database.ok
       ? await this.squareStock()
+      : { ok: false, error: 'database_unavailable' };
+    checks.payments = checks.database.ok
+      ? await this.payments()
       : { ok: false, error: 'database_unavailable' };
 
     const ok = ['config', 'database', 'schema', 'auth'].every((name) => checks[name].ok);
@@ -220,6 +225,18 @@ export class HealthService {
   private async squareStock(): Promise<Check> {
     try {
       return { ...(await timed(() => this.squareFreshness.report())) };
+    } catch (error) {
+      return { ok: false, ...explainDbError(error) };
+    }
+  }
+
+  /**
+   * Charges with no answer from the payment provider for longer than they should take to settle (the buyer may have been charged with
+   * no order recorded). Reported for information; never fails readiness.
+   */
+  private async payments(): Promise<Check> {
+    try {
+      return { ...(await timed(() => this.stuckPayments.report())) };
     } catch (error) {
       return { ok: false, ...explainDbError(error) };
     }
