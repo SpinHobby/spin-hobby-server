@@ -17,6 +17,7 @@ import {
 import { ApiTags } from '@nestjs/swagger';
 import { Access, CurrentUser } from '../../auth/access.js';
 import type { AppUser } from '../../auth/auth.service.js';
+import { atLeast } from '../../auth/roles.js';
 import {
   AddImportDto,
   ImportsQuery,
@@ -66,13 +67,17 @@ export class AdminImportsController {
     return { success: true };
   }
 
-  /** Admin > Dashboard > "Gleamshelf": drafts received and decided, how many went in unedited, what people change, photo queue speed. `?days=30` (1 to 365). */
+  /**
+   * Admin > Dashboard > "Gleamshelf": drafts received and decided, how many went in unedited, what people change, photo queue speed. `?days=30` (1 to 365).
+   * Owners also get `sales`: what Gleamshelf-made products sold online (revenue is the owner's to see, like the Accounts totals).
+   */
   @Get('stats')
-  async stats(@Query('days') days = '30') {
+  async stats(@CurrentUser() admin: AppUser, @Query('days') days = '30') {
     const n = Number(days);
     if (!Number.isInteger(n) || n < 1 || n > 365)
       throw new AppError('Days must be a whole number from 1 to 365.');
-    return { success: true, ...(await this.importStats.stats(n)) };
+    const sales = atLeast(admin.role, 'owner');
+    return { success: true, ...(await this.importStats.stats(n, { sales })) };
   }
 
   /**
