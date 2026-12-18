@@ -319,6 +319,18 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Staff cancel an unpaid checkout (the admin's Cancel order): its stock and code use are freed at once instead of when the hold runs
+   * out. Never one whose charge was already asked for, since money may be moving; that one is left to the payment or to expireStale.
+   * Returns whether it was cancelled.
+   */
+  async cancelUnpaid(orderId: number, adminId: string): Promise<boolean> {
+    const cancelled = await this.db.transaction((tx) =>
+      this.cancelPending(tx, [orderId], 'cancelled', { by: adminId }),
+    );
+    return cancelled.length > 0;
+  }
+
+  /**
    * Cancels those of `ids` that are still pending, gives back the code uses they claimed and records why. Unless `evenIfCapturing`,
    * an order whose charge was already asked for is left alone. Returns the ids it cancelled.
    */

@@ -182,7 +182,15 @@ describe('admin', () => {
         .set('Authorization', owner.auth)
         .send({})
         .expect(200);
-      expect(refunded.body).toEqual({ success: true, status: 'refunded', customerEmailed: true });
+      expect(refunded.body).toEqual({
+        success: true,
+        status: 'refunded',
+        customerEmailed: true,
+        amountCents: order.total_cents,
+        refundedCents: order.total_cents,
+        remainingCents: 0,
+        restocked: false, // it had shipped, so nothing goes back on sale unless staff say so
+      });
       const refundMail = paypal.calls.find((c) => c.url.includes('api.resend.com'))!.body;
       expect(refundMail.to).toEqual(['fan@example.com']);
       expect(refundMail.subject).toBe(`Your Spin Hobby order #${order.id} has been refunded`);
