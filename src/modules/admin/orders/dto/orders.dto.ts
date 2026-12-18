@@ -37,6 +37,13 @@ const requestKey = (value: unknown) => {
   return value;
 };
 
+/** A refund amount, when one is sent: a whole number of cents, 1 or more (null is refused, never read as "everything"). */
+const amountCents = (value: unknown) => {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1)
+    throw new AppError('amountCents must be a whole number of cents, 1 or more.');
+  return value;
+};
+
 /** Refunding an order. */
 export class RefundOrderDto {
   /** A refund may be requested with no body at all, which means "refund everything that is left". */
@@ -46,12 +53,13 @@ export class RefundOrderDto {
    * How much to refund, in cents (1 up to what is still unrefunded). Leave out to refund everything that is left.
    * The upper limit depends on the order and its earlier refunds, so OrderRefundsService checks it.
    */
-  @IsOptional()
+  @Provided()
+  @Rule(amountCents)
   amountCents?: number;
 
   /**
-   * Put the order's items back on sale. Only with the refund that completes the order's refund; leave out for the default: yes when
-   * the order has not shipped, no when it has.
+   * Put the order's items back on sale. Only with the refund that completes the order's refund. Left out, nothing is restocked (as
+   * before this choice existed); the admin's refund dialog always sends it, ticked by default when the order has not shipped.
    */
   @Provided()
   @Flag('restock')
