@@ -114,7 +114,28 @@ export function storefrontLayout(value: unknown): StorefrontLayout {
  * Saving goes through storefrontLayout() above, which always accepts them.
  */
 export function shopperLayout(value: unknown): StorefrontLayout {
-  const layout = storefrontLayout(value);
+  const layout = storedLayout(value);
   if (findsBlocksEnabled()) return layout;
   return { ...layout, sections: layout.sections.filter((s) => !NEW_SECTIONS.includes(s.id)) };
+}
+
+/**
+ * The stored layout, read back. An announcement saved under older rules that a later release refuses is dropped (no message, the
+ * free-shipping line shows) rather than failing the whole answer, which would stop the storefront loading. Anything else wrong
+ * still throws, as before.
+ */
+function storedLayout(value: unknown): StorefrontLayout {
+  try {
+    return storefrontLayout(value);
+  } catch (error) {
+    const v = value as Record<string, unknown> | null;
+    if (
+      !(error instanceof AppError) ||
+      typeof v !== 'object' ||
+      v === null ||
+      v.announcement == null
+    )
+      throw error;
+    return storefrontLayout({ ...v, announcement: null });
+  }
 }
