@@ -13,7 +13,7 @@ import {
 } from './dto/orders.dto.js';
 import { OrderRefundsService } from './order-refunds.service.js';
 
-/** Customers' orders: browse, print a packing slip, mark shipped, refund, cancel. */
+/** Customers' orders: browse, print a packing slip, mark shipped, refund, cancel, put a refunded order's items back on sale. */
 @ApiTags('Admin: orders')
 @Controller('admin/orders')
 @Access('staff')
@@ -63,6 +63,17 @@ export class AdminOrdersController {
     @Body() dto: RefundOrderDto,
   ) {
     return { success: true, ...(await this.refunds.refund(admin.id, params.id, dto)) };
+  }
+
+  /**
+   * Puts a fully refunded order's items back on sale when that did not happen with the refund (restock left unticked, or Square
+   * refused its half). Owner only, as for a refund; repeating it changes nothing.
+   */
+  @Post(':id/restock')
+  @HttpCode(200)
+  @Access('owner')
+  async restock(@CurrentUser() admin: AppUser, @Param() params: OrderIdParam) {
+    return { success: true, ...(await this.refunds.restock(admin.id, params.id)) };
   }
 
   /**
