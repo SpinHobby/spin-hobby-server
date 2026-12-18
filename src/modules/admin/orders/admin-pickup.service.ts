@@ -13,6 +13,15 @@ type PickupOrder = Pick<OrderRow, 'id' | 'status' | 'billing_email'> & OrderDeli
 /** What a collected pickup order shows where a shipped one shows its carrier. */
 export const PICKED_UP_CARRIER = 'Picked up in Calgary';
 
+/** What a pickup_ready event records about the buyer's email: sent, being sent (since attempted_at), or not sent. */
+interface ReadyEventData {
+  emailed?: boolean;
+  sending?: boolean;
+  attempted_at?: string;
+}
+/** How long a "sending" ready email holds off another press; after it, a send that never finished may be tried again. */
+const SENDING_GRACE_MS = 2 * 60_000;
+
 const LOCK_ORDER = `select id, status, billing_email, delivery_method from public.orders where id = $1 for update`;
 
 /**
@@ -42,36 +51,78 @@ export class AdminPickupService {
   }
 
   /**
-   * Marks a paid pickup order ready to collect and emails the buyer. Pressing it again (or twice at once: the row lock queues them)
-   * records nothing and sends nothing. Returns whether this call emailed the buyer and whether it had been marked ready before.
+   * Marks a paid pickup order ready to collect and emails the buyer, once. The pickup_ready event records whether that email went
+   * out (data.emailed); while it has not, a later press sends it again (a failed send, or the email settings fixed since), so staff
+   * can always get the email to the buyer. A press while another is still sending (the row lock queues them) sends nothing: the
+   * event says "sending" for SENDING_GRACE_MS, after which a send that never finished (the server stopped) may be retried.
+   * Returns whether this press emailed the buyer, whether the order had been marked ready before, and whether the buyer has the
+   * email now.
    */
   async ready(adminId: string, orderId: number) {
-    const marked = await this.db.transaction(async (tx) => {
+    const willEmail = this.email.configured;
+    const step = await this.db.transaction(async (tx) => {
       const order = await this.lockPickup(orderId, tx);
       if (order.status !== 'paid')
         throw new AppError(
           'Only a paid pickup order that is not collected yet can be marked ready.',
         );
-      const before = await this.db.one(
-        "select 1 from public.order_events where order_id = $1 and event_type = 'pickup_ready' limit 1",
+      const sending: ReadyEventData = {
+        emailed: false,
+        sending: true,
+        attempted_at: new Date().toISOString(),
+      };
+      const last = await this.db.one<{ id: number; data: ReadyEventData | null }>(
+        "select id, data from public.order_events where order_id = $1 and event_type = 'pickup_ready' order by id desc limit 1",
         [orderId],
         tx,
       );
-      if (before) return null;
-      await this.db.exec(
-        "insert into public.order_events (order_id, actor_id, event_type) values ($1, $2, 'pickup_ready')",
-        [orderId, adminId],
+      if (last) {
+        const data = last.data ?? {};
+        if (data.emailed === true)
+          return { send: false, alreadyReady: true, emailedBefore: true } as const;
+        const inFlight =
+          data.sending === true &&
+          Date.now() - Date.parse(String(data.attempted_at)) < SENDING_GRACE_MS;
+        if (!willEmail || !order.billing_email || inFlight)
+          return { send: false, alreadyReady: true, emailedBefore: false } as const;
+        await this.db.exec(
+          'update public.order_events set data = $2 where id = $1',
+          [last.id, JSON.stringify(sending)],
+          tx,
+        );
+        await this.log.write(adminId, 'order.pickup_ready_email_retried', String(orderId), {}, tx);
+        return {
+          send: true,
+          alreadyReady: true,
+          eventId: last.id,
+          email: order.billing_email,
+        } as const;
+      }
+      const send = willEmail && !!order.billing_email;
+      const created = await this.db.one<{ id: number }>(
+        "insert into public.order_events (order_id, actor_id, event_type, data) values ($1, $2, 'pickup_ready', $3) returning id",
+        [orderId, adminId, JSON.stringify(send ? sending : { emailed: false })],
         tx,
       );
       await this.log.write(adminId, 'order.pickup_ready', String(orderId), {}, tx);
-      return order;
+      return send
+        ? ({
+            send: true,
+            alreadyReady: false,
+            eventId: created!.id,
+            email: order.billing_email,
+          } as const)
+        : ({ send: false, alreadyReady: false, emailedBefore: false } as const);
     });
-    if (!marked) return { alreadyReady: true, customerEmailed: false };
-    if (!this.email.configured || !marked.billing_email)
-      return { alreadyReady: false, customerEmailed: false };
+    if (!step.send)
+      return {
+        alreadyReady: step.alreadyReady,
+        customerEmailed: false,
+        buyerHasEmail: step.emailedBefore,
+      };
     const customerEmailed = await this.email
       .send(
-        marked.billing_email,
+        step.email,
         `Your Spin Hobby order #${orderId} is ready to pick up`,
         this.email.pickupReadyHtml(orderId, localPickupInstructions()),
       )
@@ -79,7 +130,15 @@ export class AdminPickupService {
         this.logger.warn(`Pickup-ready email for #${orderId} failed: ${e}`);
         return false;
       });
-    return { alreadyReady: false, customerEmailed };
+    const done: ReadyEventData = {
+      emailed: customerEmailed,
+      attempted_at: new Date().toISOString(),
+    };
+    await this.db.exec('update public.order_events set data = $2 where id = $1', [
+      step.eventId,
+      JSON.stringify(done),
+    ]);
+    return { alreadyReady: step.alreadyReady, customerEmailed, buyerHasEmail: customerEmailed };
   }
 
   /** Records that the buyer collected a paid pickup order: the shipped step, with no tracking number. */

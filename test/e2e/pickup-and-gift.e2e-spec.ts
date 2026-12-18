@@ -395,6 +395,56 @@ describe('staff mark a pickup order ready, then picked up', () => {
     await http.post('/admin/orders/999999/picked-up').set('Authorization', staff.auth).expect(404);
   });
 
+  it('a failed ready email can be sent again, and once it is out a press sends nothing', async () => {
+    const { orderId } = await paidPickup();
+    const press = () =>
+      http
+        .post(`/admin/orders/${orderId}/pickup-ready`)
+        .set('Authorization', staff.auth)
+        .expect(200);
+    const down = mockFetch({
+      'api.resend.com': () => new Response('{"message":"down"}', { status: 500 }),
+    });
+    try {
+      expect((await press()).body).toMatchObject({
+        alreadyReady: false,
+        customerEmailed: false,
+        buyerHasEmail: false,
+      });
+    } finally {
+      down.restore();
+    }
+    const mail = providers();
+    try {
+      // the order was marked ready, but the buyer has no email yet: this press sends it
+      expect((await press()).body).toMatchObject({
+        alreadyReady: true,
+        customerEmailed: true,
+        buyerHasEmail: true,
+      });
+      expect((await press()).body).toMatchObject({
+        alreadyReady: true,
+        customerEmailed: false,
+        buyerHasEmail: true,
+      });
+      expect(sent(mail).map((e) => e.subject)).toEqual([
+        `Your Spin Hobby order #${orderId} is ready to pick up`,
+      ]);
+    } finally {
+      mail.restore();
+    }
+    // one ready step in the history, which the order drawer reads: emailed
+    const detail = await http
+      .get(`/admin/orders/${orderId}`)
+      .set('Authorization', staff.auth)
+      .expect(200);
+    const ready = (detail.body.order.order_events as { event_type: string; data: any }[]).filter(
+      (e) => e.event_type === 'pickup_ready',
+    );
+    expect(ready).toHaveLength(1);
+    expect(ready[0].data).toMatchObject({ emailed: true });
+  });
+
   it('the ship step refuses a pickup order, and the dashboard does not list it to ship', async () => {
     const { orderId } = await paidPickup();
     const mail = providers();
