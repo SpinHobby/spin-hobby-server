@@ -19,6 +19,8 @@ const ORDER_STATUSES = [
   'cancelled',
   'refunded',
 ];
+/** Paid and not shipped yet: a pre-order that has arrived ships from preorder_reserved. */
+const SHIPPABLE = ['paid', 'preorder_reserved', 'fulfilled'];
 
 /** Looking at and shipping customers' orders (refunds and cancels: OrderRefundsService). */
 @Injectable()
@@ -66,7 +68,7 @@ export class AdminOrdersService {
   }
 
   /**
-   * Marks a paid order shipped and records the tracking number. Emailing the customer is best-effort: the
+   * Marks a paid order (or an arrived, paid pre-order) shipped and records the tracking number. Emailing the customer is best-effort: the
    * shipment is already recorded, so a mail problem never fails the request. Returns whether the email went out.
    */
   async ship(adminId: string, orderId: number, dto: ShipOrderDto) {
@@ -76,7 +78,7 @@ export class AdminOrdersService {
         [orderId],
         tx,
       );
-      if (!current || !['paid', 'fulfilled'].includes(current.status))
+      if (!current || !SHIPPABLE.includes(current.status))
         throw new AppError('Only paid orders can be shipped.');
       await this.db.exec(
         "update public.orders set status = 'shipped', tracking_number = $2, carrier = $3, shipped_at = now() where id = $1",
