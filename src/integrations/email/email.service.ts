@@ -3,6 +3,7 @@ import { AppError } from '../../common/errors.js';
 import { escapeHtml as escape } from '../../common/html.js';
 import type { OrderItemRow, OrderRow, StorefrontProductRow } from '../../database/rows.js';
 import { slugify } from '../../modules/catalog/slug.js';
+import { isPickup, type OrderDeliveryColumns } from '../../modules/orders/delivery.js';
 import {
   discordUrl,
   instagramUrl,
@@ -44,6 +45,13 @@ const preheaderOf = (html: string) =>
     .trim()
     .slice(0, 120);
 const site = () => storefrontUrl().replace(/\/$/, '');
+/** Plain text from the owner or a buyer (pickup instructions, a gift note), escaped, its line breaks kept. */
+const multiline = (text: string) => escape(text).replace(/\n/g, '<br>');
+/** The owner's pickup instructions as a boxed paragraph (nothing when there are none). */
+const pickupBox = (instructions: string | null | undefined) =>
+  instructions
+    ? `<div style="margin:0 0 18px;padding:14px 16px;border-radius:12px;background:${EMAIL_COLORS.bg}"><p style="margin:0 0 6px"><strong>How pickup works</strong></p><p style="margin:0">${multiline(instructions)}</p></div>`
+    : '';
 /**
  * Official mascot art for emails, centred: the web copies in the website's public/assets/mascot (originals in
  * SpinHobby/official-assets). Official art only, never generated pictures.
@@ -518,6 +526,19 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  /** Sent once when staff mark a pickup order ready to collect: the order number and the owner's instructions again. */
+  pickupReadyHtml(orderId: number, instructions: string | null) {
+    return (
+      mascotImage('clover.png', '', 110) +
+      doodleDivider() +
+      `<p>Good news! Your Spin Hobby order <strong>#${orderId}</strong> is ready to pick up in Calgary.</p>` +
+      pickupBox(instructions) +
+      `<p>Bring your order number <strong>#${orderId}</strong> and the name on the order.</p>` +
+      statusLink(orderId) +
+      `<p>Questions, or need another time? Reply to this email with your order number.</p>`
+    );
+  }
+
   /** Sent when an order is refunded: in full (the order is cancelled) or in part. */
   refundedHtml(orderId: number, amountCents: number, full: boolean) {
     return (
@@ -545,7 +566,8 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       | 'shipping_carrier'
       | 'shipping_service'
       | 'shipping_address'
-    >,
+    > &
+      OrderDeliveryColumns,
     items: Pick<OrderItemRow, 'name' | 'quantity' | 'is_preorder'>[],
     stockIssues: { name: string; quantity: number; inStock: number; squareCount?: number }[],
     options: { test?: 'payment' | 'staging'; oversoldLater?: boolean } = {},
@@ -598,7 +620,13 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       warning +
       `<p>${lead}</p>` +
       `<table style="border-collapse:collapse">${rows}</table>` +
-      `<p><strong>Shipping:</strong> ${escape(shipping)}${place ? `<br><strong>Ships to:</strong> ${escape(place)}` : ''}</p>` +
+      (isPickup(order)
+        ? `<p><strong>Pickup in Calgary:</strong> the buyer collects it. Get it ready, then press Ready for pickup in the admin to email them.</p>`
+        : `<p><strong>Shipping:</strong> ${escape(shipping)}${place ? `<br><strong>Ships to:</strong> ${escape(place)}` : ''}</p>`) +
+      (order.gift_hide_prices || order.gift_message
+        ? `<p><strong>Gift:</strong> ${order.gift_hide_prices ? 'leave prices and the receipt out of the box.' : 'see the note.'}` +
+          `${order.gift_message ? `<br><strong>Note:</strong> ${multiline(order.gift_message)}` : ''}</p>`
+        : '') +
       emailButton(`${site()}/admin#Orders`, `Find #${order.id} in Admin > Orders`) +
       `<p style="font-size:12px;color:${C.muted}">You get this for every paid web order. The owner can change who gets it in the server settings.</p>`
     );
@@ -606,11 +634,14 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
 
   /** Receipt sent once an order is paid. `order`/`items` are rows from orders / order_items. */
   confirmationHtml(
-    order: OrderRow,
+    order: OrderRow & OrderDeliveryColumns,
     items: Pick<OrderItemRow, 'name' | 'quantity' | 'unit_price_cents' | 'is_preorder'>[],
     handling: { days_min: number; days_max: number },
+    /** The owner's pickup instructions, repeated on a pickup order's receipt. */
+    pickupInstructions: string | null = null,
   ) {
     const site = storefrontUrl();
+    const pickup = isPickup(order);
     const a = order.shipping_address ?? {};
     const address = [
       [a.firstName, a.lastName].filter(Boolean).join(' '),
@@ -641,12 +672,18 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       mascotImage('clover-thank-you.png', 'Thank you!', 140) +
       doodleDivider() +
       `<p>Thanks for your order! We've received your payment for order <strong>#${escape(order.id)}</strong>.</p>` +
-      `<table style="border-collapse:collapse">${rows}${total('Subtotal', order.subtotal_cents)}${Number(order.discount_cents) ? total(`Discount${order.discount_code ? ` (${escape(order.discount_code)})` : ''}`, -Number(order.discount_cents)) : ''}${total(`Shipping (${order.shipping_carrier ? escape(`${order.shipping_carrier} ${order.shipping_service ?? ''}`.trim()) : order.shipping_method === 'express' ? 'express' : 'standard'})`, order.shipping_cents)}` +
+      `<table style="border-collapse:collapse">${rows}${total('Subtotal', order.subtotal_cents)}${Number(order.discount_cents) ? total(`Discount${order.discount_code ? ` (${escape(order.discount_code)})` : ''}`, -Number(order.discount_cents)) : ''}${pickup ? total('Pickup in Calgary', 0) : total(`Shipping (${order.shipping_carrier ? escape(`${order.shipping_carrier} ${order.shipping_service ?? ''}`.trim()) : order.shipping_method === 'express' ? 'express' : 'standard'})`, order.shipping_cents)}` +
       `${total('Tax', order.tax_cents)}${total('Total (CAD)', order.total_cents, true)}</table>` +
-      (address
-        ? `<p>${doodle('heart-red', 16)}&nbsp; <strong>Shipping to</strong><br>${address}</p>`
+      (pickup
+        ? `<p>${doodle('heart-red', 16)}&nbsp; <strong>You're picking this up in Calgary.</strong> We'll email you as soon as it's ready to collect.</p>` +
+          pickupBox(pickupInstructions)
+        : (address
+            ? `<p>${doodle('heart-red', 16)}&nbsp; <strong>Shipping to</strong><br>${address}</p>`
+            : '') +
+          `<p>We'll pack your order within ${handling_} business days and email you tracking once it ships.</p>`) +
+      (order.gift_message
+        ? `<p><strong>Your gift note</strong><br>${multiline(order.gift_message)}</p>`
         : '') +
-      `<p>We'll pack your order within ${handling_} business days and email you tracking once it ships.</p>` +
       (hasPreorder
         ? `<p>Your pre-order items ship when they arrive from the manufacturer; we'll let you know as soon as we have a date.</p>`
         : '') +
