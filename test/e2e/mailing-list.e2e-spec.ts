@@ -239,6 +239,23 @@ describe('the email list (double opt-in)', () => {
     }
   });
 
+  it('when the confirmation cannot be sent: an error on the live site, the links in the log on this computer', async () => {
+    mail.restore();
+    mail = mockFetch({ 'api.resend.com': () => new Response('{}', { status: 500 }) });
+    // here (not the live site): the same answer, and the links are logged for local testing
+    await join('local@example.com');
+    expect((await row('local@example.com'))[0].status).toBe('pending');
+    // on the live site the shopper is told it failed, so they can try again
+    const before = process.env.NODE_ENV;
+    Object.assign(process.env, { NODE_ENV: 'production', EMAIL_SIGNUP: 'on' });
+    try {
+      const res = await join('live@example.com', {}, 503);
+      expect(res.body.code).toBe('EMAIL_FAILED');
+    } finally {
+      process.env.NODE_ENV = before;
+    }
+  });
+
   it('refuses to join while the server switch is off, and says so to the website', async () => {
     const v = await version();
     process.env.EMAIL_SIGNUP = 'off';

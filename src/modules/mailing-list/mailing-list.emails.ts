@@ -4,6 +4,11 @@ import { api, senderLine } from '../../integrations/email/email.service.js';
 import { emailButton } from '../../integrations/email/layout.js';
 
 const site = () => storefrontUrl().replace(/\/$/, '');
+/** The confirmation email's button: the website's page, which confirms when pressed. */
+export const confirmUrl = (token: string) =>
+  `${site()}/email/confirm?token=${encodeURIComponent(token)}`;
+/** Every list email's unsubscribe link (on the API: see listFooter). */
+export const stopUrl = (stopToken: string) => `${api()}/mailing-list/stop?token=${stopToken}`;
 
 /**
  * Every email to the list ends with this: why they get it, a one-click unsubscribe link and who sent it (Canada's anti-spam law). The
@@ -11,7 +16,7 @@ const site = () => storefrontUrl().replace(/\/$/, '');
  * browser it goes on to the website's page, which asks before unsubscribing. A later broadcast email must end with this too.
  */
 export const listFooter = (stopToken: string, why: string) =>
-  `<p style="font-size:12px">${why} <a href="${escape(`${api()}/mailing-list/stop?token=${stopToken}`)}">Unsubscribe</a>. ${senderLine()}</p>`;
+  `<p style="font-size:12px">${why} <a href="${escape(stopUrl(stopToken))}">Unsubscribe</a>. ${senderLine()}</p>`;
 
 /** The double opt-in email: nothing is sent to the list until its button is used. */
 export function confirmEmail(
@@ -26,10 +31,7 @@ export function confirmEmail(
       `<p>${firstName ? `Hi ${escape(firstName)},` : 'Hi,'}</p>` +
       `<p>Someone, hopefully you, asked for emails about new arrivals, restocks and sales from Spin Hobby at this address.</p>` +
       `<p>Please confirm. You won't get any of these emails until you do.</p>` +
-      emailButton(
-        `${site()}/email/confirm?token=${encodeURIComponent(confirmToken)}`,
-        'Yes, sign me up',
-      ) +
+      emailButton(confirmUrl(confirmToken), 'Yes, sign me up') +
       `<p style="font-size:14px">The button works for ${days} days. If you didn't ask, ignore this email and you won't hear from us again.</p>` +
       listFooter(
         stopToken,
