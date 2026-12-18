@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, writeFileSync, copyFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -88,6 +88,49 @@ describe('migrations on start', () => {
         )
       ).rows[0].t,
     ).toBeNull();
+    await pglite.close();
+  });
+});
+
+describe('20261218010000_order_refunds', () => {
+  it('copies existing refunds in once per distinct amount, so a refund the shop recorded twice counts once', async () => {
+    const FILE = '20261218010000_order_refunds.sql';
+    const { pglite } = await createDatabase({ migrations: FILES.filter((f) => f < FILE) });
+    const order = async (status: string, total: number) =>
+      (
+        await pglite.query<{ id: number }>(
+          `insert into public.orders (status, provider, subtotal_cents, shipping_cents, total_cents, shipping_method, billing_email, billing_address, shipping_address)
+           values ($1, 'square', $2, 0, $2, 'standard', 'fan@example.com', '{}', '{}') returning id`,
+          [status, total],
+        )
+      ).rows[0].id;
+    const twice = await order('paid', 6194);
+    const full = await order('refunded', 3000);
+    const none = await order('paid', 1000);
+    for (const [id, data] of [
+      [twice, { amount_cents: 500 }],
+      [twice, { amount_cents: 500 }], // the old key spin-hobby-refund-{order}-500: Square refunded this once
+      [twice, { amount_cents: 700 }],
+      [full, { amount_cents: 3000 }],
+      [none, { note: 'no amount' }],
+    ] as const)
+      await pglite.query(
+        "insert into public.order_events (order_id, event_type, data) values ($1, 'refunded', $2)",
+        [id, JSON.stringify(data)],
+      );
+    await pglite.exec(readFileSync(join(SOURCE, FILE), 'utf8'));
+    const rows = await pglite.query(
+      'select order_id, seq, amount_cents, status from public.order_refunds order by order_id, seq',
+    );
+    expect(rows.rows).toEqual([
+      { order_id: twice, seq: 1, amount_cents: 500, status: 'completed' },
+      { order_id: twice, seq: 2, amount_cents: 700, status: 'completed' },
+      { order_id: full, seq: 1, amount_cents: 3000, status: 'completed' },
+    ]);
+    const columns = await pglite.query(
+      "select 1 from information_schema.columns where table_name = 'orders' and column_name = 'restocked_at'",
+    );
+    expect(columns.rows).toHaveLength(1);
     await pglite.close();
   });
 });

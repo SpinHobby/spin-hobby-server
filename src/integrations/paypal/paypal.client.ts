@@ -70,13 +70,21 @@ export class PayPalClient {
     return (await res.json()) as ExternalJson;
   }
 
-  async refund(captureId: string, orderId: number, amountCents: number) {
+  /**
+   * Refunds part or all of a capture. `requestId` names this one refund (the same id again returns PayPal's first answer, never a
+   * second refund). A refusal carries PayPal's HTTP status in `extra.providerStatus`, so the caller can tell a "no" (4xx) from an
+   * unknown outcome.
+   */
+  async refund(captureId: string, amountCents: number, requestId: string) {
     const res = await this.post(
       `/v2/payments/captures/${encodeURIComponent(captureId)}/refund`,
       { amount: { currency_code: 'CAD', value: dollars(amountCents) } },
-      `spin-hobby-refund-${orderId}-${amountCents}`,
+      requestId,
     );
-    if (!res.ok) throw new AppError('PayPal rejected the refund.', 502);
+    if (!res.ok)
+      throw new AppError('PayPal rejected the refund.', 502, undefined, {
+        providerStatus: res.status,
+      });
   }
 
   async verifyWebhook(

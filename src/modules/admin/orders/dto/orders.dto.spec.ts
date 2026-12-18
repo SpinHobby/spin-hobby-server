@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AppValidationPipe } from '../../../../common/validation/validation.pipe.js';
 import { packingSlipHtml } from '../packing-slip.js';
-import { AdminOrdersQuery, RefundOrderDto, ShipOrderDto } from './orders.dto.js';
+import { AdminOrdersQuery, CancelOrderDto, RefundOrderDto, ShipOrderDto } from './orders.dto.js';
 
 const pipe = new AppValidationPipe();
 const body = (metatype: new () => object, value: unknown) =>
@@ -36,6 +36,36 @@ describe('RefundOrderDto', () => {
   it('still refuses a body that is not an object', async () => {
     await expect(body(RefundOrderDto, 'x')).rejects.toMatchObject({
       message: 'Expected a JSON object.',
+    });
+  });
+
+  it('takes a real true/false for restock and a well-formed request key', async () => {
+    expect(
+      await body(RefundOrderDto, {
+        restock: false,
+        requestKey: '0f8a7c1e-4b2d-4c3a-9e1f-2a3b4c5d6e7f',
+      }),
+    ).toMatchObject({ restock: false, requestKey: '0f8a7c1e-4b2d-4c3a-9e1f-2a3b4c5d6e7f' });
+    expect(((await body(RefundOrderDto, {})) as RefundOrderDto).restock).toBeUndefined();
+    await expect(body(RefundOrderDto, { restock: 'yes' })).rejects.toMatchObject({
+      message: 'restock must be true or false.',
+    });
+    await expect(body(RefundOrderDto, { requestKey: 'short' })).rejects.toMatchObject({
+      message: 'requestKey must be 8 to 100 letters, digits, - or _.',
+    });
+    await expect(body(RefundOrderDto, { requestKey: 'has spaces in it' })).rejects.toBeTruthy();
+  });
+});
+
+describe('CancelOrderDto', () => {
+  it('accepts no body, or restock and a request key', async () => {
+    expect(await body(CancelOrderDto, undefined)).toMatchObject({});
+    expect(await body(CancelOrderDto, { restock: false, requestKey: 'cancel-123' })).toMatchObject({
+      restock: false,
+      requestKey: 'cancel-123',
+    });
+    await expect(body(CancelOrderDto, { restock: 1 })).rejects.toMatchObject({
+      message: 'restock must be true or false.',
     });
   });
 
