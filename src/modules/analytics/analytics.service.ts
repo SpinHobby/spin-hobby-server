@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { AppError } from '../../common/errors.js';
 import { reportError } from '../../integrations/sentry/sentry.js';
 import { Db } from '../../database/db.service.js';
+import { UNKNOWN_SOURCE, type VisitSource } from './source.js';
 
 const SHOP_TIME_ZONE = 'America/Toronto';
 export const EVENTS = ['visit', 'product_view', 'add_to_cart', 'checkout_view'] as const;
@@ -35,6 +36,37 @@ const PER_PRODUCT = new Set<AnalyticsEvent>([
 ]);
 const SALE_STATUSES = ['paid', 'preorder_reserved', 'fulfilled', 'shipped', 'refunded'];
 
+interface SourceKey {
+  source: string;
+  medium: string;
+  campaign: string;
+  landing: string;
+}
+/** One line of the source report: the funnel steps, then paid orders and their revenue in whole cents. */
+export interface SourceRow extends Partial<SourceKey> {
+  visits: number;
+  productViews: number;
+  addToCarts: number;
+  checkouts: number;
+  orders: number;
+  revenueCents: number;
+}
+const STEP_FIELDS: Record<FunnelEvent, 'visits' | 'productViews' | 'addToCarts' | 'checkouts'> = {
+  visit: 'visits',
+  product_view: 'productViews',
+  add_to_cart: 'addToCarts',
+  checkout_view: 'checkouts',
+};
+const emptyRow = (label: Partial<SourceKey>): SourceRow => ({
+  ...label,
+  visits: 0,
+  productViews: 0,
+  addToCarts: 0,
+  checkouts: 0,
+  orders: 0,
+  revenueCents: 0,
+});
+
 /** An error a shopper's browser ran into, sent by the website (truncated, never with personal data). */
 export interface ClientErrorReport {
   message: string;
@@ -53,8 +85,14 @@ export class AnalyticsService {
 
   constructor(private readonly db: Db) {}
 
-  /** Adds one to each step (with its product, where it has one) for today, in shop time. */
-  async record(events: { name: AnalyticsEvent; productId: string | null }[]) {
+  /**
+   * Adds one to each step (with its product, where it has one) for today, in shop time. The funnel steps are also counted under
+   * the visit's source ('unknown' when the website sent none), for the owner's "Where sales come from" report.
+   */
+  async record(
+    events: { name: AnalyticsEvent; productId: string | null }[],
+    source: VisitSource | null = null,
+  ) {
     for (const e of events) {
       await this.db.exec(
         `insert into public.analytics_daily (day, event, product_id, count)
@@ -62,7 +100,110 @@ export class AnalyticsService {
          on conflict (day, event, product_id) do update set count = public.analytics_daily.count + 1`,
         [e.name, PER_PRODUCT.has(e.name) ? (e.productId ?? '') : ''],
       );
+      if (!(EVENTS as readonly string[]).includes(e.name)) continue;
+      await this.db.exec(
+        `insert into public.analytics_sources_daily (day, event, source, medium, campaign, landing, count)
+         values ((now() at time zone '${SHOP_TIME_ZONE}')::date, $1, $2, $3, $4, $5, 1)
+         on conflict (day, event, source, medium, campaign, landing)
+         do update set count = public.analytics_sources_daily.count + 1`,
+        [
+          e.name,
+          source?.source ?? UNKNOWN_SOURCE,
+          source?.medium ?? '',
+          source?.campaign ?? '',
+          source?.landing ?? '',
+        ],
+      );
     }
+  }
+
+  /** Saves where the visit that created an order came from (once; a second call for the same order changes nothing). */
+  async recordOrderSource(orderId: number, source: VisitSource) {
+    await this.db.exec(
+      `insert into public.order_sources (order_id, source, medium, campaign, landing)
+       values ($1, $2, $3, $4, $5) on conflict (order_id) do nothing`,
+      [orderId, source.source, source.medium, source.campaign, source.landing],
+    );
+  }
+
+  /**
+   * The owner's "Where sales come from": over the last `days`, the funnel steps, paid orders and revenue (whole cents) per source,
+   * per campaign (source, medium and campaign, where a link carried one) and per kind of landing page. Revenue is the total of
+   * paid orders not refunded in full. Orders and steps without a source are listed under 'unknown', so the columns add up to
+   * the dashboard's totals.
+   */
+  async sourceReport(days: number) {
+    if (!Number.isInteger(days) || days < 1 || days > 365)
+      throw new AppError('days must be from 1 to 365.');
+    const today = `(now() at time zone '${SHOP_TIME_ZONE}')::date`;
+    const since = `${today} - ${days - 1}`;
+    const [window, steps, orders] = await Promise.all([
+      this.db.one<{ from: string; to: string }>(
+        `select (${since})::text as "from", ${today}::text as "to"`,
+      ),
+      this.db.many<SourceKey & { event: string; count: number }>(
+        `select source, medium, campaign, landing, event, sum(count)::int as count
+           from public.analytics_sources_daily where day >= ${since}
+          group by source, medium, campaign, landing, event`,
+      ),
+      this.db.many<SourceKey & { orders: number; revenue_cents: number }>(
+        `select coalesce(s.source, '${UNKNOWN_SOURCE}') as source, coalesce(s.medium, '') as medium,
+                coalesce(s.campaign, '') as campaign, coalesce(s.landing, '') as landing,
+                count(*)::int as orders,
+                coalesce(sum(o.total_cents) filter (where o.status::text <> 'refunded'), 0)::int as revenue_cents
+           from public.orders o left join public.order_sources s on s.order_id = o.id
+          where o.paid_at is not null and o.status::text = any($1::text[])
+            and (o.paid_at at time zone '${SHOP_TIME_ZONE}')::date >= ${since}
+          group by 1, 2, 3, 4`,
+        [SALE_STATUSES],
+      ),
+    ]);
+    const bySource = new Map<string, SourceRow>();
+    const byCampaign = new Map<string, SourceRow>();
+    const byLanding = new Map<string, SourceRow>();
+    const totals = emptyRow({});
+    const add = (map: Map<string, SourceRow>, key: string, label: Partial<SourceKey>) => {
+      let row = map.get(key);
+      if (!row) map.set(key, (row = emptyRow(label)));
+      return row;
+    };
+    const rowsFor = (k: SourceKey) => [
+      totals,
+      add(bySource, k.source, { source: k.source }),
+      ...(k.medium || k.campaign
+        ? [
+            add(byCampaign, `${k.source}|${k.medium}|${k.campaign}`, {
+              source: k.source,
+              medium: k.medium,
+              campaign: k.campaign,
+            }),
+          ]
+        : []),
+      ...(k.landing ? [add(byLanding, k.landing, { landing: k.landing })] : []),
+    ];
+    for (const s of steps) {
+      const step = STEP_FIELDS[s.event as FunnelEvent];
+      if (step) for (const row of rowsFor(s)) row[step] += s.count;
+    }
+    for (const o of orders) {
+      for (const row of rowsFor(o)) {
+        row.orders += o.orders;
+        row.revenueCents += o.revenue_cents;
+      }
+    }
+    const sorted = (map: Map<string, SourceRow>) =>
+      [...map.values()].sort(
+        (a, b) => b.revenueCents - a.revenueCents || b.orders - a.orders || b.visits - a.visits,
+      );
+    return {
+      days,
+      from: window!.from,
+      to: window!.to,
+      totals,
+      bySource: sorted(bySource),
+      byCampaign: sorted(byCampaign),
+      byLanding: sorted(byLanding),
+    };
   }
 
   clientError(report: ClientErrorReport) {
