@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { AppError } from '../../common/errors.js';
 import { squareAccessToken, squareApiVersion, squareBaseUrl } from '../../config/square.config.js';
 import type { ExternalJson } from '../../common/external-json.js';
+import { providerFetch } from '../provider-fetch.js';
 
 /**
  * Square answered with an error. Carries Square's HTTP status and its first error's category and code, so a caller can tell a
@@ -21,22 +22,38 @@ export class SquareRequestError extends AppError {
 /**
  * Square's REST API over plain `fetch`, for everything checkout needs: payments, orders, refunds and the
  * catalog sync. (The cashier tool's catalog edits use the official SDK in `SquareCatalogClient` instead.)
- * Every call is a POST with a JSON body; a Square error becomes an `AppError` carrying Square's own message.
+ * Every call has a time limit (PAYMENT_PROVIDER_TIMEOUT_SECONDS; running out throws ProviderTimeoutError, an unknown outcome), and a
+ * Square error becomes an `AppError` carrying Square's own message.
  */
 @Injectable()
 export class SquareHttpClient {
+  /** A POST with a JSON body. */
   async request(path: string, payload: unknown, idempotencyKey?: string): Promise<ExternalJson> {
+    return this.send('POST', path, payload, idempotencyKey);
+  }
+
+  /** A GET (a lookup or a list); `path` carries any query string. */
+  async get(path: string): Promise<ExternalJson> {
+    return this.send('GET', path);
+  }
+
+  private async send(
+    method: 'GET' | 'POST',
+    path: string,
+    payload?: unknown,
+    idempotencyKey?: string,
+  ): Promise<ExternalJson> {
     const token = squareAccessToken();
     if (!token) throw new AppError('Square is not configured.', 503);
-    const res = await fetch(`${squareBaseUrl()}${path}`, {
-      method: 'POST',
+    const res = await providerFetch('Square', `${squareBaseUrl()}${path}`, {
+      method,
       headers: {
         Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
+        ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
         ...(squareApiVersion() ? { 'Square-Version': squareApiVersion()! } : {}),
         ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
       },
-      body: JSON.stringify(payload),
+      ...(method === 'POST' ? { body: JSON.stringify(payload) } : {}),
     });
     const body = (await res.json().catch(() => ({}))) as ExternalJson;
     if (!res.ok)
