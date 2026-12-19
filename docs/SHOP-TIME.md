@@ -38,7 +38,8 @@ website's `src/shopTime.js` at the same moment. The test on each side (`src/comm
 
 On `staging` before branch `ops-orders`, the API counted shop days in Toronto time (`America/Toronto`). A few places
 used the server's UTC clock instead. `ops-orders` (commit `70fa6a0`, "Admin: count every shop day in Calgary time,
-from one setting") moved all of them to Calgary time, so every shop day now ends two hours later than a Toronto day.
+from one setting") moved all of them to Calgary time, so every shop day now ends later than a Toronto day:
+one hour later in winter (Toronto at UTC-5) and two in summer (Toronto at UTC-4), since Calgary stays at UTC-6.
 It changed these screens and reports:
 
 - **Analytics days** (Admin > Analytics: the daily funnel, orders per day, traffic sources). Each visit and order
@@ -52,8 +53,8 @@ It changed these screens and reports:
 - Also the date in a saved product list's default name, and the week in the character-health report.
 
 **Past analytics rows keep their Toronto days.** `analytics_daily` and `analytics_sources_daily` store the day they
-were counted on. Rows written before the change carry a Toronto day, and nothing rewrites them. So the last two
-hours of each evening before the switch are counted on the next day. Orders per day are worked out from `paid_at`
+were counted on. Rows written before the change carry a Toronto day, and nothing rewrites them. So the last hour
+of each winter evening, and the last two of each summer evening, before the switch are counted on the next day. Orders per day are worked out from `paid_at`
 each time, so they use Calgary days throughout.
 
 **The one place to change it back** is `src/common/shop-time.ts`. Set `SHOP_TIME_ZONE` to `'America/Toronto'` and
