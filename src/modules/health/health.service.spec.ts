@@ -3,6 +3,7 @@ import type { Db } from '../../database/db.service.js';
 import type { MigrationService } from '../../database/migrations/migration.service.js';
 import { HealthService } from './health.service.js';
 import { SquareFreshnessService } from '../square-sync/square-freshness.service.js';
+import { StuckPaymentsService } from '../payments/stuck-payments.service.js';
 
 const REQUIRED = [
   'DATABASE_URL',
@@ -35,7 +36,8 @@ const TABLES_PRESENT = [
   'store_categories',
 ].map((name) => ({ name, present: true }));
 const migrations = { status: { state: 'ok' } } as unknown as MigrationService;
-const healthOf = (db: Db) => new HealthService(db, migrations, new SquareFreshnessService(db));
+const healthOf = (db: Db) =>
+  new HealthService(db, migrations, new SquareFreshnessService(db), new StuckPaymentsService(db));
 
 beforeEach(() => {
   process.env.NODE_ENV = 'test';
@@ -157,5 +159,41 @@ describe('HealthService', () => {
     });
     const { body } = await healthOf(fakeDb(down)).report();
     expect(body.checks.squareStock).toEqual({ ok: false, error: 'database_unavailable' });
+    expect(body.checks.payments).toEqual({ ok: false, error: 'database_unavailable' });
+  });
+
+  it('reports no stuck payments when every charge has its answer', async () => {
+    const db = {
+      one: async (sql: string) =>
+        sql.includes('capture_started_at') ? { n: 0, oldest: null } : { ok: 1 },
+      many: async () => TABLES_PRESENT,
+    } as unknown as Db;
+    const { ok, body } = await healthOf(db).report();
+    expect(ok).toBe(true);
+    expect(body.checks.payments).toEqual({
+      ok: true,
+      stuck: 0,
+      oldestMinutes: null,
+      thresholdMinutes: 15,
+    });
+  });
+
+  it('flags charges with no answer from the provider, in plain words, without failing readiness', async () => {
+    const db = {
+      one: async (sql: string) =>
+        sql.includes('capture_started_at') ? { n: 2, oldest: 47 } : { ok: 1 },
+      many: async () => TABLES_PRESENT,
+    } as unknown as Db;
+    const { ok, body } = await healthOf(db).report();
+    expect(ok).toBe(true);
+    expect(body.checks.payments).toMatchObject({
+      ok: false,
+      stuck: 2,
+      oldestMinutes: 47,
+      thresholdMinutes: 15,
+    });
+    expect(body.checks.payments.warning).toContain(
+      '2 orders had a charge started more than 15 minutes ago',
+    );
   });
 });

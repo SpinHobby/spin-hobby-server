@@ -7,17 +7,22 @@ import {
   paypalWebhookId,
 } from '../../config/paypal.config.js';
 import type { ExternalJson } from '../../common/external-json.js';
+import { providerFetch } from '../provider-fetch.js';
 
 const base = () => paypalBaseUrl();
 const dollars = (cents: number) => (cents / 100).toFixed(2);
 
+/**
+ * PayPal's REST API. Every call has a time limit (PAYMENT_PROVIDER_TIMEOUT_SECONDS): running out throws ProviderTimeoutError, an
+ * unknown outcome that callers never treat as a refusal.
+ */
 @Injectable()
 export class PayPalClient {
   private async token() {
     const id = paypalClientId();
     const secret = paypalClientSecret();
     if (!id || !secret) throw new AppError('PayPal checkout is not configured.', 503);
-    const res = await fetch(`${base()}/v1/oauth2/token`, {
+    const res = await providerFetch('PayPal', `${base()}/v1/oauth2/token`, {
       method: 'POST',
       headers: {
         Authorization: `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}`,
@@ -30,7 +35,7 @@ export class PayPalClient {
   }
 
   private async post(path: string, body: unknown, requestId: string) {
-    return fetch(`${base()}${path}`, {
+    return providerFetch('PayPal', `${base()}${path}`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${await this.token()}`,
@@ -67,6 +72,23 @@ export class PayPalClient {
       `spin-hobby-capture-${orderId}`,
     );
     if (!res.ok) throw new AppError('PayPal could not capture this payment.', 502);
+    return (await res.json()) as ExternalJson;
+  }
+
+  /**
+   * Looks up a checkout order (status, and its captures under purchase_units[].payments). Used to learn what became of a capture
+   * whose answer was lost; it never moves money.
+   */
+  async getOrder(paypalOrderId: string): Promise<ExternalJson> {
+    const res = await providerFetch(
+      'PayPal',
+      `${base()}/v2/checkout/orders/${encodeURIComponent(paypalOrderId)}`,
+      { method: 'GET', headers: { Authorization: `Bearer ${await this.token()}` } },
+    );
+    if (!res.ok)
+      throw new AppError('PayPal could not look up this order.', 502, undefined, {
+        providerStatus: res.status,
+      });
     return (await res.json()) as ExternalJson;
   }
 
