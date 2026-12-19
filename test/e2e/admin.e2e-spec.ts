@@ -72,7 +72,7 @@ describe('admin', () => {
       .set('Authorization', staff.auth)
       .send({
         availability: 'preorder',
-        order_by_date: future(10),
+        order_by_date: future(10).slice(0, 10), // a calendar day (common/order-by-day.ts)
         release_month: '2027-01-01',
         compare_at_cents: 4500,
         is_featured: true,

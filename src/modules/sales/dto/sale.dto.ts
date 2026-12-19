@@ -1,4 +1,5 @@
 import { AppError } from '../../../common/errors.js';
+import { type MomentEdge, shopMomentIso } from '../../../common/shop-moment.js';
 import { Flag, Provided, Rule, Text } from '../../../common/validation/decorators.js';
 import { boolValue, optionalString } from '../../../common/validation/rules.js';
 import type { SaleScope } from '../sale-price.js';
@@ -20,11 +21,15 @@ const scope = (v: unknown) => {
   if (SCOPES.includes(v as SaleScope)) return v as SaleScope;
   throw new AppError(`What the sale covers is one of: ${SCOPES.join(', ')}.`);
 };
-const time = (field: string) => (v: unknown) => {
-  if (typeof v !== 'string' || Number.isNaN(Date.parse(v)))
-    throw new AppError(`${field} must be a date and time.`);
-  return new Date(v).toISOString();
-};
+/** An exact ISO time, or a time without a zone read on the shop's clock (Calgary): common/shop-moment.ts. */
+const time =
+  (field: string, edge: MomentEdge = 'start') =>
+  (v: unknown) =>
+    shopMomentIso(
+      v,
+      `${field} must be a date and time: an exact ISO time, or one without a zone such as 2026-12-26T09:00 (Calgary time).`,
+      edge,
+    );
 const categoryId = (v: unknown) => {
   if (v == null || v === '') return null;
   if (typeof v !== 'string' || !UUID.test(v)) throw new AppError('Pick a category.');
@@ -84,7 +89,7 @@ export class CreateSaleDto {
   startsAt!: string;
 
   /** When it ends (not included): after this moment prices are back to normal. */
-  @Rule(time('endsAt'))
+  @Rule(time('endsAt', 'end'))
   endsAt!: string;
 }
 
@@ -131,6 +136,6 @@ export class UpdateSaleDto {
   startsAt?: string;
 
   @Provided()
-  @Rule(time('endsAt'))
+  @Rule(time('endsAt', 'end'))
   endsAt?: string;
 }

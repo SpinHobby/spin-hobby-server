@@ -1,5 +1,6 @@
 import { parcelField } from '../../../shipping/parcel-fields.js';
 import { AppError } from '../../../../common/errors.js';
+import { orderByDayValue } from '../../../../common/order-by-day.js';
 import { Provided, Rule } from '../../../../common/validation/decorators.js';
 import { categoryId } from '../../categories/category-id.js';
 
@@ -37,9 +38,9 @@ export class UpdateProductDto {
   @Rule(clearable)
   release_month?: string | null;
 
-  /** Last moment to order, as a date or timestamp. */
+  /** The last day to order, a calendar day (YYYY-MM-DD) in shop time: orders stop at midnight after it (common/order-by-day.ts). */
   @Provided()
-  @Rule(clearable)
+  @Rule(orderByDayValue)
   order_by_date?: string | null;
 
   @Provided()

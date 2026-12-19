@@ -791,7 +791,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         'select free_shipping_threshold_cents from public.store_settings where id = true',
       ),
       this.db.one<{ closing_soon: number; max_discount: number }>(
-        `select count(*) filter (where status = 'pre' and order_by_date between now() - interval '1 day' and now() + interval '30 days')::int as closing_soon,
+        `select count(*) filter (where status = 'pre' and order_by_date <= now() + interval '30 days')::int as closing_soon,
                 coalesce(max(round((1 - price_cents::numeric / compare_at_cents) * 100)) filter (where compare_at_cents > price_cents), 0)::int as max_discount
            from public.storefront_products`,
       ),
