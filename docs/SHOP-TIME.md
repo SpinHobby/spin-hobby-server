@@ -60,6 +60,8 @@ and the pre-order email print ("order by Dec 20").
 (06:00 UTC on Dec 21). One rule says so on each side:
 
 - the API: `src/common/order-by.ts` (`orderByClosesAt`, `orderByPassed`), used by the cart quote and so by checkout;
+- the database: `public.order_by_closes_at(order_by_date)`, used by `public.product_status`, which gives every
+  product its `pre` or `closed` status (migration `20261219002300_preorder_last_day`);
 - the storefront: `daysToOrderBy` in the website's `src/v3/storefront/nudges.ts` ("Last day to order"), and the admin's
   preview of a product's status.
 
