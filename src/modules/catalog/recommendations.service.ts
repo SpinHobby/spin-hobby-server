@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Db } from '../../database/db.service.js';
 import type { StorefrontProductRow } from '../../database/rows.js';
+import { salePriceSql, SalePricesService } from './sale-prices.service.js';
 
 /** Orders that count as bought: paid, not cancelled or refunded. */
 const BOUGHT = `o.paid_at is not null and o.status in ('paid', 'preorder_reserved', 'fulfilled', 'shipped')`;
@@ -15,7 +16,10 @@ export const ADD_ON_MAX_CENTS = 3000;
  */
 @Injectable()
 export class RecommendationsService {
-  constructor(private readonly db: Db) {}
+  constructor(
+    private readonly db: Db,
+    private readonly salePrices: SalePricesService,
+  ) {}
 
   /** Up to `limit` items bought in the same orders as `itemId`, most often first; empty until two orders share items. */
   async boughtTogether(itemId: string, limit = 3) {
@@ -39,6 +43,9 @@ export class RecommendationsService {
 
   /** Up to `limit` cheap items for a cart of `itemIds`: bought with them first, then the best sellers, never what's in the cart. */
   async addOns(itemIds: string[], limit = 3) {
+    // while a sale is live, "cheap" is what the item sells at now (sale-prices.service.ts); otherwise the SQL is as it was
+    const sale = await this.salePrices.current();
+    const price = sale ? salePriceSql('$4', 'p') : 'p.price_cents';
     return this.db.many<StorefrontProductRow>(
       `with cart_orders as (
          select distinct i.order_id from public.order_items i join public.orders o on o.id = i.order_id
@@ -49,10 +56,10 @@ export class RecommendationsService {
           group by i.square_item_id
        )
        select p.* from public.storefront_products p left join together t on t.id = p.id
-        where ${BUYABLE} and p.price_cents > 0 and p.price_cents <= $2 and not (p.id = any($1::text[]))
+        where ${BUYABLE} and p.price_cents > 0 and ${price} <= $2 and not (p.id = any($1::text[]))
         order by coalesce(t.orders, 0) desc, p.rank nulls last, p.created_at desc, p.id
         limit $3`,
-      [itemIds, ADD_ON_MAX_CENTS, limit],
+      sale ? [itemIds, ADD_ON_MAX_CENTS, limit, sale.json] : [itemIds, ADD_ON_MAX_CENTS, limit],
     );
   }
 }
