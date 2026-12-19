@@ -15,7 +15,8 @@ import {
 import type { ProductQuery } from './dto/product-query.dto.js';
 import { FRONT_PAGE_SLOTS } from './front-page.js';
 import { publicProduct } from './product.mapper.js';
-import { liveSaleIds, liveSaleMaxPercent } from '../sales/live-sales.js';
+import { aSaleIsLive, liveSaleIds, liveSaleMaxPercent, shownPrice } from '../sales/live-sales.js';
+import { onSaleSql, salePriceSql, SalePricesService } from './sale-prices.service.js';
 import {
   addCloseWords,
   didYouMean,
@@ -79,6 +80,9 @@ const varietySql = (filter: string) => `variety as (
 /** What a shopper can buy now: priced, with a photo, in stock or low (pre-orders are not included). One rule for the list filter and the count. */
 export const BUYABLE_SQL =
   "price_cents > 0 and cardinality(images) > 0 and status in ('in', 'low')";
+/** The facets' read while a sale is live: the same rows, with what a sale price is worked out from (live-sales.ts SaleRow). */
+const FACETS_SALE_SQL =
+  'select id, category, category_id, status, series, price_cents, compare_at_cents from public.storefront_products';
 /** How long the homepage's live counts are kept before they are read again. */
 const HOME_COUNTS_TTL_MS = 60_000;
 /** This many products first added in the same minute count as a bulk import, not as new arrivals. */
@@ -254,7 +258,10 @@ const DEFAULT_EVENTS = [
 export class CatalogService implements OnModuleInit, OnModuleDestroy {
   private unsubscribe: (() => void) | null = null;
 
-  constructor(private readonly db: Db) {}
+  constructor(
+    private readonly db: Db,
+    private readonly salePrices: SalePricesService,
+  ) {}
 
   onModuleInit() {
     // a sale or restock changes what can be bought: count again at the next visit
@@ -289,10 +296,37 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const group = query.group ? GROUPS[query.group] : undefined;
     if (query.group && !group) throw new AppError('Unknown section.');
     if (group?.status) add((n) => `status = any(${n}::text[])`, group.status);
+    const q = query.q?.trim().slice(0, 100);
+    // Every term has to appear somewhere on the product ("miku figure" finds a Miku in Prize Figures), as typed or as one of its
+    // synonyms or singular forms; filters written in the search ("under $50", "in stock") apply unless the page set its own.
+    const parsed = q ? parseSearch(q, await this.synonyms()) : null;
+    // While a sale is live, the price compared and sorted by is the one each product shows (sale-prices.service.ts). Only a
+    // question that can compare prices reads them: a price bound (set by the page, or read from the search by parseSearch),
+    // the Sale section, or a price sort. The sale prices are then one more value, added the first time a clause uses them (a
+    // value no clause uses is an error). With no sale live, price() is the column itself: the SQL is unchanged.
+    const given = (v: string | null | undefined) => v != null && v !== '';
+    const comparesPrices =
+      given(query.min) ||
+      given(query.max) ||
+      !!group?.sale ||
+      query.sort === 'price_asc' ||
+      query.sort === 'price_desc' ||
+      parsed?.maxCents != null ||
+      parsed?.minCents != null;
+    const sale = comparesPrices ? await this.salePrices.current() : null;
+    let saleAt = '';
+    const price = () => {
+      if (!sale) return 'price_cents';
+      if (!saleAt) saleAt = `$${params.push(sale.json)}`;
+      return salePriceSql(saleAt);
+    };
     // on sale: a price set lower by hand, or a live sale event that lowers it (Admin > Sales)
     if (group?.sale) {
       const saleIds = liveSaleIds();
-      if (saleIds.length)
+      if (sale) {
+        price();
+        where.push(`(compare_at_cents > price_cents or ${onSaleSql(saleAt)})`);
+      } else if (saleIds.length)
         add((n) => `(compare_at_cents > price_cents or id = any(${n}::text[]))`, saleIds);
       else where.push('compare_at_cents > price_cents');
     }
@@ -316,10 +350,14 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (query.ids !== undefined && query.ids !== null) add((n) => `id = any(${n}::text[])`, ids);
     const min = Number(query.min);
     const max = Number(query.max);
-    if (query.min != null && query.min !== '' && Number.isFinite(min) && min >= 0)
-      add((n) => `price_cents >= ${n}`, Math.round(min * 100));
-    if (query.max != null && query.max !== '' && Number.isFinite(max) && max >= 0)
-      add((n) => `price_cents < ${n}`, Math.round(max * 100));
+    if (query.min != null && query.min !== '' && Number.isFinite(min) && min >= 0) {
+      const p = price();
+      add((n) => `${p} >= ${n}`, Math.round(min * 100));
+    }
+    if (query.max != null && query.max !== '' && Number.isFinite(max) && max >= 0) {
+      const p = price();
+      add((n) => `${p} < ${n}`, Math.round(max * 100));
+    }
     if (query.buyable === 'true') where.push(BUYABLE_SQL);
     // first added within the last N days (the DTO has already checked it is a whole number, 1 to 60)
     // A minute in which MANY_AT_ONCE or more products were created is an import or a re-sync, not new stock: those are left out.
@@ -333,10 +371,6 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     }
     const seriesSlug = query.series?.trim().toLowerCase().slice(0, 100);
     if (seriesSlug) add((n) => `series = any(${n}::text[])`, await this.seriesNamed(seriesSlug));
-    const q = query.q?.trim().slice(0, 100);
-    // Every term has to appear somewhere on the product ("miku figure" finds a Miku in Prize Figures), as typed or as one of its
-    // synonyms or singular forms; filters written in the search ("under $50", "in stock") apply unless the page set its own.
-    const parsed = q ? parseSearch(q, await this.synonyms()) : null;
     // words the catalogue doesn't know get the catalogue words a typo or two away ("hatsne" → hatsune)
     const fuzzy =
       parsed && parsed.terms.some((t) => mayBeTypo(t.typed))
@@ -355,10 +389,14 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         `(case when ${termSql(term, SEARCH_NAME, () => `$${++i}`)} then 1 else 0 end)`,
       );
     }
-    if (parsed?.maxCents != null && (query.max == null || query.max === ''))
-      add((n) => `price_cents < ${n}`, parsed.maxCents);
-    if (parsed?.minCents != null && (query.min == null || query.min === ''))
-      add((n) => `price_cents >= ${n}`, parsed.minCents);
+    if (parsed?.maxCents != null && (query.max == null || query.max === '')) {
+      const p = price();
+      add((n) => `${p} < ${n}`, parsed.maxCents);
+    }
+    if (parsed?.minCents != null && (query.min == null || query.min === '')) {
+      const p = price();
+      add((n) => `${p} >= ${n}`, parsed.minCents);
+    }
     if (parsed?.status && !statuses.length && !group?.status)
       add((n) => `status = any(${n}::text[])`, parsed.status === 'in' ? ['in', 'low'] : ['pre']);
 
@@ -378,6 +416,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const sort = q && query.sort === 'variety' ? 'featured' : query.sort;
     let order = SORTS[sort ?? 'new'] ?? SORTS.new;
     const listParams = [...params];
+    if (sale && (sort === 'price_asc' || sort === 'price_desc')) {
+      // only the list sorts: when no filter has added the sale prices, the list's own copy of the values gets them
+      const at = saleAt || `$${listParams.push(sale.json)}`;
+      order = `${salePriceSql(at)} ${sort === 'price_asc' ? 'asc' : 'desc'}, id`;
+    }
     let popular = '';
     let joins = '';
     let listFilter = filter;
@@ -608,13 +651,21 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   }
 
   async facets() {
+    // while a sale is live a product counts in the price bucket of the price it shows (the same call that prices it)
+    const live = aSaleIsLive();
     const [rows, categories] = await Promise.all([
-      this.db.many<{
-        category: string | null;
-        category_id: string | null;
-        status: string;
-        price_cents: number;
-      }>('select category, category_id, status, price_cents from public.storefront_products'),
+      this.db.many<
+        {
+          category: string | null;
+          category_id: string | null;
+          status: string;
+          price_cents: number;
+        } & Partial<Pick<StorefrontProductRow, 'id' | 'compare_at_cents' | 'series'>>
+      >(
+        live
+          ? FACETS_SALE_SQL
+          : 'select category, category_id, status, price_cents from public.storefront_products',
+      ),
       this.categories(),
     ]);
     const squareCategories = new Map<string, number>();
@@ -634,7 +685,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       if (row.status === 'in' || row.status === 'low') status.in += 1;
       else if (row.status === 'pre') status.pre += 1;
       else if (row.status === 'out' || row.status === 'closed') status.out += 1;
-      const price = Number(row.price_cents) / 100;
+      const price =
+        Number(live ? shownPrice(row as StorefrontProductRow).priceCents : row.price_cents) / 100;
       const bucket = buckets.find((b) => price >= b.min && (b.max === null || price < b.max));
       if (bucket) bucket.count += 1;
       for (
