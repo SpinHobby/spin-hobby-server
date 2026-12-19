@@ -7,6 +7,7 @@ import {
   findMisspellings,
   seriesFromName,
   suggestSeries,
+  unitsOf,
   type HealthProduct,
   type KnownSeries,
 } from './catalog-health.js';
@@ -273,5 +274,25 @@ describe('buildCatalogHealth', () => {
       buildVocabulary([], []),
     );
     expect(r.problems.find((p) => p.key === 'noPhoto')!.items.map((i) => i.id)).toEqual(['b', 'a']);
+  });
+
+  it('counts a pre-order with nothing in stock as one unit, so it is not ranked last', () => {
+    const r = buildCatalogHealth(
+      [
+        { ...base, id: 'sold-out-pre', photos: 0, stock: 0, priceCents: 5000, preorder: true },
+        { ...base, id: 'in-stock', photos: 0, stock: 1, priceCents: 3000 },
+        { ...base, id: 'counted-zero', photos: 0, stock: 0, priceCents: 9000 },
+      ],
+      SERIES,
+      buildVocabulary([], []),
+    );
+    const noPhoto = r.problems.find((p) => p.key === 'noPhoto')!;
+    expect(noPhoto.items.map((i) => [i.id, i.units, i.valueCents])).toEqual([
+      ['sold-out-pre', 1, 5000],
+      ['in-stock', 1, 3000],
+      ['counted-zero', 0, 0],
+    ]);
+    expect(unitsOf(7, true)).toBe(7);
+    expect(unitsOf(null, true)).toBe(1);
   });
 });

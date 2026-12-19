@@ -30,6 +30,8 @@ export interface HealthProduct {
   source: string;
   /** Falls in one of the storefront's menu sections (Figures, Plushies, Cards, Goods, Media). */
   inMenu: boolean;
+  /** Sold as a pre-order: it counts as at least one unit, since every pre-order taken is a sale even with nothing in stock yet. */
+  preorder?: boolean;
 }
 
 /** A series from the shop's list, with its other spellings. */
@@ -108,8 +110,12 @@ export interface CatalogHealthReport {
 /** A description shorter than this says nothing a shopper can use (the same bar as Admin > Descriptions' MIN_DESCRIPTION). */
 export const MIN_DESCRIPTION = 40;
 
-/** Units an item stands for: its stock count, or one when Square does not count it. */
-export const unitsOf = (stock: number | null) => (stock == null ? 1 : Math.max(0, stock));
+/**
+ * Units an item stands for: its stock count, or one when Square does not count it. A pre-order is at least one, so one with
+ * nothing in stock yet still carries its price and does not sink to the bottom of every list.
+ */
+export const unitsOf = (stock: number | null, preorder = false) =>
+  stock == null ? 1 : Math.max(preorder ? 1 : 0, stock);
 
 /** Why a description does not count as one, or null when it is fine. HTML tags and entities are not counted. */
 export function descriptionIssue(description: string | null): 'none' | 'code' | 'short' | null {
@@ -459,7 +465,7 @@ export function buildCatalogHealth(
   let units = 0;
   let valueCents = 0;
   for (const p of products) {
-    const u = unitsOf(p.stock);
+    const u = unitsOf(p.stock, p.preorder);
     const base: HealthItem = {
       id: p.id,
       name: p.name,

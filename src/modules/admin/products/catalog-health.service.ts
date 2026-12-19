@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
+import { seriesKey } from '../../../common/series-key.js';
 import { Db } from '../../../database/db.service.js';
 import { GROUPS } from '../../catalog/catalog.service.js';
 import { AdminLog } from '../admin-log.service.js';
-import { SeriesService } from '../series/series.service.js';
 import { AdminProductsService } from './admin-products.service.js';
 import {
   buildCatalogHealth,
@@ -32,6 +32,7 @@ const FOR_SALE_SQL = `with recursive cat_paths as (
 select sp.id, sp.name, sp.category, cp.category as square_category, sp.category_id, sp.description, sp.series,
        coalesce(sp.price_cents, 0) as price_cents, sp.stock_count, cardinality(sp.images) as photos,
        coalesce(sp.source, 'square') as source,
+       sp.status = 'pre' as preorder,
        (coalesce((select path from cat_paths where cat_paths.id = sp.category_id), '') || ' ' || coalesce(sp.category, '')) ~* $1 as in_menu
   from public.storefront_products sp
   join public.catalog_products cp on cp.square_item_id = sp.id
@@ -51,7 +52,6 @@ const TRUSTED_TEXT_SQL = `select name as text from public.series
 export class CatalogHealthService {
   constructor(
     private readonly db: Db,
-    private readonly series: SeriesService,
     private readonly products: AdminProductsService,
     private readonly log: AdminLog,
   ) {}
@@ -71,6 +71,7 @@ export class CatalogHealthService {
         photos: number;
         source: string;
         in_menu: boolean;
+        preorder: boolean;
       }>(FOR_SALE_SQL, [MENU_PATTERN]),
       this.db.many<KnownSeries>('select id, name, aliases from public.series order by lower(name)'),
       this.db.many<{ text: string }>(TRUSTED_TEXT_SQL),
@@ -91,6 +92,7 @@ export class CatalogHealthService {
       photos: Number(r.photos),
       source: r.source,
       inMenu: r.in_menu,
+      preorder: r.preorder,
     }));
     const vocab = buildVocabulary(
       trusted.map((t) => t.text),
@@ -105,13 +107,24 @@ export class CatalogHealthService {
    * series, or the series is not in the list, so a repeated request changes nothing more than the first.
    */
   async applySeries(adminId: string, items: SeriesChoice[]) {
-    const current = await this.db.many<{ id: string; series: string | null }>(
-      `select c.square_item_id as id, m.series
+    const [current, list] = await Promise.all([
+      this.db.many<{ id: string; series: string | null }>(
+        `select c.square_item_id as id, m.series
          from public.catalog_products c
          left join public.product_metadata m on m.square_item_id = c.square_item_id
         where c.square_item_id = any($1::text[])`,
-      [items.map((i) => i.id)],
-    );
+        [items.map((i) => i.id)],
+      ),
+      // the series list once per request, matched the way SeriesService.find matches a name (spelling, spacing, aliases)
+      this.db.many<KnownSeries>('select id, name, aliases from public.series'),
+    ]);
+    const findSeries = (name: string) => {
+      const key = seriesKey(name);
+      if (!key) return undefined;
+      return list.find(
+        (s) => seriesKey(s.name) === key || s.aliases.some((a) => seriesKey(a) === key),
+      );
+    };
     const byId = new Map(current.map((c) => [c.id, c.series]));
     const changed: { id: string; series: string }[] = [];
     const skipped: { id: string; reason: string }[] = [];
@@ -124,7 +137,7 @@ export class CatalogHealthService {
         skipped.push({ id: item.id, reason: 'It already has a series.' });
         continue;
       }
-      const known = await this.series.find(item.series);
+      const known = findSeries(item.series);
       if (!known) {
         skipped.push({ id: item.id, reason: `"${item.series}" is not in the series list.` });
         continue;
