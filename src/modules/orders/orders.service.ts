@@ -44,6 +44,7 @@ const LOCK_CANCELLABLE = `select id, discount_code, coalesce((provider_metadata 
      from public.orders
     where id = any($1::bigint[]) and status = 'pending'
       and ($2::boolean or provider_metadata ->> 'capture_started_at' is null)
+      and ($3::text is null or provider_metadata ->> 'capture_started_at' = $3)
     order by id
       for update`;
 
@@ -339,11 +340,21 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
   /**
    * The provider said no for certain (a declined card): no money moved, so the order is cancelled, its stock and code use are freed,
    * and the buyer can simply check out again. Never call this when the outcome is unknown (a timeout, a 5xx).
+   * With `ifCaptureStartedAt` (the payment check), only the charge that was asked about is let go: if another attempt for the order
+   * has started since, the order is left alone. Returns whether the order was cancelled.
    */
-  async releaseFailedCapture(orderId: number, data: Record<string, unknown>): Promise<void> {
-    await this.db.transaction((tx) =>
-      this.cancelPending(tx, [orderId], 'payment_failed', data, { evenIfCapturing: true }),
+  async releaseFailedCapture(
+    orderId: number,
+    data: Record<string, unknown>,
+    options: { ifCaptureStartedAt?: string } = {},
+  ): Promise<boolean> {
+    const cancelled = await this.db.transaction((tx) =>
+      this.cancelPending(tx, [orderId], 'payment_failed', data, {
+        evenIfCapturing: true,
+        captureStartedAt: options.ifCaptureStartedAt,
+      }),
     );
+    return cancelled.length > 0;
   }
 
   /**
@@ -368,19 +379,20 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Cancels those of `ids` that are still pending, gives back the code uses they claimed and records why. Unless `evenIfCapturing`,
-   * an order whose charge was already asked for is left alone. Returns the ids it cancelled.
+   * an order whose charge was already asked for is left alone; with `captureStartedAt`, so is one whose charge started at another
+   * time. Returns the ids it cancelled.
    */
   private async cancelPending(
     tx: Queryable,
     ids: number[],
     event: string,
     data: Record<string, unknown>,
-    options: { evenIfCapturing?: boolean } = {},
+    options: { evenIfCapturing?: boolean; captureStartedAt?: string } = {},
   ): Promise<number[]> {
     if (!ids.length) return [];
     const rows = await this.db.many<{ id: number; discount_code: string | null; claimed: boolean }>(
       LOCK_CANCELLABLE,
-      [ids, !!options.evenIfCapturing],
+      [ids, !!options.evenIfCapturing, options.captureStartedAt ?? null],
       tx,
     );
     if (!rows.length) return [];
@@ -432,14 +444,17 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
   ): Promise<{ status: string; first: boolean }> {
     return this.db.transaction(async (tx) => {
       const current = await this.db.one<
-        Pick<OrderRow, 'status' | 'discount_code' | 'provider_metadata'>
+        Pick<OrderRow, 'status' | 'discount_code' | 'provider_metadata' | 'provider_payment_id'>
       >(
-        'select status, discount_code, provider_metadata from public.orders where id = $1 for update',
+        'select status, discount_code, provider_metadata, provider_payment_id from public.orders where id = $1 for update',
         [orderId],
         tx,
       );
       if (!current) throw new AppError('Checkout order not found.', 404);
       if (current.status !== 'pending' && current.status !== 'cancelled')
+        return { status: current.status, first: false };
+      // an order that was paid once and then cancelled by staff is never paid again by a late or replayed provider message
+      if (current.status === 'cancelled' && current.provider_payment_id)
         return { status: current.status, first: false };
 
       const preorder = await this.db.one(

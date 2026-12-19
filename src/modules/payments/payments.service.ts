@@ -15,6 +15,7 @@ import {
 import { squareLocationId } from '../../config/square.config.js';
 import { testPaymentsActive } from './test-payments.js';
 import { AnalyticsService } from '../analytics/analytics.service.js';
+import { ProviderTimeoutError } from '../../integrations/provider-fetch.js';
 import type { VisitSource } from '../analytics/source.js';
 
 export interface PaymentStarted {
@@ -40,6 +41,17 @@ const alreadyPaid = (order: Pick<OrderRow, 'status'>) =>
  */
 export const squareDeclined = (error: unknown) =>
   error instanceof SquareRequestError && error.category === 'PAYMENT_METHOD_ERROR';
+
+/**
+ * The charge ran out of time, so whether money moved is not known yet: the order keeps its hold, and PaymentRecoveryService asks the
+ * provider within minutes, recording the payment (the buyer's receipt goes out) or letting the order go.
+ */
+const unconfirmed = (provider: 'Square' | 'PayPal') =>
+  new AppError(
+    `We couldn't confirm your payment in time. Please don't pay again yet: we're checking with ${provider} and will email your receipt if it went through. If it didn't, the item is released within a few minutes.`,
+    504,
+    'PAYMENT_UNCONFIRMED',
+  );
 
 /** Talks to PayPal and Square on behalf of an order; OrdersService records what happened. */
 @Injectable()
@@ -122,7 +134,13 @@ export class PaymentsService {
     await this.orders.beginCapture(order.id);
 
     // PayPal-Request-Id spin-hobby-capture-{orderId}: a retried capture returns the first one, never a second charge.
-    const result = await this.paypal.capture(paypalOrderId, order.id);
+    let result;
+    try {
+      result = await this.paypal.capture(paypalOrderId, order.id);
+    } catch (error) {
+      if (error instanceof ProviderTimeoutError) throw unconfirmed('PayPal');
+      throw error;
+    }
     if (result.status !== 'COMPLETED')
       throw new AppError('PayPal did not complete this payment.', 402);
     const captureId = result.purchase_units?.[0]?.payments?.captures?.[0]?.id;
@@ -187,6 +205,7 @@ export class PaymentsService {
         key,
       );
     } catch (error) {
+      if (error instanceof ProviderTimeoutError) throw unconfirmed('Square');
       if (!squareDeclined(error)) throw error;
       const declined = error as SquareRequestError;
       await this.orders.releaseFailedCapture(order.id, {
