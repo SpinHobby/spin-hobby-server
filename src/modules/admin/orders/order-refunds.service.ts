@@ -25,9 +25,13 @@ const ISO = (column: string) =>
 /** Statuses an order has been paid in, so it can still be refunded. */
 const REFUNDABLE = ['paid', 'preorder_reserved', 'shipped', 'fulfilled'];
 
-/** What an order has been refunded so far (pending refunds count: their money may already have moved), for the admin's lists. */
-export const REFUND_TOTALS_AS_JSON = `(select coalesce(sum(r.amount_cents), 0) from public.order_refunds r
-     where r.order_id = o.id and r.status <> 'failed')::int as refunded_cents`;
+/**
+ * What an order has been refunded so far (pending refunds count: their money may already have moved), for the admin's lists and
+ * reports, as an expression on `public.orders o`.
+ */
+export const REFUNDED_CENTS_SQL = `(select coalesce(sum(r.amount_cents), 0) from public.order_refunds r
+     where r.order_id = o.id and r.status <> 'failed')::int`;
+export const REFUND_TOTALS_AS_JSON = `${REFUNDED_CENTS_SQL} as refunded_cents`;
 
 /** The order's refunds, oldest first. */
 const REFUNDS_OF = `select id, seq, amount_cents, status, restock, cancel, request_key
