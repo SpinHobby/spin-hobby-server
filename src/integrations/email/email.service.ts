@@ -3,6 +3,7 @@ import { AppError } from '../../common/errors.js';
 import { escapeHtml as escape } from '../../common/html.js';
 import type { OrderItemRow, OrderRow, StorefrontProductRow } from '../../database/rows.js';
 import { slugify } from '../../modules/catalog/slug.js';
+import { shownPrice } from '../../modules/sales/live-sales.js';
 import { isPickup, type OrderDeliveryColumns } from '../../modules/orders/delivery.js';
 import {
   discordUrl,
@@ -93,10 +94,13 @@ const productUrl = (p: StorefrontProductRow) => {
   const slug = slugify(p.name);
   return `${site()}/product/${encodeURIComponent(p.id.toLowerCase())}${slug ? `/${slug}` : ''}`;
 };
-/** One product as an email row: picture, name (linked) and price. */
+/**
+ * One product as an email row: picture, name (linked) and price. The price is the one the shop shows right now (shownPrice, the call
+ * that prices the catalog and the product page), so a restock alert or a cart reminder sent during a sale quotes the sale price.
+ */
 const productRow = (p: StorefrontProductRow, quantity?: number) =>
   `<tr><td style="padding:6px 12px 6px 0">${p.images?.[0] ? `<img src="${escape(p.images[0])}" alt="" width="64" height="64" style="object-fit:contain">` : ''}</td>` +
-  `<td style="padding:6px 0"><a href="${escape(productUrl(p))}">${escape(p.name)}</a>${quantity && quantity > 1 ? ` × ${quantity}` : ''}<br>${money(p.price_cents)} ${escape(p.currency || 'CAD')}</td></tr>`;
+  `<td style="padding:6px 0"><a href="${escape(productUrl(p))}">${escape(p.name)}</a>${quantity && quantity > 1 ? ` × ${quantity}` : ''}<br>${money(shownPrice(p).priceCents)} ${escape(p.currency || 'CAD')}</td></tr>`;
 /** Every email a shopper opted in to says who sent it and why (Canada's anti-spam law). */
 const optInFooter = (why: string, stopUrl: string, stopText: string) =>
   `<p style="font-size:12px">${why} <a href="${escape(stopUrl)}">${stopText}</a>. ${senderLine()}</p>`;
