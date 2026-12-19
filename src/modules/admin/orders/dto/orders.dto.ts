@@ -1,5 +1,6 @@
 import { IsOptional } from 'class-validator';
 import { AppError } from '../../../../common/errors.js';
+import { isCalendarDay } from '../../../../common/shop-day.js';
 import {
   Flag,
   OptionalText,
@@ -17,6 +18,73 @@ export class AdminOrdersQuery {
   /** How many orders to return, 1 to 100 (default 50). */
   @IsOptional()
   limit?: string;
+
+  /**
+   * One of the Orders screen's tabs (checked by AdminOrdersService): `all` (default), `to-ship`, `to-pick-up`, `preorder`, `shipped`,
+   * `refunded`. The answer's `counts` has every tab's count.
+   */
+  @IsOptional()
+  view?: string;
+
+  /** Search: part of the order number, the buyer's email or name. */
+  @Provided()
+  @OptionalText(100)
+  q?: string | null;
+
+  /** How many orders to skip, for the next pages (0 to 100000, default 0). */
+  @IsOptional()
+  offset?: string;
+}
+
+/** The order ids in a batch: "12,15,9" (or an array) of 1 to 100 order numbers. */
+const orderIds = (value: unknown) => {
+  const list = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : [];
+  const ids = list.map((v) => Number(typeof v === 'string' ? v.trim() : v));
+  if (!ids.length || ids.length > MAX_BATCH || !ids.every((n) => Number.isInteger(n) && n > 0))
+    throw new AppError(`ids must be 1 to ${MAX_BATCH} order numbers, separated by commas.`);
+  return [...new Set(ids)];
+};
+/** The most packing slips printed in one go. */
+export const MAX_BATCH = 100;
+
+/** `GET /admin/orders/packing-slips`: the orders whose slips print together. */
+export class PackingSlipsQuery {
+  /** Order numbers separated by commas, e.g. `12,15,9`; 1 to 100. They print oldest paid first, the order they are packed in. */
+  @Rule(orderIds)
+  ids!: number[];
+}
+
+const day = (field: string) => (value: unknown) => {
+  if (isCalendarDay(value)) return value;
+  throw new AppError(`${field} must be a date like 2026-12-01.`);
+};
+
+/** `GET /admin/orders/export.csv`: orders paid in a period, both days included, Calgary days (checked by OrdersExportService). */
+export class OrdersExportQuery {
+  /** First day, e.g. `2026-12-01`. */
+  @Rule(day('from'))
+  from!: string;
+
+  /** Last day, e.g. `2026-12-31`. */
+  @Rule(day('to'))
+  to!: string;
+}
+
+/** `GET /admin/orders/new-paid`: how many orders were paid after a moment. */
+export class NewPaidQuery {
+  /** A moment the server gave before (`asOf`), ISO 8601. Left out, the count is 0 and `asOf` starts the clock. */
+  @Provided()
+  @Rule((value) => {
+    if (typeof value === 'string' && value.length <= 40 && !Number.isNaN(Date.parse(value)))
+      return value;
+    throw new AppError('since must be a date and time like 2026-12-18T01:00:00Z.');
+  })
+  since?: string;
+
+  /** The `recentPaid` order numbers the server gave with `since`, already seen: "12,15" (up to 100). */
+  @Provided()
+  @Rule((value) => (value === '' || (Array.isArray(value) && !value.length) ? [] : orderIds(value)))
+  seen?: number[];
 }
 
 /** Marking a paid order as shipped. */

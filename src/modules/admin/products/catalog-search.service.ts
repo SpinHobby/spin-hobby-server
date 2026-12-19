@@ -1,3 +1,4 @@
+import { SHOP_TIME_ZONE } from '../../../config/shop.config.js';
 import { Injectable } from '@nestjs/common';
 import { AppError } from '../../../common/errors.js';
 import { likePattern } from '../../../common/validation/rules.js';
@@ -157,9 +158,6 @@ export type VariationListRow = Pick<
   CatalogVariationRow,
   'square_item_id' | 'square_variation_id' | 'name' | 'sku' | 'price_cents' | 'is_sellable'
 > & { quantity: InventorySnapshotRow['quantity'] };
-
-/** The shop's days ("added between" dates) are Toronto days. */
-const SHOP_TIME_ZONE = 'America/Toronto';
 
 /** The most products "select all" picks at once. */
 export const MAX_IDS = 500;
