@@ -1,4 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { SiteRebuildService } from '../../src/modules/catalog/site-rebuild.service.js';
 import { mockFetch } from '../support/harness.js';
 import { address, startShop } from '../support/shop.js';
 
@@ -134,6 +135,14 @@ describe('sale events: admin', () => {
       ).body.sale;
       expect(ended.state).toBe('ended');
       expect(await product('PRZ1')).toMatchObject({ priceCents: 3900, compareAtCents: null });
+      // an ended sale stays ended: it can't be edited back to life
+      const reopen = await http
+        .patch(`/admin/sales/${created.id}`)
+        .set('Authorization', staff.auth)
+        .send({ endsAt: iso(Date.now() + 3_600_000) })
+        .expect(409);
+      expect(reopen.body.code).toBe('SALE_ENDED');
+      expect((await product('PRZ1')).priceCents).toBe(3900);
 
       const later = (
         await create(
@@ -141,6 +150,12 @@ describe('sale events: admin', () => {
         )
       ).body.sale;
       expect(later.state).toBe('scheduled');
+      // an edit can't move the end into the past either
+      await http
+        .patch(`/admin/sales/${later.id}`)
+        .set('Authorization', staff.auth)
+        .send({ startsAt: iso(Date.now() - 7_200_000), endsAt: iso(Date.now() - 3_600_000) })
+        .expect(400);
       await http.post(`/admin/sales/${later.id}/end`).set('Authorization', staff.auth).expect(409);
       await http.delete(`/admin/sales/${later.id}`).set('Authorization', staff.auth).expect(200);
       expect((await listSales()).sales.map((s: any) => s.id)).toEqual([created.id]);
@@ -285,6 +300,14 @@ describe('sale events: prices', () => {
     expect(q.subtotalCents).toBe(2730 + 5440);
   });
 
+  it('count a sold-out product in the home tile as a hand-set sale price is counted: the Sale section lists it too', async () => {
+    await create(
+      sale({ name: 'Badges', scope: 'products', productIds: ['BDG1'], percentOff: 50 }),
+    ).expect(200);
+    expect(await saleSection()).toContain('BDG1');
+    expect(await maxOff()).toBe(50);
+  });
+
   it('take a discount code off the sale price, as codes do with a product’s own sale price', async () => {
     await http
       .post('/admin/discounts')
@@ -295,6 +318,51 @@ describe('sale events: prices', () => {
     const q = await quote([['PRZ1_V', 2]], 'EXTRA10');
     expect(q.subtotalCents).toBe(6240);
     expect(q.discountCents).toBe(624);
+  });
+
+  it('tell the feed when a sale price ends, and rebuild the website as soon as a sale starts or ends', async () => {
+    const HOOK = 'https://api.netlify.com/build_hooks/sale-test';
+    const rebuild = shop.app.get(SiteRebuildService);
+    const hour = 3_600_000;
+    const check = async (at: number) => {
+      const hook = mockFetch({ build_hooks: () => new Response('', { status: 200 }) });
+      try {
+        return await rebuild.check(new Date(at));
+      } finally {
+        hook.restore();
+      }
+    };
+    process.env.SITE_BUILD_HOOK_URL = HOOK;
+    try {
+      const t0 = Date.now();
+      expect(await check(t0)).toBe('requested');
+
+      const live = (await create(sale()).expect(200)).body.sale;
+      const feed = (await http.get('/products/feed').expect(200)).body.items;
+      expect(feed.find((p: any) => p.id === 'PRZ1')).toMatchObject({
+        priceCents: 3120,
+        compareAtCents: 3900,
+        saleEndsAt: live.endsAt,
+      });
+      // a hand-set sale price has no end the server knows of
+      expect(feed.find((p: any) => p.id === 'CHB1').saleEndsAt).toBeUndefined();
+      // the sale started: no waiting for SITE_REBUILD_MIN_HOURS
+      expect(await check(t0 + hour)).toBe('requested');
+
+      await http.post(`/admin/sales/${live.id}/end`).set('Authorization', staff.auth).expect(200);
+      expect(await check(t0 + 2 * hour)).toBe('requested'); // and it ended
+
+      // an ordinary product change still waits
+      await pglite.query(
+        "update public.catalog_variations set price_cents = 3800 where square_item_id = 'PRZ1'",
+      );
+      expect(await check(t0 + 3 * hour)).toBe('waiting');
+    } finally {
+      delete process.env.SITE_BUILD_HOOK_URL;
+      await pglite.query(
+        "update public.catalog_variations set price_cents = 3900 where square_item_id = 'PRZ1'",
+      );
+    }
   });
 
   it('change nothing anywhere while the server switch is off', async () => {

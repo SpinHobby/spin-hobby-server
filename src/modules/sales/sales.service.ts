@@ -221,17 +221,28 @@ export class SalesService
     return this.liveOffers().map((o) => o.row.id);
   }
 
+  /**
+   * The home tile's number, by the same rule as a hand-set sale price (catalog.service.ts homepage): every product the Sale
+   * section lists, whatever its stock, so the "Up to X% off" always matches a product the shopper finds there.
+   */
   maxPercent(): number {
-    return this.liveOffers()
-      .filter((o) => o.row.status === 'in' || o.row.status === 'low')
-      .reduce((max, o) => Math.max(max, shownPercent(o.offer)), 0);
+    return this.liveOffers().reduce((max, o) => Math.max(max, shownPercent(o.offer)), 0);
   }
 
-  fingerprint(): string {
-    const offers = this.liveOffers();
+  /**
+   * '' while no sale lowers a price; otherwise "<which sales are live>.<what they charge>". The first part changes only when
+   * a sale starts, ends or is edited, so the website rebuild can go ahead at once then (site-rebuild.service.ts).
+   */
+  fingerprint(at = Date.now()): string {
+    const offers = this.liveOffers(at);
     if (!offers.length) return '';
-    const text = offers.map((o) => `${o.row.id}:${o.offer.priceCents}`).join(',');
-    return createHash('md5').update(text).digest('hex');
+    const md5 = (text: string) => createHash('md5').update(text).digest('hex');
+    const live = this.rules
+      .filter((r) => isLive(r, at))
+      .map((r) => `${r.id}:${r.percentOff}:${String(r.endsAt)}`)
+      .sort()
+      .join(',');
+    return `${md5(live)}.${md5(offers.map((o) => `${o.row.id}:${o.offer.priceCents}`).join(','))}`;
   }
 
   // ---- the cart
@@ -431,6 +442,9 @@ export class SalesService
   async update(id: string, changes: Partial<SaleInput>) {
     this.assertOn();
     const before = await this.one(id);
+    // an ended sale stays ended (the screen says so too): a new one is made instead, so the record of what ran stays true
+    if (Date.parse(before.ends_at) <= Date.now())
+      throw new AppError('This sale has ended: delete it, or create a new one.', 409, 'SALE_ENDED');
     const r = this.rowOf(
       await this.checked({
         name: changes.name ?? before.name,
@@ -446,6 +460,7 @@ export class SalesService
         endsAt: changes.endsAt ?? new Date(before.ends_at).toISOString(),
       }),
     );
+    if (Date.parse(r.ends_at) <= Date.now()) throw new AppError('The end must be in the future.');
     const row = await this.db.one<SaleEventRow>(
       `update public.sale_events set name = $2, percent_off = $3, scope = $4, section = $5, category_id = $6, series = $7,
               product_ids = $8, exclude_preorders = $9, exclude_own_sale = $10, starts_at = $11, ends_at = $12, updated_at = now()
