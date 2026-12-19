@@ -5,7 +5,13 @@ import type { AppUser } from '../auth/auth.service.js';
 import { localPickupInstructions } from '../../config/pickup.config.js';
 import { isPickup, type OrderDeliveryColumns } from './delivery.js';
 import type { OrderRow, OrderWithDetails } from '../../database/rows.js';
-import { BUYER_ORDER_COLUMNS, buyerEvents, buyerOrder } from './buyer-view.js';
+import {
+  BUYER_ORDER_COLUMNS,
+  buyerEvents,
+  buyerOrder,
+  buyerRefundedCents,
+  buyerStage,
+} from './buyer-view.js';
 
 /** Looking up orders as the customer who placed them (or as staff). */
 
@@ -101,15 +107,12 @@ export class OrderHistoryService {
   /** What a shopper needs to follow an order: no payment ids, no street address. */
   private summary(order: OrderWithDetails) {
     const ship = order.shipping_address ?? {};
-    const refunded = order.order_events
-      .filter((e) => e.event_type === 'refunded')
-      .reduce(
-        (sum, e) => sum + Number((e.data as { amount_cents?: number } | null)?.amount_cents ?? 0),
-        0,
-      );
+    const refunded = buyerRefundedCents(order.order_events);
     return {
       id: order.id,
       status: order.status,
+      // the order's stage by the admin's rule (buyer-view.ts): cancelled, ready for pickup, picked up...
+      stage: buyerStage(order),
       createdAt: order.created_at,
       shippingMethod: order.shipping_method,
       // 'pickup' for an order collected in Calgary: the status page words it as a pickup (no tracking, no shipping)

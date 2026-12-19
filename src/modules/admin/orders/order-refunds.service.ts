@@ -33,6 +33,17 @@ export const REFUNDED_CENTS_SQL = `(select coalesce(sum(r.amount_cents), 0) from
      where r.order_id = o.id and r.status <> 'failed')::int`;
 export const REFUND_TOTALS_AS_JSON = `${REFUNDED_CENTS_SQL} as refunded_cents`;
 
+/** A refund recorded by these refund tools: its 'refunded' event carries the refund's number (older refunds' events don't). */
+const RECORDED_REFUND = `e.event_type = 'refunded' and e.data->>'refund' is not null`;
+
+/**
+ * What an order's history adds to its stage (order-stage.ts, StageFacts; stageFacts() reads the same from events in hand): marked
+ * ready for pickup, cancelled by Cancel order (its refund says so), and refunded by these refund tools. Expects `public.orders o`.
+ */
+export const STAGE_FACTS_AS_JSON = `exists (select 1 from public.order_events e where e.order_id = o.id and e.event_type = 'pickup_ready') as pickup_ready,
+  exists (select 1 from public.order_events e where e.order_id = o.id and e.event_type = 'refunded' and e.data->>'cancel' = 'true') as cancelled_by_staff,
+  exists (select 1 from public.order_events e where e.order_id = o.id and ${RECORDED_REFUND}) as refund_recorded`;
+
 /** The order's refunds, oldest first. */
 const REFUNDS_OF = `select id, seq, amount_cents, status, restock, cancel, request_key
   from public.order_refunds where order_id = $1 order by seq`;
@@ -342,9 +353,17 @@ export class OrderRefundsService {
   /**
    * Puts a fully refunded order's items back on sale when that did not happen with the refund: staff left restock unticked, or
    * Square refused its half ("Put items back on sale" in the admin; owner only, as for a refund). Repeating it changes nothing.
+   *
+   * Only for a refund recorded by these refund tools (order-stage.ts offers it on the same rule): an order refunded before them
+   * never had restocked_at set, so its items may have gone back by hand or been sold again long since; adding them now could
+   * sell what the shop no longer has. Those are left to Admin > Products.
    */
   async restock(adminId: string, orderId: number) {
-    const order = await this.db.one<Order>('select * from public.orders where id = $1', [orderId]);
+    const order = await this.db.one<Order & { refund_recorded: boolean }>(
+      `select o.*, exists (select 1 from public.order_events e where e.order_id = o.id and ${RECORDED_REFUND}) as refund_recorded
+         from public.orders o where o.id = $1`,
+      [orderId],
+    );
     if (!order) throw notFound('Order');
     if (order.status !== 'refunded')
       throw new AppError(
@@ -352,6 +371,12 @@ export class OrderRefundsService {
         409,
       );
     if (order.restocked_at) return { status: order.status, restocked: true, replayed: true };
+    if (!order.refund_recorded)
+      throw new AppError(
+        'This order was refunded before the refund tools recorded whether its items went back on sale. Check the stock in Admin > Products instead.',
+        409,
+        'REFUND_TOO_OLD_TO_RESTOCK',
+      );
     const { restocked, restockError } = await this.putBack(adminId, order);
     await this.log.write(adminId, 'order.restocked', String(orderId), { restocked });
     return { status: order.status, restocked, ...(restockError ? { restockError } : {}) };
