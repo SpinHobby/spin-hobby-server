@@ -136,7 +136,7 @@ The website's footer has a small sign-up (behind its `emailSignup` flag). It is 
   field, filled in only by bots, sends nothing. Past any of these the answer is still the same. The confirmation email is sent as
   news (it waits behind sign-in codes and order emails near the limit) and carries nothing typed into the form but the address.
 - **The words of consent** come from the server (`GET /mailing-list`, `consent.ts`), so the website shows exactly what is stored. Each
-  row keeps when (`requested_at`, `confirmed_at`), where (`source`: footer, home, ...) and the exact words with their version
+  row keeps when (`requested_at`, `confirmed_at`), where (`source`: `footer` for the shop pages' footer, `content-page` for the plain pages' footer, ...) and the exact words with their version
   (`consent_text`, `consent_version`: the version changes by itself whenever the words do, including when `SHOP_MAILING_ADDRESS` is set).
 - **The confirmation link** opens the website's `/email/confirm` page, whose button confirms. It works once, for 3 days; asking again
   sends a fresh link and the older one stops working. Only a SHA-256 of the link's secret is stored. Confirming sends one short
