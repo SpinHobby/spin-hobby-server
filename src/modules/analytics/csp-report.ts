@@ -25,8 +25,19 @@ export interface CspViolation {
 
 const EXTENSION = /^(chrome|moz|safari|safari-web|ms-browser|edge)-extension:/i;
 
-const str = (v: unknown, max = 300) =>
-  typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null;
+/**
+ * Control characters (newlines included) and Unicode line breaks: anyone can post a report, and a newline in one would print a
+ * line of its own in the server's logs that could pass for a real error.
+ */
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+
+/** A report's text field, on one line, trimmed and capped, or null when empty or not text. */
+const str = (v: unknown, max = 300) => {
+  if (typeof v !== 'string') return null;
+  const text = v.replace(CONTROL, ' ').trim();
+  return text ? text.slice(0, max) : null;
+};
 
 /** An address without its query or fragment (they can carry personal data); keywords such as "inline" pass through. */
 function withoutQuery(value: string | null): string | null {

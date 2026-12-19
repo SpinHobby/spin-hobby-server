@@ -2,6 +2,24 @@ import { describe, expect, it } from 'vitest';
 import { parseCspReport } from './csp-report.js';
 
 describe('parseCspReport', () => {
+  it('keeps every field on one line, so a report cannot print a fake log line', () => {
+    const [v] = parseCspReport({
+      'csp-report': {
+        'document-uri': 'https://spinhobby.com/x',
+        'violated-directive': 'script-src\r\n[Nest] 1  - ERROR [Payments] FAKE',
+        'blocked-uri': 'evil\n[Nest] 1  - ERROR [Payments] FAKE refund issued',
+        'source-file': 'bad\r\n[Nest] 1  - ERROR [Orders] FAKE\u2028x',
+        'line-number': 3,
+      },
+    })!;
+    for (const text of [v.directive, v.blocked, v.page, v.source ?? ''])
+      // eslint-disable-next-line no-control-regex
+      expect(text).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/);
+    expect(v.directive).toBe('script-src');
+    expect(v.blocked).toBe('evil [Nest] 1  - ERROR [Payments] FAKE refund issued');
+    expect(v.source).toBe('bad  [Nest] 1  - ERROR [Orders] FAKE x:3');
+  });
+
   it('reads the report-uri shape, keeping addresses without their query strings', () => {
     expect(
       parseCspReport({
