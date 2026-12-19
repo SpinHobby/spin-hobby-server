@@ -26,6 +26,7 @@ Where it goes depends on `MAIL_TRANSPORT`:
    - Windows or Linux: see https://mailpit.axllent.org/docs/install/
 2. Run `npm run dev:local` as usual. It starts Mailpit with the API (or uses one that's already running). The start-up message shows `Emails: http://localhost:8025`.
 3. Open that address and you'll see every email: the sign-up code, an order confirmation after a test checkout, and the rest.
+   The shop's "New order #N" email goes to owner@spinhobby.test and staff@spinhobby.test (set `ORDER_ALERT_EMAILS` in the shell to choose others, or `off`).
 
 Even with a Resend key in `.env`, a local run never sends real email. Without Mailpit, emails are not delivered and sign-up codes are printed in the server window instead.
 
