@@ -6,7 +6,8 @@ import { shopInstantSql } from '../../../common/shop-time.js';
 import { Db } from '../../../database/db.service.js';
 import type { AddressJson, OrderRow } from '../../../database/rows.js';
 import { isPickup, type OrderDeliveryColumns } from '../../orders/delivery.js';
-import { REFUND_TOTALS_AS_JSON } from './order-refunds.service.js';
+import { REFUND_TOTALS_AS_JSON, STAGE_FACTS_AS_JSON } from './order-refunds.service.js';
+import { orderStage, type StageFacts } from './order-stage.js';
 
 /** The longest period one export covers (a little over a year, as for the audit sales report). */
 const MAX_DAYS = 400;
@@ -21,7 +22,7 @@ const EXPORT_BATCH_SQL = `select o.id, o.paid_at, o.status, o.provider, o.provid
        o.subtotal_cents, o.discount_cents, o.shipping_cents, o.tax_cents, o.total_cents, o.carrier, o.tracking_number,
        o.shipping_address, o.billing_address, o.delivery_method,
        coalesce((select string_agg(i.quantity || ' × ' || i.name, '; ' order by i.id) from public.order_items i where i.order_id = o.id), '') as items,
-       ${REFUND_TOTALS_AS_JSON}
+       o.shipped_at, o.restocked_at, ${REFUND_TOTALS_AS_JSON}, ${STAGE_FACTS_AS_JSON}
   from public.orders o
  where o.paid_at >= ${shopInstantSql('$1::date::timestamp')}
    and o.paid_at < ${shopInstantSql('($2::date + 1)::timestamp')}
@@ -45,7 +46,14 @@ type ExportRow = Pick<
   | 'shipping_address'
   | 'billing_address'
 > &
-  OrderDeliveryColumns & { paid_at: string; items: string; refunded_cents: number };
+  OrderDeliveryColumns &
+  StageFacts & {
+    paid_at: string;
+    items: string;
+    refunded_cents: number;
+    shipped_at: string | null;
+    restocked_at: string | null;
+  };
 
 const HEADER = [
   'Order',
@@ -99,21 +107,9 @@ function destination(o: ExportRow) {
   return [a.city, a.province, a.country].filter((p) => p && String(p).trim()).join(', ');
 }
 
-/** The words the admin's Orders screen uses for each status, not the database's codes. */
-const STATUS_LABEL: Record<string, string> = {
-  pending: 'Pending',
-  paid: 'To ship',
-  fulfilled: 'To ship',
-  preorder_reserved: 'Pre-order',
-  shipped: 'Shipped',
-  refunded: 'Refunded',
-  cancelled: 'Cancelled',
-};
-
-/** An order's status as staff know it; a paid order collected in the shop is "To pick up". */
-export function statusLabel(o: Pick<ExportRow, 'status'> & OrderDeliveryColumns) {
-  if ((o.status === 'paid' || o.status === 'fulfilled') && isPickup(o)) return 'To pick up';
-  return STATUS_LABEL[o.status] ?? o.status;
+/** An order's status in the words of the admin's Orders screen (its stage: order-stage.ts), not the database's codes. */
+export function statusLabel(o: Parameters<typeof orderStage>[0] & StageFacts) {
+  return orderStage(o, o).label;
 }
 
 function csvLine(o: ExportRow) {
