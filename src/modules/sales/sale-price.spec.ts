@@ -10,8 +10,8 @@ import {
   type SaleRule,
 } from './sale-price.js';
 
-const START = '2026-12-26T07:00:00.000Z'; // Dec 26, 00:00 in Calgary
-const END = '2027-01-03T07:00:00.000Z';
+const START = '2026-12-26T06:00:00.000Z'; // Dec 26, 00:00 in Calgary (UTC-6 all year since 2026-03-08)
+const END = '2027-01-03T06:00:00.000Z';
 const at = (iso: string) => Date.parse(iso);
 const DURING = at('2026-12-27T12:00:00.000Z');
 

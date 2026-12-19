@@ -1,4 +1,4 @@
-import { SHOP_TIME_ZONE } from '../../src/config/shop.config.js';
+import { shopDayOf } from '../../src/common/shop-time.js';
 import { exportPKCS8, generateKeyPair } from 'jose';
 import { afterAll, describe, expect, it } from 'vitest';
 import { mockFetch } from '../support/harness.js';
@@ -14,10 +14,7 @@ const { http, pglite, owner, staff, shopper } = shop;
 await placeSampleOrders(shop);
 
 /** A day in the shop's time zone, `offset` days from today. */
-const shopDay = (offset = 0) =>
-  new Intl.DateTimeFormat('en-CA', { timeZone: SHOP_TIME_ZONE }).format(
-    new Date(Date.now() + offset * 86_400_000),
-  );
+const shopDay = (offset = 0) => shopDayOf(Date.now() + offset * 86_400_000);
 
 describe('admin audit', () => {
   it('is only for owners and the staff the owner allows', async () => {

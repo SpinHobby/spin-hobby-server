@@ -1,5 +1,5 @@
 import { escapeHtml as escape } from '../../../common/html.js';
-import { SHOP_TIME_ZONE } from '../../../config/shop.config.js';
+import { formatShopTime } from '../../../common/shop-time.js';
 import type { AddressJson, OrderItemRow, OrderRow } from '../../../database/rows.js';
 import { isPickup, type OrderDeliveryColumns } from '../../orders/delivery.js';
 
@@ -19,12 +19,9 @@ export type PackingSlipOrder = Pick<OrderRow, 'id'> &
 /** The countries the shop ships to, by name: a US parcel's slip says so in full. */
 const COUNTRY_NAMES: Record<string, string> = { CA: 'Canada', US: 'United States' };
 
-const orderDate = new Intl.DateTimeFormat('en-CA', {
-  timeZone: SHOP_TIME_ZONE,
-  year: 'numeric',
-  month: 'short',
-  day: 'numeric',
-});
+/** "Dec 18, 2026": the day the order was placed on the shop's clock (shop-time.ts), as the admin's order list shows it. */
+const orderDate = (at: Date) =>
+  formatShopTime(at, { year: 'numeric', month: 'short', day: 'numeric' });
 
 /** "Canada Post Expedited Parcel", else the method the buyer chose. */
 const shippingLabel = (order: PackingSlipOrder) =>
@@ -62,7 +59,7 @@ function slipSection(order: PackingSlipOrder) {
         phone,
       )}</p>`;
   const facts = [
-    order.created_at ? `Ordered ${escape(orderDate.format(new Date(order.created_at)))}` : '',
+    order.created_at ? `Ordered ${escape(orderDate(new Date(order.created_at)))}` : '',
     isPickup(order) ? '' : `Shipping: ${escape(shippingLabel(order))}`,
   ]
     .filter(Boolean)

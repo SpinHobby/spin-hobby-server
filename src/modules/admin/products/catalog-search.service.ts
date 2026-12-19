@@ -1,4 +1,4 @@
-import { SHOP_TIME_ZONE } from '../../../config/shop.config.js';
+import { shopWallSql } from '../../../common/shop-time.js';
 import { Injectable } from '@nestjs/common';
 import { AppError } from '../../../common/errors.js';
 import { likePattern } from '../../../common/validation/rules.js';
@@ -283,7 +283,7 @@ export class CatalogSearchService {
       if (day == null || day === '') continue;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day)))
         throw new AppError(`${key} must be a date (YYYY-MM-DD).`);
-      add((n) => `(${addedColumn} at time zone '${SHOP_TIME_ZONE}')::date ${op} ${n}::date`, day);
+      add((n) => `${shopWallSql(addedColumn)}::date ${op} ${n}::date`, day);
     }
     for (const [key, op] of [
       ['min', '>='],
