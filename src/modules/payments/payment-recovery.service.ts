@@ -10,7 +10,8 @@ import {
   paymentRecoveryAfterMinutes,
   paymentRecoveryIntervalMinutes,
 } from '../../config/payments.config.js';
-import { OrdersService } from '../orders/orders.service.js';
+import { OrdersService, type ChargeAtProvider } from '../orders/orders.service.js';
+import { SquareOrderCloser } from './square-order-closer.service.js';
 import { testPaymentsActive } from './test-payments.js';
 import { UNSETTLED_CHARGE } from './stuck-payments.service.js';
 
@@ -101,6 +102,7 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
     private readonly orders: OrdersService,
     private readonly square: SquareHttpClient,
     private readonly paypal: PayPalClient,
+    private readonly squareOrders: SquareOrderCloser,
   ) {}
 
   onModuleInit() {
@@ -149,9 +151,20 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
     return summary;
   }
 
+  /**
+   * What the provider holds for an order's charge right now (PaymentsService asks this before a retry whose stock no longer fits). It
+   * never moves money; a provider that cannot be asked throws, which the caller treats as no certain answer.
+   */
+  async chargeAtProvider(order: Order): Promise<ChargeAtProvider> {
+    return (await this.ask(order)).kind;
+  }
+
+  private ask(order: Order): Promise<Verdict> {
+    return order.provider === 'square' ? this.askSquare(order) : this.askPayPal(order);
+  }
+
   private async check(order: Order): Promise<RecoveryOutcome> {
-    const verdict =
-      order.provider === 'square' ? await this.askSquare(order) : await this.askPayPal(order);
+    const verdict = await this.ask(order);
     if (verdict.kind === 'paid') {
       await this.settle(order.id, verdict, 'payment_check');
       return 'recovered';
@@ -172,6 +185,8 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
       if (!released) return 'unknown';
     }
     await this.db.exec(MARK_CHECKED, [order.id]);
+    // Square holds only failed payments (or none) for it, and the shop has cancelled it: its Square order is closed too (when switched on)
+    if (order.provider === 'square') await this.squareOrders.closeDeclined(order.id);
     return 'released';
   }
 

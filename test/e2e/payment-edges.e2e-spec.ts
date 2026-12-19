@@ -1,0 +1,664 @@
+import { createHmac } from 'node:crypto';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { OrderAlertsService } from '../../src/modules/orders/order-alerts.service.js';
+import { OrdersService } from '../../src/modules/orders/orders.service.js';
+import { PaymentRecoveryService } from '../../src/modules/payments/payment-recovery.service.js';
+import { SquareOrderCloser } from '../../src/modules/payments/square-order-closer.service.js';
+import { CodeUsesCheckService } from '../../src/modules/discounts/code-uses-check.service.js';
+import { mockFetch, seedProduct } from '../support/harness.js';
+import { address, startShop } from '../support/shop.js';
+
+/*
+ * Stock and payment edges: a retry re-checks stock unless the provider already holds the money, a definite PayPal refusal frees the
+ * item at once, a declined order is closed at Square (behind SQUARE_CANCEL_DECLINED), the late oversell warning covers PayPal orders,
+ * and a read-only check names discount codes whose count of uses drifted. Square, PayPal and Resend are faked; each product is used
+ * by one test only.
+ */
+process.env.PAYMENT_PROVIDER_TIMEOUT_SECONDS = '0.2';
+process.env.PAYMENT_RECOVERY_INTERVAL_MINUTES = '0'; // the payment check is run by hand here
+delete process.env.SQUARE_CANCEL_DECLINED;
+const shop = await startShop();
+afterAll(async () => {
+  delete process.env.SQUARE_CANCEL_DECLINED;
+  await shop.close();
+});
+const { http, pglite, owner } = shop;
+const recovery = shop.app.get(PaymentRecoveryService);
+const closer = shop.app.get(SquareOrderCloser);
+const alertsDone = () => shop.app.get(OrderAlertsService).idle();
+
+const BUYER = 'fan@example.com';
+const unique = () => Math.random().toString(36).slice(2);
+let n = 0;
+/** A one-of-a-kind product stocked through Square (its count comes from Square's webhook). */
+const oneOff = async () => {
+  const id = `EDGE${++n}`;
+  await seedProduct(pglite, {
+    id,
+    name: `One-off ${id}`,
+    category: 'Figures',
+    priceCents: 5000,
+    stock: 1,
+  });
+  return `${id}_V`;
+};
+const provider = (name: 'square' | 'paypal') =>
+  http
+    .put('/admin/settings')
+    .set('Authorization', owner.auth)
+    .send({ payment_provider: name })
+    .expect(200);
+const cart = (variationId: string, discountCode?: string) => ({
+  items: [{ variationId, quantity: 1 }],
+  shippingMethod: 'standard',
+  country: 'CA',
+  province: 'AB',
+  ...(discountCode ? { discountCode } : {}),
+});
+const intent = (variationId: string, options: { email?: string; code?: string } = {}) =>
+  http
+    .post('/checkout/intent')
+    .send({
+      quote: cart(variationId, options.code),
+      email: options.email ?? BUYER,
+      billing: address,
+      shipping: address,
+    })
+    .expect(200);
+const pay = (orderId: number, email = BUYER) =>
+  http.post('/square/payments').send({ orderId, email, sourceId: 'cnon:card' });
+const capture = (paypalOrderId: string) => http.post('/paypal/capture').send({ paypalOrderId });
+const warnings = async (variationId: string) =>
+  (await http.post('/cart/quote').send(cart(variationId)).expect(200)).body.warnings as {
+    code: string;
+  }[];
+const order = async (id: number) =>
+  (
+    await pglite.query<any>(
+      'select status, provider_payment_id, total_cents, square_order_id, provider_metadata from public.orders where id = $1',
+      [id],
+    )
+  ).rows[0];
+const events = async (id: number) =>
+  (
+    await pglite.query<{ event_type: string; data: any }>(
+      'select event_type, data from public.order_events where order_id = $1 order by id',
+      [id],
+    )
+  ).rows;
+const types = async (id: number) => (await events(id)).map((e) => e.event_type);
+const usesOf = async (code: string) =>
+  Number(
+    (await pglite.query<any>('select uses from public.discount_codes where code = $1', [code]))
+      .rows[0].uses,
+  );
+const addCode = (code: string, maxUses: number | null) =>
+  pglite.query(
+    "insert into public.discount_codes (code, kind, value, max_uses) values ($1, 'amount', 500, $2)",
+    [code, maxUses],
+  );
+/** The charge was asked for `minutes` ago (the payment check waits 5 minutes by default). */
+const chargedAgo = (id: number, minutes: number) =>
+  pglite.query(
+    `update public.orders set provider_metadata = jsonb_set(provider_metadata, '{capture_started_at}',
+       to_jsonb(now() - make_interval(mins => $2::int))) where id = $1`,
+    [id, minutes],
+  );
+/** A signed Square inventory.count.updated delivery: what Square counts for a variation now. */
+const squareCount = (variationId: string, quantity: string) => {
+  const raw = JSON.stringify({
+    event_id: `evt-${unique()}`,
+    type: 'inventory.count.updated',
+    created_at: new Date().toISOString(),
+    data: {
+      object: {
+        inventory_counts: [{ catalog_object_id: variationId, state: 'IN_STOCK', quantity }],
+      },
+    },
+  });
+  const signature = createHmac('sha256', 'whsec')
+    .update('https://api.spinhobby.com/webhooks/square' + raw)
+    .digest('base64');
+  return http
+    .post('/webhooks/square')
+    .set('Content-Type', 'application/json')
+    .set('x-square-hmacsha256-signature', signature)
+    .send(raw)
+    .expect(200);
+};
+
+const declined = () =>
+  new Response(
+    JSON.stringify({
+      errors: [
+        {
+          category: 'PAYMENT_METHOD_ERROR',
+          code: 'GENERIC_DECLINE',
+          detail: "Authorization error: 'GENERIC_DECLINE'",
+        },
+      ],
+    }),
+    { status: 402, headers: { 'content-type': 'application/json' } },
+  );
+const completed = () => ({
+  payment: { id: `SQ-PAY-${unique()}`, status: 'COMPLETED', receipt_url: 'https://sq/r' },
+});
+const unavailable = () => new Response('{}', { status: 503 });
+
+/**
+ * Square, faked. `charge` answers each payment (POST /v2/payments), `list` the payments the payment check lists, `orderState` the
+ * Square order as RetrieveOrder returns it, and `cancel` the UpdateOrder call. Every call is recorded with its method.
+ */
+const square = (
+  options: {
+    charge?: () => unknown;
+    list?: () => unknown;
+    orderState?: () => unknown;
+    cancel?: () => unknown;
+  } = {},
+) => {
+  const log: { method: string; url: string; body: any }[] = [];
+  const mock = mockFetch({
+    '/v2/orders': (init, url) => {
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      log.push({ method, url, body });
+      if (method === 'POST') return { order: { id: `SQ-ORDER-${unique()}`, version: 1 } };
+      if (method === 'GET')
+        return (
+          options.orderState?.() ?? {
+            order: { id: url.split('/').at(-1), version: 3, state: 'OPEN' },
+          }
+        );
+      return options.cancel?.() ?? { order: { state: 'CANCELED', version: 4 } };
+    },
+    '/v2/payments': (init) =>
+      init?.method === 'GET'
+        ? (options.list?.() ?? { payments: [] })
+        : (options.charge ?? completed)(),
+    'api.resend.com': () => ({ id: `e-${unique()}` }),
+  });
+  return {
+    ...mock,
+    charges: () => mock.calls.filter((c) => c.url.endsWith('/v2/payments')),
+    lists: () => mock.calls.filter((c) => c.url.includes('/v2/payments?')),
+    /** RetrieveOrder and UpdateOrder calls for one Square order. */
+    orderCalls: (squareOrderId: string) =>
+      log.filter((c) => c.url.endsWith(`/v2/orders/${squareOrderId}`)),
+  };
+};
+
+/** PayPal, faked: `capture` answers the capture call, `lookup` the order lookup the payment check makes. */
+const paypal = (options: { capture: () => unknown; lookup?: (id: string) => unknown }) =>
+  mockFetch({
+    '/v1/oauth2/token': () => ({ access_token: 'tok' }),
+    '/capture': () => options.capture(),
+    '/v2/checkout/orders': (init, url) =>
+      init?.method === 'GET'
+        ? (options.lookup?.(url.split('/').at(-1)!) ?? { status: 'APPROVED' })
+        : { id: `PP-${unique()}` },
+    'api.resend.com': () => ({ id: `e-${unique()}` }),
+  });
+const paypalCompleted = () => ({
+  status: 'COMPLETED',
+  purchase_units: [{ payments: { captures: [{ id: `CAP-${unique()}`, status: 'COMPLETED' }] } }],
+  links: [],
+});
+const paypalRefusal = (issue: string) =>
+  new Response(
+    JSON.stringify({ name: 'UNPROCESSABLE_ENTITY', details: [{ issue, description: 'Refused.' }] }),
+    { status: 422, headers: { 'content-type': 'application/json' } },
+  );
+
+beforeEach(async () => {
+  delete process.env.SQUARE_CANCEL_DECLINED;
+  await provider('square');
+  // orders left waiting by an earlier test are settled, so the payment check only sees this test's
+  await pglite.query(
+    `update public.orders set status = 'cancelled', provider_metadata = provider_metadata || '{"payment_checked_at": "2026-01-01T00:00:00Z"}'
+      where status = 'pending' or (status = 'cancelled' and provider_payment_id is null)`,
+  );
+});
+
+describe('a retry after a charge that never reached Square', () => {
+  /** A checkout whose first charge failed with an unknown outcome (Square answered 503): it keeps its hold. */
+  const failedFirstCharge = async (item: string) => {
+    const mock = square({ charge: unavailable });
+    try {
+      const { orderId } = (await intent(item)).body;
+      await pay(orderId).expect(502);
+      const row = await order(orderId);
+      expect(row.status).toBe('pending');
+      expect(row.provider_metadata.capture_started_at).toBeTruthy();
+      return orderId as number;
+    } finally {
+      mock.restore();
+    }
+  };
+
+  it('refuses the retry as sold out, charging nothing, when the item sold in person and Square holds no payment', async () => {
+    const item = await oneOff();
+    const id = await failedFirstCharge(item);
+    await squareCount(item, '0'); // sold at the booth meanwhile
+    const mock = square();
+    try {
+      const res = await pay(id).expect(409);
+      expect(res.body.code).toBe('ORDER_EXPIRED');
+      expect(res.body.error).toContain('You have not been charged');
+      expect(mock.lists()).toHaveLength(1); // Square was asked what it holds for the order
+      expect(mock.charges()).toHaveLength(0); // and nothing was charged
+    } finally {
+      mock.restore();
+    }
+    expect((await order(id)).status).toBe('cancelled');
+    const soldOut = (await events(id)).find((e) => e.event_type === 'sold_out');
+    expect(soldOut?.data).toEqual({ variation_id: item, after_attempt: true });
+  });
+
+  it('charges the retry while the item is still there, without asking Square anything first', async () => {
+    const item = await oneOff();
+    const id = await failedFirstCharge(item);
+    const mock = square();
+    try {
+      expect((await pay(id).expect(200)).body.status).toBe('paid');
+      expect(mock.lists()).toHaveLength(0);
+      expect(mock.charges().map((c) => c.body.idempotency_key)).toEqual([
+        `spin-hobby-payment-${id}`,
+      ]);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('keeps the hold and charges nothing when Square cannot say what it holds', async () => {
+    const item = await oneOff();
+    const id = await failedFirstCharge(item);
+    await squareCount(item, '0');
+    const mock = square({ list: () => new Response('{}', { status: 500 }) });
+    try {
+      const res = await pay(id).expect(409);
+      expect(res.body.code).toBe('PAYMENT_UNCONFIRMED');
+      expect(res.body.error).toContain("Please don't pay again yet");
+      expect(mock.charges()).toHaveLength(0);
+    } finally {
+      mock.restore();
+    }
+    expect((await order(id)).status).toBe('pending');
+  });
+
+  it('cancels a test-payment retry whose item sold in person: no money ever moved', async () => {
+    const saved = { ...process.env };
+    process.env.SQUARE_ACCESS_TOKEN = '';
+    process.env.DEV_TEST_PAYMENTS = 'true';
+    try {
+      const item = await oneOff();
+      const { orderId, provider: kind } = (await intent(item)).body;
+      expect(kind).toBe('test');
+      // as if a first test payment had started and the server stopped before recording it
+      await pglite.query(
+        `update public.orders set provider_metadata = provider_metadata || jsonb_build_object('capture_started_at', now()) where id = $1`,
+        [orderId],
+      );
+      await squareCount(item, '0');
+      const res = await http
+        .post('/checkout/test-payment')
+        .send({ orderId, email: BUYER })
+        .expect(409);
+      expect(res.body.code).toBe('ORDER_EXPIRED');
+      expect((await order(orderId)).status).toBe('cancelled');
+    } finally {
+      Object.assign(process.env, saved);
+      if (!('DEV_TEST_PAYMENTS' in saved)) delete process.env.DEV_TEST_PAYMENTS;
+    }
+  });
+});
+
+describe('a refused PayPal payment', () => {
+  it('frees the item and gives the code use back at once, and the buyer can pay again', async () => {
+    await provider('paypal');
+    await addCode('ONCE-PP-EDGE', 1);
+    const item = await oneOff();
+    let answer: () => unknown = () => paypalRefusal('INSTRUMENT_DECLINED');
+    const mock = paypal({ capture: () => answer() });
+    try {
+      const first = (await intent(item, { code: 'ONCE-PP-EDGE' })).body;
+      const refused = await capture(first.paypalOrderId).expect(402);
+      expect(refused.body).toMatchObject({ code: 'PAYMENT_DECLINED' });
+      expect(refused.body.error).toContain('You have not been charged');
+      expect((await order(first.orderId)).status).toBe('cancelled');
+      expect((await events(first.orderId)).at(-1)).toMatchObject({
+        event_type: 'payment_failed',
+        data: { paypal_issue: 'INSTRUMENT_DECLINED' },
+      });
+      expect(await usesOf('ONCE-PP-EDGE')).toBe(0);
+      expect(await warnings(item)).toEqual([]);
+
+      // pressing the PayPal button again is a new checkout, with the same single-use code, and it goes through
+      answer = paypalCompleted;
+      const again = (await intent(item, { code: 'ONCE-PP-EDGE' })).body;
+      expect((await capture(again.paypalOrderId).expect(200)).body.status).toBe('paid');
+      expect(await usesOf('ONCE-PP-EDGE')).toBe(1);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('lets a second buyer buy the item at once after a capture PayPal declined', async () => {
+    await provider('paypal');
+    const item = await oneOff();
+    let answer: () => unknown = () => ({
+      status: 'COMPLETED',
+      purchase_units: [{ payments: { captures: [{ id: 'CAP-D', status: 'DECLINED' }] } }],
+    });
+    const mock = paypal({ capture: () => answer() });
+    try {
+      const first = (await intent(item)).body;
+      await capture(first.paypalOrderId).expect(402);
+      expect((await order(first.orderId)).status).toBe('cancelled');
+      expect((await events(first.orderId)).at(-1)?.data).toEqual({
+        paypal_status: 'capture_declined',
+      });
+      answer = paypalCompleted;
+      const second = (await intent(item, { email: 'second@example.com' })).body;
+      expect((await capture(second.paypalOrderId).expect(200)).body.status).toBe('paid');
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('keeps the hold on an unknown outcome (a network error), and the payment check settles it', async () => {
+    await provider('paypal');
+    await addCode('ONCE-PP-UNKN', 1);
+    const item = await oneOff();
+    let total = 0;
+    const mock = paypal({
+      capture: () => {
+        throw new TypeError('fetch failed');
+      },
+      lookup: (id) => ({
+        id,
+        status: 'COMPLETED',
+        purchase_units: [
+          {
+            payments: {
+              captures: [
+                {
+                  id: `CAP-${id}`,
+                  status: 'COMPLETED',
+                  amount: { value: (total / 100).toFixed(2), currency_code: 'CAD' },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    });
+    try {
+      const first = (await intent(item, { code: 'ONCE-PP-UNKN' })).body;
+      await capture(first.paypalOrderId).expect(500);
+      const row = await order(first.orderId);
+      expect(row.status).toBe('pending');
+      expect(row.provider_metadata.capture_started_at).toBeTruthy();
+      expect(await usesOf('ONCE-PP-UNKN')).toBe(1); // money may have moved: never released blindly
+      expect(await warnings(item)).toEqual([expect.objectContaining({ code: 'OUT_OF_STOCK' })]);
+
+      total = Number(row.total_cents);
+      await chargedAgo(first.orderId, 6);
+      expect((await recovery.run()).recovered).toBe(1);
+      expect((await order(first.orderId)).status).toBe('paid');
+      expect(await usesOf('ONCE-PP-UNKN')).toBe(1);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('never reads ORDER_ALREADY_CAPTURED as a refusal', async () => {
+    await provider('paypal');
+    const item = await oneOff();
+    const mock = paypal({ capture: () => paypalRefusal('ORDER_ALREADY_CAPTURED') });
+    try {
+      const first = (await intent(item)).body;
+      await capture(first.paypalOrderId).expect(502);
+      expect((await order(first.orderId)).status).toBe('pending');
+    } finally {
+      mock.restore();
+    }
+  });
+});
+
+describe('closing a declined order at Square (SQUARE_CANCEL_DECLINED)', () => {
+  it('sends exactly one cancel, with the Square order’s current version, after a declined card', async () => {
+    process.env.SQUARE_CANCEL_DECLINED = 'true';
+    const item = await oneOff();
+    const mock = square({ charge: declined });
+    try {
+      const { orderId } = (await intent(item)).body;
+      expect((await pay(orderId).expect(402)).body.code).toBe('PAYMENT_DECLINED');
+      await closer.idle();
+      const squareOrderId = (await order(orderId)).square_order_id as string;
+      const calls = mock.orderCalls(squareOrderId);
+      expect(calls.map((c) => c.method)).toEqual(['GET', 'PUT']);
+      expect(calls[1].body).toEqual({
+        order: { location_id: 'LOC1', version: 3, state: 'CANCELED' },
+        idempotency_key: `spin-hobby-cancel-order-${orderId}`,
+      });
+      expect(await types(orderId)).toEqual(['created', 'payment_failed', 'square_order_cancelled']);
+
+      // nothing later sends a second one: the payment check does not look at a declined order, and a second close is refused
+      await chargedAgo(orderId, 6);
+      expect((await recovery.run()).checked).toBe(0);
+      expect(await closer.closeDeclined(orderId)).toBe(false);
+      expect(mock.orderCalls(squareOrderId)).toHaveLength(2);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('cancels the Square order of a charge the payment check lets go because Square holds only a failed payment', async () => {
+    process.env.SQUARE_CANCEL_DECLINED = 'true';
+    const item = await oneOff();
+    let squareOrderId = '';
+    const mock = square({
+      charge: unavailable,
+      list: () => ({
+        payments: [{ id: 'P-F', status: 'FAILED', order_id: squareOrderId }],
+      }),
+    });
+    try {
+      const { orderId } = (await intent(item)).body;
+      await pay(orderId).expect(502);
+      squareOrderId = (await order(orderId)).square_order_id;
+      // the hold runs out first (the checkout expires), then the payment check asks Square
+      await pglite.query(
+        "update public.orders set created_at = now() - interval '31 minutes' where id = $1",
+        [orderId],
+      );
+      await chargedAgo(orderId, 6);
+      await shop.app.get(OrdersService).expireStale();
+      expect((await order(orderId)).status).toBe('cancelled');
+      expect((await recovery.run()).released).toBe(1);
+      expect(mock.orderCalls(squareOrderId).map((c) => c.method)).toEqual(['GET', 'PUT']);
+      expect((await recovery.run()).checked).toBe(0);
+      expect(mock.orderCalls(squareOrderId)).toHaveLength(2);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('sends no cancel with the switch off', async () => {
+    const item = await oneOff();
+    const mock = square({ charge: declined });
+    try {
+      const { orderId } = (await intent(item)).body;
+      await pay(orderId).expect(402);
+      await closer.idle();
+      expect(mock.orderCalls((await order(orderId)).square_order_id)).toEqual([]);
+      expect(await types(orderId)).toEqual(['created', 'payment_failed']);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('changes nothing for the buyer or the stock when the cancel fails', async () => {
+    process.env.SQUARE_CANCEL_DECLINED = 'true';
+    const item = await oneOff();
+    const mock = square({
+      charge: declined,
+      cancel: () =>
+        new Response(
+          JSON.stringify({
+            errors: [{ category: 'INVALID_REQUEST_ERROR', code: 'VERSION_MISMATCH' }],
+          }),
+          {
+            status: 400,
+          },
+        ),
+    });
+    try {
+      const { orderId } = (await intent(item)).body;
+      const res = await pay(orderId).expect(402);
+      expect(res.body.code).toBe('PAYMENT_DECLINED');
+      await closer.idle();
+      expect(mock.orderCalls((await order(orderId)).square_order_id).map((c) => c.method)).toEqual([
+        'GET',
+        'PUT',
+      ]);
+      expect((await order(orderId)).status).toBe('cancelled');
+      expect(await types(orderId)).toEqual(['created', 'payment_failed']);
+      expect(await warnings(item)).toEqual([]);
+      // and the buyer pays again with another card
+      const again = (await intent(item)).body;
+      mock.restore();
+      const ok = square();
+      try {
+        expect((await pay(again.orderId).expect(200)).body.status).toBe('paid');
+      } finally {
+        ok.restore();
+      }
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('leaves a Square order that is no longer open alone', async () => {
+    process.env.SQUARE_CANCEL_DECLINED = 'true';
+    const item = await oneOff();
+    const mock = square({
+      charge: declined,
+      orderState: () => ({ order: { version: 5, state: 'COMPLETED' } }),
+    });
+    try {
+      const { orderId } = (await intent(item)).body;
+      await pay(orderId).expect(402);
+      await closer.idle();
+      expect(mock.orderCalls((await order(orderId)).square_order_id).map((c) => c.method)).toEqual([
+        'GET',
+      ]);
+    } finally {
+      mock.restore();
+    }
+  });
+});
+
+describe('the late oversell warning for an order paid through PayPal', () => {
+  it('flags the order and warns the shop when the unit sells in person after the buyer paid', async () => {
+    await provider('paypal');
+    const item = await oneOff();
+    const mock = paypal({ capture: paypalCompleted });
+    try {
+      const { orderId, paypalOrderId } = (await intent(item)).body;
+      expect((await capture(paypalOrderId).expect(200)).body.status).toBe('paid');
+      await alertsDone();
+      expect(await types(orderId)).not.toContain('check_stock');
+
+      // Square never hears of a PayPal sale: a count of 1 is that very unit, nothing is wrong
+      await squareCount(item, '1');
+      await alertsDone();
+      expect(await types(orderId)).not.toContain('check_stock');
+
+      // then the unit sells at the booth: Square counts 0, though the website sold it too
+      await squareCount(item, '0');
+      await alertsDone();
+      const check = (await events(orderId)).filter((e) => e.event_type === 'check_stock');
+      expect(check).toHaveLength(1);
+      expect(check[0].data).toEqual({
+        items: [
+          {
+            variation_id: item,
+            name: `One-off ${item.replace(/_V$/, '')}`,
+            quantity: 1,
+            square_count: 0,
+            sold_outside_square: 1,
+            source: 'square_webhook',
+          },
+        ],
+      });
+      const alerts = mock.calls
+        .filter((c) => c.url.includes('api.resend.com') && c.body.to[0] !== BUYER)
+        .map((c) => ({ subject: c.body.subject as string, html: c.body.html as string }));
+      const late = alerts.find((a) => a.subject.startsWith(`Check stock: order #${orderId}`));
+      expect(late?.html).toContain('Check stock before packing.');
+      expect(late?.html).toContain(
+        'bought 1, and Square now counts 0, not counting 1 sold on the website through PayPal',
+      );
+
+      // the same count again flags nobody new
+      await squareCount(item, '0');
+      await alertsDone();
+      expect((await events(orderId)).filter((e) => e.event_type === 'check_stock')).toHaveLength(1);
+    } finally {
+      mock.restore();
+    }
+  });
+});
+
+describe('the discount code count check', () => {
+  /** GET /health, with Supabase's own checks answered. */
+  const health = async () => {
+    const saved = {
+      DATABASE_URL: process.env.DATABASE_URL,
+      SUPABASE_PUBLISHABLE_KEY: process.env.SUPABASE_PUBLISHABLE_KEY,
+    };
+    process.env.DATABASE_URL = 'postgresql://unused-in-tests';
+    process.env.SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_test';
+    const supabase = mockFetch({
+      '/auth/v1/settings': () => ({ external: { email: true } }),
+      '/storage/v1/bucket/product-images': () => ({}),
+    });
+    try {
+      return (await http.get('/health')).body;
+    } finally {
+      supabase.restore();
+      for (const [key, value] of Object.entries(saved))
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+    }
+  };
+
+  it('names a code whose stored uses differ from the orders holding it, and changes nothing', async () => {
+    const check = shop.app.get(CodeUsesCheckService);
+    expect(await check.differing()).toEqual([]);
+    expect((await health()).checks.discountCodes).toEqual({ ok: true, differing: 0 });
+
+    await addCode('DRIFT-EDGE', 5);
+    const item = await oneOff();
+    const mock = square();
+    try {
+      const { orderId } = (await intent(item, { code: 'DRIFT-EDGE' })).body;
+      await pay(orderId).expect(200);
+    } finally {
+      mock.restore();
+    }
+    expect(await usesOf('DRIFT-EDGE')).toBe(1);
+    expect(await check.differing()).toEqual([]);
+
+    // the old code counted the use again when it recorded the payment (a rollback across the change)
+    await pglite.query("update public.discount_codes set uses = 2 where code = 'DRIFT-EDGE'");
+    expect(await check.logDrift()).toEqual([{ code: 'DRIFT-EDGE', stored: 2, held: 1 }]);
+    const report = (await health()).checks.discountCodes;
+    expect(report).toMatchObject({ ok: false, differing: 1 });
+    expect(report.warning).toContain('1 discount code count');
+    expect(JSON.stringify(report)).not.toContain('DRIFT-EDGE'); // /health is public
+    expect(await usesOf('DRIFT-EDGE')).toBe(2); // read only
+  });
+});
