@@ -85,7 +85,9 @@ the shelf and contact the buyer the same day. How fresh that count is shows on `
 Square's webhook often arrives a little after the buyer has paid, so a booth sale can be missed by the check above. When a later
 webhook says Square's count for a unit has gone below zero (more sold than it had), the newest paid, unshipped web orders for that
 unit (one per unit short) get the same `check_stock` event, and the shop gets a "Check stock: order #N" email. An order already
-flagged for that unit is not flagged or emailed again.
+flagged for that unit is not flagged or emailed again. Square's count only takes off web orders paid through Square: those paid
+through PayPal never reach it, so the unshipped ones are taken off Square's count first (a count of 0 with one PayPal order unshipped
+is one short), and the email says how many it left out.
 
 ## Resend's limits: counted, and queued when reached
 
