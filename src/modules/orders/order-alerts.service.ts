@@ -14,9 +14,11 @@ export const ALERT_WAIT_MS = 2000;
 
 /**
  * Paid web orders that hold a unit of one Square variation and are not shipped yet (newest first), each with whether it already has a
- * `check_stock` event naming that variation. Used when Square's count for it falls below zero (OrderAlertsService.flagOversold).
+ * `check_stock` event naming that variation, and whether Square's count leaves it out (`off_square`: paid without a Square order, so
+ * through PayPal or a test payment; only a Square payment carries the order's lines into Square's stock). Used when Square reports a
+ * count for it (OrderAlertsService.flagOversold).
  */
-const UNSHIPPED_ORDERS_FOR = `select o.id, min(oi.name) as name, sum(oi.quantity)::int as quantity,
+const UNSHIPPED_ORDERS_FOR = `select o.id, min(oi.name) as name, sum(oi.quantity)::int as quantity, (o.square_order_id is null) as off_square,
        exists (select 1 from public.order_events e
                 where e.order_id = o.id and e.event_type = 'check_stock'
                   and e.data->'items' @> jsonb_build_array(jsonb_build_object('variation_id', $1::text))) as flagged
@@ -25,7 +27,7 @@ const UNSHIPPED_ORDERS_FOR = `select o.id, min(oi.name) as name, sum(oi.quantity
   left join public.catalog_products p on p.square_item_id = oi.square_item_id
  where oi.square_variation_id = $1 and not oi.is_preorder and coalesce(p.source, 'square') = 'square'
    and o.status = 'paid' and o.paid_at > now() - interval '30 days'
- group by o.id, o.paid_at
+ group by o.id, o.paid_at, o.square_order_id
  order by o.paid_at desc, o.id desc`;
 
 /** Logged once per process: alerts are on but nobody is named to get them. */
@@ -33,9 +35,10 @@ let warnedNoRecipients = false;
 
 /**
  * For each Square-stocked line of an order: how many it bought, what the stock snapshot says is left, and how many units paid web orders
- * (this one included) have taken since that snapshot was last set from Square. The same rule as QuoteService.held: a paid order counts
- * until Square's count catches up with it (paid after synced_at). Hand-entered products are left out: the website is their only seller,
- * and markPaid takes their sale off the snapshot itself.
+ * (this one included) have taken that the snapshot does not show. The same rule as QuoteService.held: a paid order counts until Square's
+ * count catches up with it (paid after synced_at). Except that Square's count never catches up with an order paid without a Square order
+ * (PayPal, a test payment), so one of those counts until it is shipped (paid in the last 30 days, as in UNSHIPPED_ORDERS_FOR).
+ * Hand-entered products are left out: the website is their only seller, and markPaid takes their sale off the snapshot itself.
  */
 const STOCK_AFTER_PAYMENT = `select it.square_variation_id, min(it.name) as name, sum(it.quantity)::int as quantity, s.quantity as in_stock,
        (select coalesce(sum(oi.quantity), 0)::int
@@ -43,7 +46,8 @@ const STOCK_AFTER_PAYMENT = `select it.square_variation_id, min(it.name) as name
           join public.orders o on o.id = oi.order_id
          where oi.square_variation_id = it.square_variation_id and not oi.is_preorder
            and o.paid_at is not null and o.status not in ('pending', 'cancelled', 'refunded')
-           and (s.synced_at is null or o.paid_at > s.synced_at)) as sold_since
+           and (s.synced_at is null or o.paid_at > s.synced_at
+                or (o.square_order_id is null and o.status = 'paid' and o.paid_at > now() - interval '30 days'))) as sold_since
   from public.order_items it
   join public.inventory_snapshots s on s.square_variation_id = it.square_variation_id and s.quantity is not null
   left join public.catalog_products p on p.square_item_id = it.square_item_id
@@ -58,8 +62,10 @@ export interface StockIssue {
   quantity: number;
   inStock: number;
   soldOnlineSince: number;
-  /** Square's own count, when it is what showed the problem (below zero, from its webhook). */
+  /** Square's own count, when it is what showed the problem (from its webhook). */
   squareCount?: number;
+  /** Units paid on the website outside Square (PayPal, a test payment) that Square's count leaves out, when there are any. */
+  soldOutsideSquare?: number;
 }
 
 /**
@@ -90,7 +96,7 @@ export class OrderAlertsService implements OnModuleDestroy {
     return this.bounded(this.afterPaid(orderId));
   }
 
-  /** WebhooksService's hook when Square reports a count below zero: flagOversold, waited for at most ALERT_WAIT_MS. */
+  /** WebhooksService's hook for each count Square reports: flagOversold, waited for at most ALERT_WAIT_MS. */
   notifyOversold(variationId: string, squareCount: number): Promise<void> {
     const next = this.oversoldQueue.then(async () => {
       await this.flagOversold(variationId, squareCount);
@@ -174,22 +180,29 @@ export class OrderAlertsService implements OnModuleDestroy {
   }
 
   /**
-   * Square's count for a variation is below zero: more units were sold than it had, so a paid web order may hold a unit that is gone
-   * (sold at the booth before Square's webhook reached us, so the check right after payment could not see it). The newest paid,
-   * unshipped web orders for it are the suspects, one unit per unit Square is short; those not flagged for it yet get a `check_stock`
-   * event and a "Check stock: order #N" email (so a later webhook about the same shortfall flags nobody new). Never throws.
+   * Square reported its count for a variation. Square's count takes off the web orders paid through Square (their payment carries the
+   * order's lines) but never those paid another way (PayPal, a test payment), so what is really left is its count minus the unshipped
+   * ones of those. Below zero, more units were sold than there were, so a paid web order may hold a unit that is gone (sold at the
+   * booth before Square's webhook reached us, so the check right after payment could not see it). The newest paid, unshipped web orders
+   * for it are the suspects, one unit per unit short; those not flagged for it yet get a `check_stock` event and a "Check stock:
+   * order #N" email (so a later webhook about the same shortfall flags nobody new). Never throws.
    */
   async flagOversold(variationId: string, squareCount: number): Promise<number[]> {
     try {
-      if (!(squareCount < 0)) return [];
+      if (!Number.isFinite(squareCount)) return [];
       const orders = await this.db.many<{
         id: number;
         name: string;
         quantity: number;
+        off_square: boolean;
         flagged: boolean;
       }>(UNSHIPPED_ORDERS_FOR, [variationId]);
-      // The newest orders, one unit per unit Square is short; those already flagged for this unit are not flagged twice.
-      let short = -squareCount;
+      const outside = orders
+        .filter((o) => o.off_square)
+        .reduce((sum, o) => sum + Number(o.quantity), 0);
+      if (!(squareCount - outside < 0)) return [];
+      // The newest orders, one unit per unit short; those already flagged for this unit are not flagged twice.
+      let short = outside - squareCount;
       const flag: typeof orders = [];
       for (const o of orders) {
         if (short <= 0) break;
@@ -208,6 +221,7 @@ export class OrderAlertsService implements OnModuleDestroy {
           inStock: 0,
           soldOnlineSince: Number(o.quantity),
           squareCount,
+          ...(outside ? { soldOutsideSquare: outside } : {}),
         };
         this.logger.warn(
           `Square counts ${squareCount} of ${variationId}: order #${o.id} may hold a unit that is gone.`,
@@ -218,6 +232,7 @@ export class OrderAlertsService implements OnModuleDestroy {
             name: o.name,
             quantity: issue.quantity,
             square_count: squareCount,
+            ...(outside ? { sold_outside_square: outside } : {}),
             source: 'square_webhook',
           },
         ]);
