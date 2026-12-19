@@ -149,6 +149,47 @@ describe('checkout', () => {
       await http.get(`/orders/${intent.body.orderId}`).set('Authorization', staff.auth).expect(200);
       const other = await signUp(pglite, 'other@example.com');
       await http.get(`/orders/${intent.body.orderId}`).set('Authorization', other.auth).expect(404);
+
+      // the buyer reads only the steps meant for them; the shop's own events (stock counts, codes, recoveries) stay staff-only
+      const id = intent.body.orderId as number;
+      await pglite.query(
+        `insert into public.order_events (order_id, actor_id, event_type, data) values
+           ($1, null, 'check_stock', '{"lines":[{"name":"Miku Prize Figure","before":3,"after":2}]}'),
+           ($1, null, 'code_over_limit', '{"code":"STAFF50"}'),
+           ($1, null, 'payment_recovered', '{"paymentId":"CAP-1","by":"sweep"}'),
+           ($1, null, 'confirmation_emailed', '{}'),
+           ($1, $2, 'refunded', '{"amount_cents":500,"refund":1}')`,
+        [id, staff.id],
+      );
+      const asBuyer = (
+        await http.get(`/orders/${id}`).set('Authorization', shopper.auth).expect(200)
+      ).body.order;
+      expect(asBuyer.order_events.map((e: any) => e.event_type)).toEqual([
+        'created',
+        'paid',
+        'refunded',
+      ]);
+      for (const e of asBuyer.order_events) expect(e.actor_id).toBeNull();
+      expect(asBuyer.order_events.map((e: any) => e.data)).toEqual([{}, {}, { amount_cents: 500 }]);
+      expect(JSON.stringify(asBuyer)).not.toMatch(/STAFF50|sweep|"before"/);
+      const asStaff = (await http.get(`/orders/${id}`).set('Authorization', staff.auth).expect(200))
+        .body.order;
+      // (the inserted events share one timestamp, so their order among themselves is not checked)
+      const staffEvent = (type: string) =>
+        asStaff.order_events.find((e: any) => e.event_type === type);
+      expect(asStaff.order_events.map((e: any) => e.event_type).sort()).toEqual(
+        [
+          'check_stock',
+          'code_over_limit',
+          'confirmation_emailed',
+          'created',
+          'paid',
+          'payment_recovered',
+          'refunded',
+        ].sort(),
+      );
+      expect(staffEvent('check_stock').data).toMatchObject({ lines: [{ before: 3, after: 2 }] });
+      expect(staffEvent('refunded').actor_id).toBe(staff.id);
     } finally {
       paypal.restore();
     }
