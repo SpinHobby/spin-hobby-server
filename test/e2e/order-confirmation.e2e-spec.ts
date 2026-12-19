@@ -46,6 +46,7 @@ describe('order confirmation (GET /orders/confirmation)', () => {
         country: 'CA',
       },
       delivery: { method: 'standard', carrier: 'Spin Hobby', service: 'Standard', days: null },
+      pickup: null, // shipped: pickup-and-gift.e2e-spec.ts covers a pickup order's answer
     });
     expect(JSON.stringify(res.body.order)).not.toContain('CAP-1');
   });
