@@ -159,8 +159,8 @@ waiting room, so do the checks *before* pushing.
    git fetch && git log origin/production -1      # the commit you meant to release
    ```
 2. Server: wait until `https://spin-hobby-server.onrender.com/health` shows the new `version` (the commit), with
-   `migrations` `ok` and nothing `pending`. The API applies new migrations itself as it starts. If it shows `skipped` or
-   `failed`, see [Releasing branches with migrations](#releasing-branches-with-migrations).
+   `migrations` `ok` and nothing `pending`. The API applies new migrations itself as it starts. If `checks.migrations`
+   shows `"state": "gaps"` or `"state": "failed"`, see [Releasing branches with migrations](#releasing-branches-with-migrations).
 3. Website: the same push in `spin-hobby`; the live site has the new build when its page loads a new `assets/index-….js`.
 4. Open the live site and try what changed (and a page or two that didn't).
 
@@ -221,6 +221,7 @@ it by hand on production instead (below).
 | `"ok": true`, `"state": "ok"`, `"pending": []` | Every file ran. `applied` lists the ones this start ran. |
 | `"ok": false`, `"state": "gaps"`, `"skipped": [...]` and a `warning` | Those files were skipped and never ran. Apply them by hand (below). |
 | `"ok": false`, `"state": "failed"`, `"failed"`, `"notRun"` and a `warning` | `failed` broke and was rolled back; the files in `applied` ran and stay; `notRun` were not tried. |
+| `"state": "skipped"` | The server did not run migrations at all on this start (read `message`: migrations switched off, no database, or no history). On production this is never right. |
 
 The Render log says the same at error level (search the log for `SKIPPED` or `FAILED`). In both cases the API keeps
 serving the shop on the database it has, and the overall `status` stays `ok` (the host only checks `/health/live`, so a
@@ -232,14 +233,20 @@ A failed file is not recorded, so a fixed version of it runs on the next deploy:
 (Supabase → the project → **Connect → Session pooler**; it is also `DATABASE_URL` on Render). It holds the password: never
 paste it into a chat or a file in git, and percent-encode special characters in the password (RFC 3986). With the
 Supabase CLI (`supabase --version`; to install it see
-https://supabase.com/docs/guides/local-development/cli/getting-started), from this repo:
+https://supabase.com/docs/guides/local-development/cli/getting-started), from a checkout of the branch that is deployed on
+that database, so that it holds no newer, unreleased files (`--include-all` applies *every* local file the database has
+not recorded, not only the gap, and records it, so the server would never run it later):
 
 ```sh
+git checkout production && git pull     # for the staging database: git checkout staging && git pull
 supabase migration list --remote="<session pooler URI>"                     # a file with a blank Remote column was skipped
 supabase db push --include-all --dry-run --remote="<session pooler URI>"    # prints what would run; nothing changes
 supabase db push --include-all --remote="<session pooler URI>"              # runs each skipped file and records it
 supabase migration list --remote="<session pooler URI>"                     # every file now has a Remote version
 ```
+
+The dry run must list only the files shown as `skipped` on `/health`. If it lists anything else, stop: the checkout is
+ahead of the database (wrong branch, or a commit pushed since its last deploy), and the real push would apply those too.
 
 `--include-all` is what makes `db push` take files older than the newest recorded one. On a CLI older than v3, which has
 no `--remote`, use `--db-url "<session pooler URI>"` in its place (v3 still accepts it, but marks it deprecated). Then
