@@ -27,8 +27,16 @@ export type CreatedOrder =
 const EXPIRED_MESSAGE = 'This checkout expired. Please check out again.';
 const SOLD_OUT_MESSAGE =
   'Sorry, an item in your order has just sold. You have not been charged. Please review your cart and check out again.';
+const CHECKING_MESSAGE =
+  "An item in your order may have just sold, and we're still checking whether your earlier payment attempt went through. Please don't pay again yet: if it did, we'll email your receipt; if it didn't, you won't be charged and the order is cancelled within a few minutes.";
 const usedUpMessage = (code: string) =>
   `The code ${code} has just been used up, so this order can't be paid at the price you saw. You have not been charged. Please check out again.`;
+
+/**
+ * What the payment provider holds for an order whose charge was already asked for: the money (`paid`), certainly nothing (`none`), or
+ * no certain answer (`unknown`: in progress, an amount for a person to look at, or the provider could not be asked).
+ */
+export type ChargeAtProvider = 'paid' | 'none' | 'unknown';
 
 /*
  * Two keys in an order's provider_metadata carry the payment's progress:
@@ -242,31 +250,66 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Throws before any money moves when an order can't (or shouldn't) be charged any more. The stock is re-checked every time, however
-   * young the order: a hold only keeps other online shoppers away, while a unit sold in person meanwhile lowers the stock snapshot
-   * (Square's inventory webhook). Available is the snapshot minus everyone else's holds; if this order no longer fits, it is cancelled
-   * (freeing the rest of its items) and the buyer is told the item just sold.
+   * Throws before any money moves when an order can't (or shouldn't) be charged any more. The stock is re-checked on every attempt,
+   * however young the order: a hold only keeps other online shoppers away, while a unit sold in person meanwhile lowers the stock
+   * snapshot (Square's inventory webhook). Available is the snapshot minus everyone else's holds; if this order no longer fits, it is
+   * cancelled (freeing the rest of its items) and the buyer is told the item just sold.
    *
-   * Except on a retry of a charge that was already asked for (capture_started_at): its stock was checked before that first attempt,
-   * and the first charge may have gone through and lowered the snapshot itself (Square's payment carries the catalog lines). Telling
-   * that buyer "not charged" could be false, so the retry goes to the provider, whose idempotency key returns the first answer.
+   * A retry of a charge that was already asked for (capture_started_at) is different only when its stock no longer fits: the first
+   * attempt may have gone through and lowered the snapshot itself (Square's payment carries the catalog lines), or it may never have
+   * reached the provider. `askProvider` says which. If the provider holds the money, the retry goes on to the provider, whose
+   * idempotency key returns the first answer; if it certainly holds nothing, the order is cancelled as sold out (the buyer truly was
+   * not charged); with no certain answer the order keeps its hold, nothing is charged, and the payment check settles it.
    */
   async assertCapturable(
     order: Pick<OrderRow, 'id' | 'status' | 'provider_metadata'>,
+    askProvider?: () => Promise<ChargeAtProvider>,
   ): Promise<void> {
     if (order.status === 'cancelled') throw new AppError(EXPIRED_MESSAGE, 409, 'ORDER_EXPIRED');
     if (order.status !== 'pending')
       throw new AppError('This order can no longer be captured.', 409);
-    if (order.provider_metadata?.capture_started_at) return;
 
+    const short = await this.shortItem(order.id);
+    if (!short) return;
+    const startedAt = order.provider_metadata?.capture_started_at;
+    if (typeof startedAt === 'string' && startedAt) {
+      const answer = askProvider
+        ? await askProvider().catch((e: unknown): ChargeAtProvider => {
+            this.logger.warn(`Order #${order.id}: could not ask the provider: ${errorText(e)}`);
+            return 'unknown';
+          })
+        : 'unknown';
+      if (answer === 'paid') return;
+      if (answer === 'unknown') throw new AppError(CHECKING_MESSAGE, 409, 'PAYMENT_UNCONFIRMED');
+      // the provider holds nothing for it: let go of exactly the attempt that was asked about (a newer one may have started meanwhile)
+      const cancelled = await this.db.transaction((tx) =>
+        this.cancelPending(
+          tx,
+          [order.id],
+          'sold_out',
+          { variation_id: short, after_attempt: true },
+          { evenIfCapturing: true, captureStartedAt: startedAt },
+        ),
+      );
+      if (!cancelled.length) throw new AppError(CHECKING_MESSAGE, 409, 'PAYMENT_UNCONFIRMED');
+      throw new AppError(SOLD_OUT_MESSAGE, 409, 'ORDER_EXPIRED');
+    }
+    await this.db.transaction((tx) =>
+      this.cancelPending(tx, [order.id], 'sold_out', { variation_id: short }),
+    );
+    throw new AppError(SOLD_OUT_MESSAGE, 409, 'ORDER_EXPIRED');
+  }
+
+  /** The first stock-tracked variation the order no longer fits (the snapshot minus everyone else's holds), or null. */
+  private async shortItem(orderId: number): Promise<string | null> {
     const items = await this.db.many<Pick<OrderItemRow, 'square_variation_id'> & { qty: number }>(
       'select square_variation_id, sum(quantity)::int as qty from public.order_items where order_id = $1 and not is_preorder group by 1',
-      [order.id],
+      [orderId],
     );
-    if (!items.length) return;
+    if (!items.length) return null;
     const ids = items.map((i) => i.square_variation_id);
     const [held, stock] = await Promise.all([
-      this.quotes.held(ids, undefined, order.id),
+      this.quotes.held(ids, undefined, orderId),
       this.db.many<Pick<InventorySnapshotRow, 'square_variation_id' | 'quantity'>>(
         'select square_variation_id, quantity from public.inventory_snapshots where square_variation_id = any($1::text[])',
         [ids],
@@ -276,15 +319,10 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     for (const item of items) {
       const left = quantity.get(item.square_variation_id);
       if (left === null || left === undefined) continue; // not stock-tracked
-      if (Number(left) - (held.get(item.square_variation_id) ?? 0) < Number(item.qty)) {
-        await this.db.transaction((tx) =>
-          this.cancelPending(tx, [order.id], 'sold_out', {
-            variation_id: item.square_variation_id,
-          }),
-        );
-        throw new AppError(SOLD_OUT_MESSAGE, 409, 'ORDER_EXPIRED');
-      }
+      if (Number(left) - (held.get(item.square_variation_id) ?? 0) < Number(item.qty))
+        return item.square_variation_id;
     }
+    return null;
   }
 
   /**

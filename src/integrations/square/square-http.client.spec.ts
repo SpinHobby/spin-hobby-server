@@ -138,4 +138,20 @@ describe('SquareHttpClient', () => {
     expect(init.body).toBeUndefined();
     expect(init.headers).toEqual({ Authorization: 'Bearer sq-token' });
   });
+
+  it('PUTs an update as JSON with its idempotency key', async () => {
+    fetchMock.mockResolvedValue(json({ order: { id: 'O1', state: 'CANCELED' } }));
+    const body = { order: { version: 2, state: 'CANCELED' }, idempotency_key: 'k1' };
+    expect(await client.put('/v2/orders/O1', body, 'k1')).toEqual({
+      order: { id: 'O1', state: 'CANCELED' },
+    });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://connect.squareupsandbox.com/v2/orders/O1');
+    expect(init.method).toBe('PUT');
+    expect(JSON.parse(init.body)).toEqual(body);
+    expect(init.headers).toMatchObject({
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'k1',
+    });
+  });
 });
