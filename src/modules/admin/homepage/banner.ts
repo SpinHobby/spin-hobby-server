@@ -1,4 +1,5 @@
 import { AppError } from '../../../common/errors.js';
+import { shopMomentIso } from '../../../common/shop-moment.js';
 
 /** The most ads the banner holds. More than this and the late ones are never seen. */
 export const MAX_ADS = 10;
@@ -28,9 +29,7 @@ export function pickedProducts(value: unknown): string[] {
 /** A date and time, or null for "no limit". */
 export function optionalMoment(value: unknown, field: string): string | null {
   if (value === null || value === undefined || value === '') return null;
-  const at = typeof value === 'string' ? new Date(value) : null;
-  if (!at || Number.isNaN(at.getTime())) throw new AppError(`${field} must be a date.`);
-  return at.toISOString();
+  return shopMomentIso(value, `${field} must be a date.`); // without a zone: shop time (common/shop-moment.ts)
 }
 
 /** Whether an ad shows at `now`: switched on, and inside its dates. */

@@ -34,6 +34,29 @@ If Alberta changes its clocks again, change `SHOP_FIXED_SINCE` and `SHOP_FIXED_O
 website's `src/shopTime.js` at the same moment. The test on each side (`src/common/shop-time.spec.ts`,
 `scripts/shop-time.test.mjs`) checks that both hold the same value.
 
+## A time sent without a zone
+
+Every request that takes a moment reads it through `src/common/shop-moment.ts`: a sale's start and end, a banner ad's and
+the announcement's start and end, a discount code's dates and a points offer's end.
+
+- An exact ISO time (ending in `Z` or an offset such as `-06:00`) is kept as sent. The website always sends these.
+- A time **without** a zone (`2026-12-26T09:00`) is shop time: 9 a.m. in Calgary. Before this rule it was read on the
+  server's own clock, which on the owner's PC is Calgary with stale data (UTC-7) and on the live server is UTC.
+- A date alone (`2026-12-26`) is midnight at the start of that day, shop time. It used to be midnight UTC, 6 p.m. the
+  evening before in Calgary.
+- Anything else (`Dec 26, 2026`, an impossible day) is refused with a 400 that says how to write the time.
+
+Requests that take a plain day already meant a shop day and are unchanged: a suspension's last day (it ends at midnight
+after that day, Calgary time), the orders export and audit periods, and "added between" in the product search.
+`GET /admin/orders/new-paid?since=` takes back a moment the server itself gave.
+
+## Dates a buyer sees
+
+Everything staff see in the admin is shop time. For buyers the website's `docs/SHOP-TIME.md` lists each place: a time
+that is the shop's promise or deadline (order by, a sale's or offer's end, an event's day, pickup, delivery estimates) is
+shop time, and says "Calgary time" wherever a time of day is printed; a plain record of when the buyer did something (an
+order placed, a review written) is also printed on the shop's clock, so a buyer and the shop name the same day.
+
 ## From Toronto days to Calgary days (branch `ops-orders`)
 
 On `staging` before branch `ops-orders`, the API counted shop days in Toronto time (`America/Toronto`). A few places

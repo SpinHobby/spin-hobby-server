@@ -1,12 +1,11 @@
 import { AppError } from '../../../../common/errors.js';
+import { shopMomentIso } from '../../../../common/shop-moment.js';
 import { Provided, Rule } from '../../../../common/validation/decorators.js';
 import { optionalString, stringValue } from '../../../../common/validation/rules.js';
 
 const date = (field: string) => (v: unknown) => {
   if (v == null || v === '') return null;
-  if (typeof v !== 'string' || Number.isNaN(Date.parse(v)))
-    throw new AppError(`${field} must be a date.`);
-  return new Date(v).toISOString();
+  return shopMomentIso(v, `${field} must be a date.`); // without a zone: shop time (common/shop-moment.ts)
 };
 const wholeOrNull = (field: string, max: number) => (v: unknown) => {
   if (v == null || v === '') return null;
