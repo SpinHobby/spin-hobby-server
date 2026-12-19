@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Db } from '../../database/db.service.js';
-import type { MigrationService } from '../../database/migrations/migration.service.js';
+import type {
+  MigrationService,
+  MigrationStatus,
+} from '../../database/migrations/migration.service.js';
 import { HealthService } from './health.service.js';
 
 const REQUIRED = [
@@ -108,5 +111,69 @@ describe('HealthService', () => {
     const text = JSON.stringify((await new HealthService(fakeDb(), migrations).report()).body);
     expect(text).not.toContain('super-secret-service-key');
     expect(text).not.toContain('hunter2');
+  });
+
+  describe('migrations check', () => {
+    const withStatus = (status: MigrationStatus) =>
+      new HealthService(fakeDb(), { status } as unknown as MigrationService).report();
+
+    it('is unchanged when everything ran: no warning, the status as it is', async () => {
+      const status: MigrationStatus = {
+        state: 'ok',
+        applied: ['20261215120000_product_lists.sql'],
+        pending: [],
+        latest: '20261215120000',
+      };
+      const { ok, body } = await withStatus(status);
+      expect(ok).toBe(true);
+      expect(body.checks.migrations).toEqual({ ok: true, ...status });
+    });
+
+    it('is not ok and names the skipped files and the command, without failing readiness', async () => {
+      const { ok, body } = await withStatus({
+        state: 'gaps',
+        applied: ['20261217160600_order_alerts.sql'],
+        pending: ['20261216120000_a.sql', '20261216120100_b.sql'],
+        skipped: ['20261216120000_a.sql', '20261216120100_b.sql'],
+        latest: '20261217160600',
+        message: 'Older migrations not recorded in history (not run automatically): ...',
+      });
+      expect(ok).toBe(true); // the shop keeps serving
+      expect(body.status).toBe('ok');
+      const check = body.checks.migrations;
+      expect(check).toMatchObject({
+        ok: false,
+        state: 'gaps',
+        skipped: ['20261216120000_a.sql', '20261216120100_b.sql'],
+      });
+      expect(check.warning).toContain(
+        'SKIPPED, never run automatically: 20261216120000_a.sql, 20261216120100_b.sql',
+      );
+      expect(check.warning).toContain('supabase db push --include-all');
+      expect(check.warning).toContain('Releasing branches with migrations');
+    });
+
+    it('is not ok and names the failed file and what did and did not run, without failing readiness', async () => {
+      const { ok, body } = await withStatus({
+        state: 'failed',
+        applied: ['20261218000000_first.sql'],
+        pending: ['20261218000100_broken.sql', '20261218000200_after.sql'],
+        failed: '20261218000100_broken.sql',
+        notRun: ['20261218000200_after.sql'],
+        latest: '20261215120000',
+        message: '20261218000100_broken.sql: relation "x" does not exist',
+      });
+      expect(ok).toBe(true);
+      const check = body.checks.migrations;
+      expect(check).toMatchObject({
+        ok: false,
+        state: 'failed',
+        failed: '20261218000100_broken.sql',
+      });
+      expect(check.warning).toContain(
+        'Migration 20261218000100_broken.sql FAILED and was rolled back; not run: 20261218000100_broken.sql, 20261218000200_after.sql.',
+      );
+      expect(check.warning).toContain('Applied this start: 20261218000000_first.sql.');
+    });
   });
 });
