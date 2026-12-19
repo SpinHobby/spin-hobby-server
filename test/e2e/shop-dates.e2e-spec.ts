@@ -46,6 +46,30 @@ describe('a time sent without a zone is shop time', () => {
     });
   });
 
+  it('a date alone as an end keeps that whole day: the sale stops at the midnight that ends it in Calgary', async () => {
+    const res = await sale('2027-12-26', '2027-12-31').expect(200);
+    expect(res.body.sale).toMatchObject({
+      startsAt: '2027-12-26T06:00:00.000Z',
+      endsAt: '2028-01-01T06:00:00.000Z',
+    });
+  });
+
+  it('an announcement ending on a date alone shows through that day', async () => {
+    const res = await http
+      .put('/admin/settings')
+      .set('Authorization', owner.auth)
+      .send({
+        storefront_layout: {
+          announcement: { text: 'Hi', startsAt: '2027-12-20T09:00', endsAt: '2027-12-24' },
+        },
+      })
+      .expect(200);
+    expect(res.body.settings.storefront_layout.announcement).toMatchObject({
+      startsAt: '2027-12-20T15:00:00.000Z',
+      endsAt: '2027-12-25T06:00:00.000Z',
+    });
+  });
+
   it('refuses a time it would have to guess the zone of, saying how to write one', async () => {
     const res = await sale('Dec 26, 2027', '2027-12-27T00:00').expect(400);
     expect(res.body.error).toMatch(
@@ -132,10 +156,29 @@ describe('the last day of a pre-order', () => {
       expect(q.warnings).toEqual([
         expect.objectContaining({ variationId: 'FIG1_V', code: 'PREORDER_CLOSED' }),
       ]);
+      // checkout itself refuses, naming the closed pre-order (a fresh email, so nothing else about the first order counts)
       const late = await http
         .post('/checkout/intent')
-        .send({ quote: cart, email: 'late@example.com', billing: address, shipping: address });
-      expect(late.status).not.toBe(200);
+        .send({ quote: cart, email: 'too-late@example.com', billing: address, shipping: address });
+      expect(late.status, JSON.stringify(late.body)).toBe(409);
+      expect(late.body).toMatchObject({
+        success: false,
+        code: 'CART_CHANGED',
+        quote: {
+          lines: [],
+          warnings: [
+            {
+              variationId: 'FIG1_V',
+              code: 'PREORDER_CLOSED',
+              message: expect.stringMatching(/no longer accepting pre-orders/),
+            },
+          ],
+        },
+      });
+      const made = await pglite.query<{ n: number }>(
+        "select count(*)::int as n from public.orders where billing_email = 'too-late@example.com'",
+      );
+      expect(made.rows[0].n).toBe(0);
     } finally {
       square.restore();
       vi.useRealTimers();
@@ -145,5 +188,19 @@ describe('the last day of a pre-order', () => {
         .send({ payment_provider: 'paypal' })
         .expect(200);
     }
+  });
+
+  it('the admin sends the order-by day as a calendar day; a time of day, which would be dropped, is refused', async () => {
+    const patch = (order_by_date: string) =>
+      http.patch('/admin/products/FIG1').set('Authorization', staff.auth).send({ order_by_date });
+    const refused = await patch(`${D}T18:00:00-06:00`).expect(400);
+    expect(refused.body.error).toMatch(/calendar day, such as 2026-12-20/);
+    await patch(D).expect(200);
+    const stored = await pglite.query<{ order_by_date: Date }>(
+      "select order_by_date from public.product_metadata where square_item_id = 'FIG1'",
+    );
+    expect(new Date(stored.rows[0].order_by_date).toISOString()).toBe(`${D}T00:00:00.000Z`);
+    // the value the API gives back is taken back unchanged
+    await patch(`${D}T00:00:00.000Z`).expect(200);
   });
 });
