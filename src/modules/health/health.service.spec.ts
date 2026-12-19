@@ -209,4 +209,29 @@ describe('HealthService', () => {
       '2 orders had a charge started more than 15 minutes ago',
     );
   });
+
+  it("says whether Node's and the database's time-zone data agree with the shop's rule, without failing readiness", async () => {
+    // a database whose data is out of date (UTC-7 in December 2026); Node's own answer is whatever this machine carries
+    const db = fakeDb();
+    const one = db.one.bind(db);
+    db.one = (async (sql: string, params?: unknown[]) =>
+      sql.includes('extract(epoch') ? { minutes: -420 } : one(sql, params)) as Db['one'];
+    const { ok, body } = await healthOf(db).report();
+    expect(ok).toBe(true);
+    expect(body.shopTime.rule).toBe('UTC-6');
+    expect(body.shopTime.database).toEqual({ december2026: 'UTC-7', agrees: false });
+    expect(body.shopTime.summary).toContain(
+      "The database's time-zone data says UTC-7: out of date",
+    );
+    expect(body.shopTime.node.tzData).toBe(process.versions.tz ?? 'unknown');
+    expect(typeof body.shopTime.node.agrees).toBe('boolean');
+    expect(body.checks).not.toHaveProperty('shopTime');
+  });
+
+  it('reports the database as not asked when it is down', async () => {
+    const down = Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' });
+    const { body } = await healthOf(fakeDb(down)).report();
+    expect(body.shopTime.database).toEqual({ december2026: null, agrees: null });
+    expect(body.shopTime.summary).toContain("The database's time-zone data could not be asked.");
+  });
 });
