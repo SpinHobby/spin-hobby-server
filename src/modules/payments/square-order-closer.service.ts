@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { errorText } from '../../common/errors.js';
 import { Db } from '../../database/db.service.js';
 import type { OrderRow } from '../../database/rows.js';
@@ -20,10 +20,11 @@ const ORDER = `select o.square_order_id, o.status,
  * before, and a key of its own, different from the one that created it.
  *
  * Behind SQUARE_CANCEL_DECLINED (off unless set): it was built against a stand-in for Square and has never run against real Square.
- * Best effort throughout: it never throws, and nothing about the buyer's order or the stock depends on it.
+ * Best effort throughout: it never throws, and nothing about the buyer's order or the stock depends on it. A cancel that fails is
+ * logged and never tried again (staff cancel that order in Square's dashboard).
  */
 @Injectable()
-export class SquareOrderCloser {
+export class SquareOrderCloser implements OnModuleDestroy {
   private readonly logger = new Logger(SquareOrderCloser.name);
   private readonly inFlight = new Set<Promise<boolean>>();
 
@@ -43,9 +44,19 @@ export class SquareOrderCloser {
     void work.finally(() => this.inFlight.delete(work));
   }
 
-  /** Resolves once every close started in the background has finished (tests). */
+  /** Resolves once every close started in the background has finished (tests, and shutdown). */
   async idle(): Promise<void> {
     while (this.inFlight.size) await Promise.allSettled([...this.inFlight]);
+  }
+
+  /** A deploy waits up to 10 seconds for closes still under way, so one is not cut off between reading the order and cancelling it. */
+  async onModuleDestroy() {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      this.idle(),
+      new Promise((resolve) => (timer = setTimeout(resolve, 10_000))),
+    ]);
+    clearTimeout(timer);
   }
 
   /** Returns whether a cancel was sent and accepted. Call only after the shop cancelled the order for a definite "no". */
