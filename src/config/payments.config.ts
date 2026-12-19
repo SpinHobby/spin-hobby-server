@@ -1,7 +1,7 @@
 import { envNumber } from './env.js';
 
 /**
- * How long (seconds) a call to Square or PayPal may take before it is given up. A charge that runs out of time has an unknown outcome:
+ * How long (seconds) a payment call to Square or PayPal (charge, refund, lookup) may take before it is given up. A charge that runs out of time has an unknown outcome:
  * its order keeps its hold and the payment check (PaymentRecoveryService) asks the provider what happened. Fractions are allowed.
  */
 export const paymentProviderTimeoutMs = () => {
