@@ -29,6 +29,8 @@ const SOLD_OUT_MESSAGE =
   'Sorry, an item in your order has just sold. You have not been charged. Please review your cart and check out again.';
 const CHECKING_MESSAGE =
   "An item in your order may have just sold, and we're still checking whether your earlier payment attempt went through. Please don't pay again yet: if it did, we'll email your receipt; if it didn't, you won't be charged and the order is cancelled within a few minutes.";
+/** The same status as PaymentsService's "couldn't confirm your payment in time": the outcome of an earlier attempt is not known yet. */
+const stillChecking = () => new AppError(CHECKING_MESSAGE, 504, 'PAYMENT_UNCONFIRMED');
 const usedUpMessage = (code: string) =>
   `The code ${code} has just been used up, so this order can't be paid at the price you saw. You have not been charged. Please check out again.`;
 
@@ -280,7 +282,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
           })
         : 'unknown';
       if (answer === 'paid') return;
-      if (answer === 'unknown') throw new AppError(CHECKING_MESSAGE, 409, 'PAYMENT_UNCONFIRMED');
+      if (answer === 'unknown') throw stillChecking();
       // the provider holds nothing for it: let go of exactly the attempt that was asked about (a newer one may have started meanwhile)
       const cancelled = await this.db.transaction((tx) =>
         this.cancelPending(
@@ -291,7 +293,16 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
           { evenIfCapturing: true, captureStartedAt: startedAt },
         ),
       );
-      if (!cancelled.length) throw new AppError(CHECKING_MESSAGE, 409, 'PAYMENT_UNCONFIRMED');
+      if (!cancelled.length) {
+        // another request moved the order meanwhile (a double press): answer from where it is now
+        const now = await this.db.one<Pick<OrderRow, 'status'>>(
+          'select status from public.orders where id = $1',
+          [order.id],
+        );
+        if (now?.status === 'pending') throw stillChecking(); // a newer attempt to charge it started
+        if (now?.status !== 'cancelled')
+          throw new AppError('This order can no longer be captured.', 409);
+      }
       throw new AppError(SOLD_OUT_MESSAGE, 409, 'ORDER_EXPIRED');
     }
     await this.db.transaction((tx) =>
@@ -329,9 +340,10 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
    * Call right before asking a provider for money. Atomically: checks the order is still pending (a newer checkout may have replaced
    * it a moment ago), claims a use of its discount code (refusing, and cancelling the order, when the code is used up, so nobody is
    * charged a price that no longer holds), and marks the charge as started so no new checkout cancels it while money may move.
+   * Returns the attempt's capture_started_at (for noteAnsweredFailure).
    */
-  async beginCapture(orderId: number): Promise<void> {
-    const refusal = await this.db.transaction(async (tx) => {
+  async beginCapture(orderId: number): Promise<string> {
+    const outcome = await this.db.transaction(async (tx) => {
       const order = await this.db.one<
         Pick<OrderRow, 'status' | 'discount_code' | 'provider_metadata'>
       >(
@@ -363,16 +375,32 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
           claimed = true;
         }
       }
-      await this.db.exec(
+      const started = await this.db.one<{ at: string }>(
         `update public.orders
             set provider_metadata = provider_metadata || jsonb_build_object('capture_started_at', now(), 'code_claimed', $2::boolean)
-          where id = $1`,
+          where id = $1
+        returning provider_metadata ->> 'capture_started_at' as at`,
         [orderId, claimed],
         tx,
       );
-      return null;
+      return started!.at;
     });
-    if (refusal) throw refusal;
+    if (outcome instanceof AppError) throw outcome;
+    return outcome;
+  }
+
+  /**
+   * The provider answered this attempt with an error of its own (a 5xx, an error it returned rather than a timeout or a lost
+   * connection): it was not still working on the charge, so a "no payment" from its payment list a moment later can be trusted at
+   * once (PaymentsService.askProvider). Only the attempt that started at `startedAt` is marked, never a newer one.
+   */
+  async noteAnsweredFailure(orderId: number, startedAt: string): Promise<void> {
+    await this.db.exec(
+      `update public.orders
+          set provider_metadata = provider_metadata || jsonb_build_object('capture_answered_for', $2::text)
+        where id = $1 and status = 'pending' and provider_metadata ->> 'capture_started_at' = $2`,
+      [orderId, startedAt],
+    );
   }
 
   /**
