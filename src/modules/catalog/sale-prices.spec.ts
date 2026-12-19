@@ -119,6 +119,8 @@ async function record() {
     { q: 'figure', sort: 'price_desc', min: '10' },
     { sort: 'variety', max: '80' },
     { status: 'in,low', min: '150' },
+    // a number that is no price ("1/7 scale") compares nothing: what parseSearch read decides, not the digits
+    { q: 'miku 1/7 scale 2024' },
   ];
   for (const q of queries) await catalog.productPage(q);
   await catalog.facets();
