@@ -551,3 +551,24 @@ describe('the gift note and tick', () => {
     expect(res.body.error).toBe('Keep the gift message to 200 characters.');
   });
 });
+
+describe('the confirmation page says pickup (GET /orders/confirmation)', () => {
+  it('a pickup order placed as the website sends it (the collector, no address) answers pickup, with the instructions', async () => {
+    const collector = { firstName: 'Hana', lastName: 'Sato', phone: '+1 403-555-0100' };
+    const { orderId } = await paidPickup({ shipping: collector, billing: collector });
+    const res = await http
+      .get('/orders/confirmation')
+      .query({ order: orderId, email: BUYER })
+      .expect(200);
+    expect(res.body.order).toMatchObject({
+      id: orderId,
+      status: 'paid',
+      delivery: { method: 'pickup', carrier: null, service: null, days: null },
+      shipTo: null,
+      shippingCents: 0,
+      pickup: { firstName: 'Hana', lastName: 'Sato', instructions: INSTRUCTIONS },
+    });
+    // no street, and no courier words, for an order handed over in Calgary
+    expect(JSON.stringify(res.body.order)).not.toMatch(/Yonge|Standard/);
+  });
+});

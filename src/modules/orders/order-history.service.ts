@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { AppError, notFound } from '../../common/errors.js';
 import { Db } from '../../database/db.service.js';
 import type { AppUser } from '../auth/auth.service.js';
+import { localPickupInstructions } from '../../config/pickup.config.js';
 import { isPickup, type OrderDeliveryColumns } from './delivery.js';
 import type { OrderRow, OrderWithDetails } from '../../database/rows.js';
 
@@ -39,11 +40,25 @@ export class OrderHistoryService {
    * The checkout's confirmation page, right after paying: the guest lookup's summary plus the full shipping address and the delivery
    * chosen. Same rule as the lookup (the number and the email, paid orders only, rate-limited), and only within a day of the order
    * being placed, so the street address is never there to find later; Order status keeps working without it.
+   *
+   * A pickup order has no address to ship to and no courier: `shipTo` is null, `delivery.method` is 'pickup', and `pickup` names who
+   * collects it with the owner's instructions (the receipt repeats them too, even if the switch went off since). Null when shipped.
    */
   async confirmationAsGuest(orderId: number, email: string) {
     const order = await this.findAsGuest(orderId, email, true);
     const ship = order.shipping_address ?? {};
     const part = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+    if (isPickup(order as OrderDeliveryColumns))
+      return {
+        ...this.summary(order),
+        shipTo: null,
+        delivery: { method: 'pickup', carrier: null, service: null, days: null },
+        pickup: {
+          firstName: part(ship.firstName),
+          lastName: part(ship.lastName),
+          instructions: localPickupInstructions(),
+        },
+      };
     return {
       ...this.summary(order),
       shipTo: {
@@ -62,6 +77,7 @@ export class OrderHistoryService {
         service: order.shipping_service ?? null,
         days: order.shipping_days == null ? null : Number(order.shipping_days),
       },
+      pickup: null,
     };
   }
 
