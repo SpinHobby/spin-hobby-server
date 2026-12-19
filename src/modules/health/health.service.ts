@@ -143,7 +143,7 @@ export class HealthService {
     const warnings = [
       ...(status.failed
         ? [
-            `Migration ${status.failed} FAILED and was rolled back; not run: ${[status.failed, ...(status.notRun ?? [])].join(', ')}. ` +
+            `Migration ${status.failed} FAILED and was rolled back; not tried after it: ${(status.notRun ?? []).join(', ') || 'none'}. ` +
               `Applied this start: ${status.applied.join(', ') || 'none'}.`,
           ]
         : []),

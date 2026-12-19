@@ -24,7 +24,8 @@ export interface MigrationStatus {
  * https://supabase.com/docs/reference/cli/supabase-db-push (CLI v3: `--remote=<url>`; older CLIs take `--db-url <url>`).
  */
 export const APPLY_BY_HAND =
-  'supabase db push --include-all --dry-run --remote="<this database\'s URL>", then the same without --dry-run';
+  'from a checkout of the branch deployed on this database, supabase db push --include-all --dry-run ' +
+  '--remote="<this database\'s URL>" (it must list only the skipped files; if it lists any other, stop), then the same without --dry-run';
 export const RELEASE_DOC = 'CONTRIBUTING.md, "Releasing branches with migrations"';
 
 const LOCK_KEY = 72_4_2026; // arbitrary constant for pg_advisory_lock
@@ -179,7 +180,7 @@ export class MigrationService implements OnModuleInit {
           this.logger.error(`Migration ${this.status.message}`);
           this.logger.error(
             `Migration ${m.file} FAILED and was rolled back. Applied and kept this start: ${list(applied)}. ` +
-              `Not run: ${list(pending)}. The API is starting anyway, on a database without them. ` +
+              `Not tried after it: ${list(pending.slice(1))}. The API is starting anyway, on a database without them. ` +
               `Fix the file and deploy again; see ${RELEASE_DOC}.`,
           );
           this.logGaps(gaps);
