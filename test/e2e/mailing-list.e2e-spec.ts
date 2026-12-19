@@ -228,6 +228,13 @@ describe('the email list (double opt-in)', () => {
     expect((await row('nope@example.com'))[0].status).toBe('unsubscribed');
   });
 
+  it('records which footer a sign-up came from: the shop pages or the plain content pages', async () => {
+    await join('shop-footer@example.com', { source: 'footer' });
+    await join('page-footer@example.com', { source: 'content-page' });
+    expect((await row('shop-footer@example.com'))[0].source).toBe('footer');
+    expect((await row('page-footer@example.com'))[0].source).toBe('content-page');
+  });
+
   it('checks what it is sent', async () => {
     await http
       .post('/mailing-list')

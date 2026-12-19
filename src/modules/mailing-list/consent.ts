@@ -3,9 +3,18 @@ import { shopMailingAddress, supportEmail } from '../../config/email.config.js';
 
 /**
  * Where a sign-up form may be shown: the record of consent keeps which one (Canada's anti-spam law asks the shop to be able to
- * show how each person joined). Add a place here before a new form uses it.
+ * show how each person joined). Add a place here before a new form uses it. `footer` is the shop's own footer (home, section and
+ * product pages); `content-page` is the footer of the plain pages (Events, About, Help and the like).
  */
-export const SOURCES = ['footer', 'home', 'product', 'sold-out', 'account', 'convention'] as const;
+export const SOURCES = [
+  'footer',
+  'content-page',
+  'home',
+  'product',
+  'sold-out',
+  'account',
+  'convention',
+] as const;
 export type Source = (typeof SOURCES)[number];
 
 /**
