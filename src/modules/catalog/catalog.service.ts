@@ -14,6 +14,7 @@ import {
 import type { ProductQuery } from './dto/product-query.dto.js';
 import { FRONT_PAGE_SLOTS } from './front-page.js';
 import { publicProduct } from './product.mapper.js';
+import { liveSaleIds, liveSaleMaxPercent } from '../sales/live-sales.js';
 import {
   addCloseWords,
   didYouMean,
@@ -287,7 +288,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const group = query.group ? GROUPS[query.group] : undefined;
     if (query.group && !group) throw new AppError('Unknown section.');
     if (group?.status) add((n) => `status = any(${n}::text[])`, group.status);
-    if (group?.sale) where.push('compare_at_cents > price_cents');
+    // on sale: a price set lower by hand, or a live sale event that lowers it (Admin > Sales)
+    if (group?.sale) {
+      const saleIds = liveSaleIds();
+      if (saleIds.length)
+        add((n) => `(compare_at_cents > price_cents or id = any(${n}::text[]))`, saleIds);
+      else where.push('compare_at_cents > price_cents');
+    }
     if (group?.pattern)
       add(
         (n) =>
@@ -759,7 +766,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       events: events.length ? events : DEFAULT_EVENTS,
       categories,
       // Numbers for the two promo cards beside the hero.
-      promos: { closingSoon: promo?.closing_soon ?? 0, maxDiscountPct: promo?.max_discount ?? 0 },
+      promos: {
+        closingSoon: promo?.closing_soon ?? 0,
+        maxDiscountPct: Math.max(promo?.max_discount ?? 0, liveSaleMaxPercent()),
+      },
       freeShippingThresholdCents: Math.round(free * 100),
       ...(homeCountsEnabled() ? await this.buyableCountField() : {}),
     };
