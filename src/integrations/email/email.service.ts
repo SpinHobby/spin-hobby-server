@@ -435,8 +435,10 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   ) {
     const rows = products
       .map((p) => {
+        // An order-by date is a calendar day, typed in the admin as YYYY-MM-DD and stored as 00:00 UTC on that day, so its
+        // date part is the day (as the website's dayLabel shows it), not a shop-time conversion of the instant.
         const until = p.order_by_date
-          ? ` · order by ${new Date(p.order_by_date).toLocaleDateString('en-CA', { month: 'short', day: 'numeric' })}`
+          ? ` · order by ${new Date(p.order_by_date).toLocaleDateString('en-CA', { timeZone: 'UTC', month: 'short', day: 'numeric' })}`
           : '';
         return productRow(p).replace('</td></tr>', `${until}</td></tr>`);
       })

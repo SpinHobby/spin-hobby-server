@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Db } from '../../database/db.service.js';
 import type { MigrationService } from '../../database/migrations/migration.service.js';
-import { HealthService } from './health.service.js';
+import { ZONE_PROBE } from '../../common/shop-time.js';
+import { HealthService, SHOP_TIME_PROBE_MS } from './health.service.js';
 import { SquareFreshnessService } from '../square-sync/square-freshness.service.js';
 import { StuckPaymentsService } from '../payments/stuck-payments.service.js';
 
@@ -208,5 +209,43 @@ describe('HealthService', () => {
     expect(body.checks.payments.warning).toContain(
       '2 orders had a charge started more than 15 minutes ago',
     );
+  });
+
+  it("says whether Node's and the database's time-zone data agree with the shop's rule, without failing readiness", async () => {
+    // a database whose data is out of date (UTC-7 in December 2026); Node's own answer is whatever this machine carries
+    const db = fakeDb();
+    const one = db.one.bind(db);
+    db.one = (async (sql: string, params?: unknown[]) =>
+      sql.includes(ZONE_PROBE) ? { minutes: -420 } : one(sql, params)) as Db['one'];
+    const { ok, body } = await healthOf(db).report();
+    expect(ok).toBe(true);
+    expect(body.shopTime.rule).toBe('UTC-6');
+    expect(body.shopTime.database).toEqual({ december2026: 'UTC-7', agrees: false });
+    expect(body.shopTime.summary).toContain(
+      "The database's time-zone data says UTC-7: out of date",
+    );
+    expect(body.shopTime.node.tzData).toBe(process.versions.tz ?? 'unknown');
+    expect(typeof body.shopTime.node.agrees).toBe('boolean');
+    expect(body.checks).not.toHaveProperty('shopTime');
+  });
+
+  it('waits only a short time for a slow database to answer the zone-data question, then reports it as not asked', async () => {
+    const db = fakeDb();
+    const one = db.one.bind(db);
+    const hang: Db['one'] = (sql, params) =>
+      sql.includes(ZONE_PROBE) ? new Promise(() => undefined) : one(sql, params);
+    db.one = hang;
+    const started = Date.now();
+    const { ok, body } = await healthOf(db).report();
+    expect(Date.now() - started).toBeLessThan(SHOP_TIME_PROBE_MS + 1_500);
+    expect(ok).toBe(true);
+    expect(body.shopTime.database).toEqual({ december2026: null, agrees: null });
+  });
+
+  it('reports the database as not asked when it is down', async () => {
+    const down = Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' });
+    const { body } = await healthOf(fakeDb(down)).report();
+    expect(body.shopTime.database).toEqual({ december2026: null, agrees: null });
+    expect(body.shopTime.summary).toContain("The database's time-zone data could not be asked.");
   });
 });
