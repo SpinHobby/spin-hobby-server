@@ -47,8 +47,9 @@ async function cancelledCheckout(reason: string) {
 describe("a buyer's own order", () => {
   it('returns only the listed fields to its buyer: no payment ids, no staff-only columns', async () => {
     const order = (await get(paid, shopper.auth)).body.order;
+    // plus the order's stage, by the admin's rule (order-stage.ts), so the buyer's page and the shop agree
     expect(Object.keys(order).sort()).toEqual(
-      [...BUYER_ORDER_COLUMNS, 'order_items', 'order_events'].sort(),
+      [...BUYER_ORDER_COLUMNS, 'stage', 'order_items', 'order_events'].sort(),
     );
     expect(order).toMatchObject({ id: paid, status: 'paid', billing_email: 'fan@example.com' });
     for (const column of [

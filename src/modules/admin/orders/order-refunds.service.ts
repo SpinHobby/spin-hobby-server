@@ -3,7 +3,7 @@ import { inventoryEvents } from '../../../common/inventory-events.js';
 import { AppError, errorText, notFound } from '../../../common/errors.js';
 import { Db, type Queryable } from '../../../database/db.service.js';
 import type { OrderRow } from '../../../database/rows.js';
-import { EmailService } from '../../../integrations/email/email.service.js';
+import { EmailService, type RefundEmailKind } from '../../../integrations/email/email.service.js';
 import { PayPalClient } from '../../../integrations/paypal/paypal.client.js';
 import { SquareCatalogClient } from '../../../integrations/square/square-catalog.client.js';
 import {
@@ -25,9 +25,28 @@ const ISO = (column: string) =>
 /** Statuses an order has been paid in, so it can still be refunded. */
 const REFUNDABLE = ['paid', 'preorder_reserved', 'shipped', 'fulfilled'];
 
-/** What an order has been refunded so far (pending refunds count: their money may already have moved), for the admin's lists. */
-export const REFUND_TOTALS_AS_JSON = `(select coalesce(sum(r.amount_cents), 0) from public.order_refunds r
-     where r.order_id = o.id and r.status <> 'failed')::int as refunded_cents`;
+/**
+ * What an order has been refunded so far (pending refunds count: their money may already have moved), for the admin's lists and
+ * reports, as an expression on `public.orders o`.
+ */
+export const REFUNDED_CENTS_SQL = `(select coalesce(sum(r.amount_cents), 0) from public.order_refunds r
+     where r.order_id = o.id and r.status <> 'failed')::int`;
+export const REFUND_TOTALS_AS_JSON = `${REFUNDED_CENTS_SQL} as refunded_cents`;
+
+/**
+ * Every refund of the order was recorded by these refund tools: each of its 'refunded' events carries the refund's number (older refunds'
+ * events don't), and none is older. An order refunded in part before them and in full after has lines whose stock nobody recorded.
+ */
+const ALL_REFUNDS_RECORDED = `exists (select 1 from public.order_events e where e.order_id = o.id and e.event_type = 'refunded' and e.data->>'refund' is not null)
+  and not exists (select 1 from public.order_events e where e.order_id = o.id and e.event_type = 'refunded' and e.data->>'refund' is null)`;
+
+/**
+ * What an order's history adds to its stage (order-stage.ts, StageFacts; stageFacts() reads the same from events in hand): marked
+ * ready for pickup, cancelled by Cancel order (its refund says so), and refunded by these refund tools. Expects `public.orders o`.
+ */
+export const STAGE_FACTS_AS_JSON = `exists (select 1 from public.order_events e where e.order_id = o.id and e.event_type = 'pickup_ready') as pickup_ready,
+  exists (select 1 from public.order_events e where e.order_id = o.id and e.event_type = 'refunded' and e.data->>'cancel' = 'true') as cancelled_by_staff,
+  (${ALL_REFUNDS_RECORDED}) as refund_recorded`;
 
 /** The order's refunds, oldest first. */
 const REFUNDS_OF = `select id, seq, amount_cents, status, restock, cancel, request_key
@@ -338,9 +357,17 @@ export class OrderRefundsService {
   /**
    * Puts a fully refunded order's items back on sale when that did not happen with the refund: staff left restock unticked, or
    * Square refused its half ("Put items back on sale" in the admin; owner only, as for a refund). Repeating it changes nothing.
+   *
+   * Only when every refund was recorded by these refund tools (order-stage.ts offers it on the same rule): an order refunded, even
+   * in part, before them never had restocked_at set, so its items may have gone back by hand or been sold again long since; adding them now could
+   * sell what the shop no longer has. Those are left to Admin > Products.
    */
   async restock(adminId: string, orderId: number) {
-    const order = await this.db.one<Order>('select * from public.orders where id = $1', [orderId]);
+    const order = await this.db.one<Order & { refund_recorded: boolean }>(
+      `select o.*, (${ALL_REFUNDS_RECORDED}) as refund_recorded
+         from public.orders o where o.id = $1`,
+      [orderId],
+    );
     if (!order) throw notFound('Order');
     if (order.status !== 'refunded')
       throw new AppError(
@@ -348,6 +375,12 @@ export class OrderRefundsService {
         409,
       );
     if (order.restocked_at) return { status: order.status, restocked: true, replayed: true };
+    if (!order.refund_recorded)
+      throw new AppError(
+        'This order was refunded before the refund tools recorded whether its items went back on sale. Check the stock in Admin > Products instead.',
+        409,
+        'REFUND_TOO_OLD_TO_RESTOCK',
+      );
     const { restocked, restockError } = await this.putBack(adminId, order);
     await this.log.write(adminId, 'order.restocked', String(orderId), { restocked });
     return { status: order.status, restocked, ...(restockError ? { restockError } : {}) };
@@ -540,8 +573,8 @@ export class OrderRefundsService {
   }
 
   /**
-   * The existing refund email; a mail problem never undoes the refund. It says "cancelled and refunded in full" when this refund
-   * cancels the order or completes its refund, and "we've refunded $X" for a part.
+   * The existing refund email; a mail problem never undoes the refund. Cancel order's says "cancelled and refunded" (as its dialog
+   * promises), a refund that completes the order's says "refunded in full", and a part "we've refunded $X"; each with the amount.
    */
   private async emailBuyer(
     order: Order,
@@ -549,15 +582,19 @@ export class OrderRefundsService {
     refundedCents: number,
   ): Promise<boolean> {
     if (!order.billing_email || !this.email.configured) return false;
-    const full = refund.cancel || refundedCents >= Number(order.total_cents);
+    const kind: RefundEmailKind = refund.cancel
+      ? 'cancelled'
+      : refundedCents >= Number(order.total_cents)
+        ? 'full'
+        : 'part';
+    const cents = kind === 'part' ? refund.amount_cents : refundedCents;
+    const subject = {
+      cancelled: `Your Spin Hobby order #${order.id} has been cancelled and refunded (${money(cents)})`,
+      full: `Your Spin Hobby order #${order.id} has been refunded (${money(cents)})`,
+      part: `A refund of ${money(cents)} on your Spin Hobby order #${order.id}`,
+    }[kind];
     return this.email
-      .send(
-        order.billing_email,
-        full
-          ? `Your Spin Hobby order #${order.id} has been refunded`
-          : `A refund on your Spin Hobby order #${order.id}`,
-        this.email.refundedHtml(order.id, full ? refundedCents : refund.amount_cents, full),
-      )
+      .send(order.billing_email, subject, this.email.refundedHtml(order.id, cents, kind))
       .catch((e) => {
         this.logger.warn(`Refund email for #${order.id} failed: ${e}`);
         return false;

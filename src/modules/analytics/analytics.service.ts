@@ -3,6 +3,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { AppError } from '../../common/errors.js';
 import { reportError } from '../../integrations/sentry/sentry.js';
 import { Db } from '../../database/db.service.js';
+import { REFUNDED_CENTS_SQL } from '../admin/orders/order-refunds.service.js';
 import type { CspViolation } from './csp-report.js';
 import { UNKNOWN_SOURCE, type VisitSource } from './source.js';
 
@@ -130,8 +131,9 @@ export class AnalyticsService {
 
   /**
    * The owner's "Where sales come from": over the last `days`, the funnel steps, paid orders and revenue (whole cents) per source,
-   * per campaign (source, medium and campaign, where a link carried one) and per kind of landing page. Revenue is the total of
-   * paid orders not refunded in full; paid orders include those refunded later, as on the dashboard. Orders and steps without a
+   * per campaign (source, medium and campaign, where a link carried one) and per kind of landing page. Revenue is what paid orders
+   * kept: each order's total less what has been refunded on it (the admin's own refund totals, REFUNDED_CENTS_SQL), so an order
+   * refunded in full adds nothing and one refunded in part adds the rest; paid orders include those refunded later, as on the dashboard. Orders and steps without a
    * source are listed under 'unknown'. Like summary(), paid orders count only from the first day sources were counted
    * (`countingFrom`), so orders paid before the website sent sources don't all pile up under 'unknown'.
    */
@@ -154,7 +156,7 @@ export class AnalyticsService {
         `select coalesce(s.source, '${UNKNOWN_SOURCE}') as source, coalesce(s.medium, '') as medium,
                 coalesce(s.campaign, '') as campaign, coalesce(s.landing, '') as landing,
                 count(*)::int as orders,
-                coalesce(sum(o.total_cents) filter (where o.status::text <> 'refunded'), 0)::int as revenue_cents
+                coalesce(sum(greatest(o.total_cents - ${REFUNDED_CENTS_SQL}, 0)) filter (where o.status::text <> 'refunded'), 0)::int as revenue_cents
            from public.orders o left join public.order_sources s on s.order_id = o.id
           where o.paid_at is not null and o.status::text = any($1::text[])
             and ${shopWallSql('o.paid_at')}::date >= ${since}
