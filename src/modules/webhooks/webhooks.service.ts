@@ -95,9 +95,11 @@ export class WebhooksService {
         ],
       );
     }
-    for (const count of inStock)
-      if (count.quantity !== undefined && Number.isFinite(Number(count.quantity)))
-        await this.alerts.notifyOversold(String(count.catalog_object_id), Number(count.quantity));
+    const reported = inStock
+      .filter((c) => c.quantity !== undefined && Number.isFinite(Number(c.quantity)))
+      .map((c) => ({ variationId: String(c.catalog_object_id), quantity: Number(c.quantity) }));
+    for (const count of await this.alerts.countsToCheck(reported))
+      await this.alerts.notifyOversold(count.variationId, count.quantity);
   }
 
   /** PayPal: verified with PayPal's own API, then just recorded (payments are captured by the checkout flow). */
