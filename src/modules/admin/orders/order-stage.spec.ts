@@ -215,4 +215,16 @@ describe('stageFacts', () => {
       ]),
     ).toEqual({ pickup_ready: false, cancelled_by_staff: false, refund_recorded: false });
   });
+
+  it('does not count an order refunded in part before the refund tools and in full after as recorded', () => {
+    const facts = stageFacts([
+      { event_type: 'refunded', data: { amount_cents: 500 } },
+      { event_type: 'refunded', data: { amount_cents: 4500, refund: 2 } },
+    ]);
+    expect(facts.refund_recorded).toBe(false);
+    // so "Put items back on sale" is not offered: the old part's stock was never recorded
+    expect(orderStage(order({ status: 'refunded', refunded_cents: 5000 }), facts).actions).toEqual(
+      [],
+    );
+  });
 });

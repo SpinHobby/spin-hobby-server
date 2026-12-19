@@ -33,8 +33,12 @@ export const REFUNDED_CENTS_SQL = `(select coalesce(sum(r.amount_cents), 0) from
      where r.order_id = o.id and r.status <> 'failed')::int`;
 export const REFUND_TOTALS_AS_JSON = `${REFUNDED_CENTS_SQL} as refunded_cents`;
 
-/** A refund recorded by these refund tools: its 'refunded' event carries the refund's number (older refunds' events don't). */
-const RECORDED_REFUND = `e.event_type = 'refunded' and e.data->>'refund' is not null`;
+/**
+ * Every refund of the order was recorded by these refund tools: each of its 'refunded' events carries the refund's number (older refunds'
+ * events don't), and none is older. An order refunded in part before them and in full after has lines whose stock nobody recorded.
+ */
+const ALL_REFUNDS_RECORDED = `exists (select 1 from public.order_events e where e.order_id = o.id and e.event_type = 'refunded' and e.data->>'refund' is not null)
+  and not exists (select 1 from public.order_events e where e.order_id = o.id and e.event_type = 'refunded' and e.data->>'refund' is null)`;
 
 /**
  * What an order's history adds to its stage (order-stage.ts, StageFacts; stageFacts() reads the same from events in hand): marked
@@ -42,7 +46,7 @@ const RECORDED_REFUND = `e.event_type = 'refunded' and e.data->>'refund' is not 
  */
 export const STAGE_FACTS_AS_JSON = `exists (select 1 from public.order_events e where e.order_id = o.id and e.event_type = 'pickup_ready') as pickup_ready,
   exists (select 1 from public.order_events e where e.order_id = o.id and e.event_type = 'refunded' and e.data->>'cancel' = 'true') as cancelled_by_staff,
-  exists (select 1 from public.order_events e where e.order_id = o.id and ${RECORDED_REFUND}) as refund_recorded`;
+  (${ALL_REFUNDS_RECORDED}) as refund_recorded`;
 
 /** The order's refunds, oldest first. */
 const REFUNDS_OF = `select id, seq, amount_cents, status, restock, cancel, request_key
@@ -354,13 +358,13 @@ export class OrderRefundsService {
    * Puts a fully refunded order's items back on sale when that did not happen with the refund: staff left restock unticked, or
    * Square refused its half ("Put items back on sale" in the admin; owner only, as for a refund). Repeating it changes nothing.
    *
-   * Only for a refund recorded by these refund tools (order-stage.ts offers it on the same rule): an order refunded before them
-   * never had restocked_at set, so its items may have gone back by hand or been sold again long since; adding them now could
+   * Only when every refund was recorded by these refund tools (order-stage.ts offers it on the same rule): an order refunded, even
+   * in part, before them never had restocked_at set, so its items may have gone back by hand or been sold again long since; adding them now could
    * sell what the shop no longer has. Those are left to Admin > Products.
    */
   async restock(adminId: string, orderId: number) {
     const order = await this.db.one<Order & { refund_recorded: boolean }>(
-      `select o.*, exists (select 1 from public.order_events e where e.order_id = o.id and ${RECORDED_REFUND}) as refund_recorded
+      `select o.*, (${ALL_REFUNDS_RECORDED}) as refund_recorded
          from public.orders o where o.id = $1`,
       [orderId],
     );

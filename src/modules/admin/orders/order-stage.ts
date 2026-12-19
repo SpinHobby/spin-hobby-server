@@ -54,8 +54,9 @@ export interface StageFacts {
   /** Its refund was Cancel order's (a refunded event with data.cancel). */
   cancelled_by_staff?: boolean | null;
   /**
-   * A refund was recorded by the refund tools (a refunded event with data.refund, its number), so whether its items went back on
-   * sale is known (orders.restocked_at). A refund from before them never set restocked_at, so "not restocked" means nothing there.
+   * Every refund was recorded by the refund tools (each refunded event carries data.refund, its number), so whether the items went
+   * back on sale is known (orders.restocked_at). A refund from before them never set restocked_at, so "not restocked" means nothing
+   * there, even when a later refund was recorded.
    */
   refund_recorded?: boolean | null;
 }
@@ -66,7 +67,8 @@ export function stageFacts(events: Pick<OrderEventRow, 'event_type' | 'data'>[])
   return {
     pickup_ready: events.some((e) => e.event_type === 'pickup_ready'),
     cancelled_by_staff: refunds.some((d) => d.cancel === true),
-    refund_recorded: refunds.some((d) => d.refund !== undefined && d.refund !== null),
+    refund_recorded:
+      refunds.length > 0 && refunds.every((d) => d.refund !== undefined && d.refund !== null),
   };
 }
 
@@ -86,7 +88,7 @@ const cents = (v: number | string | null | undefined) => Math.trunc(Number(v ?? 
  *  - Cancel order while it is unpaid, or paid, not shipped and with money left.
  *  - Mark shipped for a paid shipped order (an arrived pre-order too), never for a pickup.
  *  - Ready for pickup and Picked up for a paid pickup order not collected yet ("Ready" again only re-sends an email that failed).
- *  - Put items back on sale for a fully refunded order whose refund was recorded by the refund tools and whose items did not go back.
+ *  - Put items back on sale for a fully refunded order whose refunds were all recorded by the refund tools and whose items did not go back.
  */
 export function orderStage(order: StageOrder, facts: StageFacts = {}): StageAnswer {
   const total = cents(order.total_cents);
