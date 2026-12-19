@@ -1,4 +1,4 @@
-import { SHOP_TIME_ZONE } from '../../config/shop.config.js';
+import { shopWallSql } from '../../common/shop-time.js';
 import { Injectable, Logger } from '@nestjs/common';
 import { AppError } from '../../common/errors.js';
 import { reportError } from '../../integrations/sentry/sentry.js';
@@ -98,14 +98,14 @@ export class AnalyticsService {
     for (const e of events) {
       await this.db.exec(
         `insert into public.analytics_daily (day, event, product_id, count)
-         values ((now() at time zone '${SHOP_TIME_ZONE}')::date, $1, $2, 1)
+         values (${shopWallSql('now()')}::date, $1, $2, 1)
          on conflict (day, event, product_id) do update set count = public.analytics_daily.count + 1`,
         [e.name, PER_PRODUCT.has(e.name) ? (e.productId ?? '') : ''],
       );
       if (!(EVENTS as readonly string[]).includes(e.name)) continue;
       await this.db.exec(
         `insert into public.analytics_sources_daily (day, event, source, medium, campaign, landing, count)
-         values ((now() at time zone '${SHOP_TIME_ZONE}')::date, $1, $2, $3, $4, $5, 1)
+         values (${shopWallSql('now()')}::date, $1, $2, $3, $4, $5, 1)
          on conflict (day, event, source, medium, campaign, landing)
          do update set count = public.analytics_sources_daily.count + 1`,
         [
@@ -138,7 +138,7 @@ export class AnalyticsService {
   async sourceReport(days: number) {
     if (!Number.isInteger(days) || days < 1 || days > 365)
       throw new AppError('days must be from 1 to 365.');
-    const today = `(now() at time zone '${SHOP_TIME_ZONE}')::date`;
+    const today = `${shopWallSql('now()')}::date`;
     const since = `${today} - ${days - 1}`;
     const counting = `(select min(day) from public.analytics_sources_daily)`;
     const [window, steps, orders] = await Promise.all([
@@ -157,8 +157,8 @@ export class AnalyticsService {
                 coalesce(sum(o.total_cents) filter (where o.status::text <> 'refunded'), 0)::int as revenue_cents
            from public.orders o left join public.order_sources s on s.order_id = o.id
           where o.paid_at is not null and o.status::text = any($1::text[])
-            and (o.paid_at at time zone '${SHOP_TIME_ZONE}')::date >= ${since}
-            and (o.paid_at at time zone '${SHOP_TIME_ZONE}')::date >= coalesce(${counting}, ${since})
+            and ${shopWallSql('o.paid_at')}::date >= ${since}
+            and ${shopWallSql('o.paid_at')}::date >= coalesce(${counting}, ${since})
           group by 1, 2, 3, 4`,
         [SALE_STATUSES],
       ),
@@ -241,18 +241,18 @@ export class AnalyticsService {
   async summary(days: number) {
     if (!Number.isInteger(days) || days < 1 || days > 365)
       throw new AppError('days must be from 1 to 365.');
-    const since = `(now() at time zone '${SHOP_TIME_ZONE}')::date - ${days - 1}`;
+    const since = `${shopWallSql('now()')}::date - ${days - 1}`;
     const [steps, orders, top] = await Promise.all([
       this.db.many<{ day: string; event: string; count: number }>(
         `select day::text as day, event, sum(count)::int as count from public.analytics_daily
           where day >= ${since} group by day, event order by day`,
       ),
       this.db.many<{ day: string; count: number }>(
-        `select (paid_at at time zone '${SHOP_TIME_ZONE}')::date::text as day, count(*)::int as count from public.orders
+        `select ${shopWallSql('paid_at')}::date::text as day, count(*)::int as count from public.orders
           where paid_at is not null and status::text = any($1::text[])
-            and (paid_at at time zone '${SHOP_TIME_ZONE}')::date >= ${since}
+            and ${shopWallSql('paid_at')}::date >= ${since}
             -- only from the first day steps were counted, so the funnel compares like with like
-            and (paid_at at time zone '${SHOP_TIME_ZONE}')::date >= coalesce((select min(day) from public.analytics_daily), ${since})
+            and ${shopWallSql('paid_at')}::date >= coalesce((select min(day) from public.analytics_daily), ${since})
           group by 1 order by 1`,
         [SALE_STATUSES],
       ),

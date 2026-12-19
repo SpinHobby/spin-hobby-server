@@ -1,4 +1,4 @@
-import { SHOP_TIME_ZONE } from '../../../config/shop.config.js';
+import { shopWallSql } from '../../../common/shop-time.js';
 import { Injectable } from '@nestjs/common';
 import { Db } from '../../../database/db.service.js';
 import {
@@ -43,12 +43,12 @@ export class CharacterHealthService {
         `select p.character, p.series,
                 (p.price_cents > 0 and cardinality(p.images) > 0 and p.status in ('in', 'low')) as buyable,
                 exists (select 1 from public.photo_focus f where f.square_item_id = p.id and f.image_url = p.images[1]) as first_photo_has_focus,
-                to_char(date_trunc('week', p.created_at at time zone '${SHOP_TIME_ZONE}'), 'YYYY-MM-DD') as week_start,
+                to_char(date_trunc('week', ${shopWallSql('p.created_at')}), 'YYYY-MM-DD') as week_start,
                 to_char(date_trunc('minute', p.created_at), 'YYYY-MM-DD"T"HH24:MI') as created_minute
            from public.storefront_products p`,
       ),
       this.db.one<{ week_start: string }>(
-        `select to_char(date_trunc('week', now() at time zone '${SHOP_TIME_ZONE}'), 'YYYY-MM-DD') as week_start`,
+        `select to_char(date_trunc('week', ${shopWallSql('now()')}), 'YYYY-MM-DD') as week_start`,
       ),
     ]);
     const health: HealthRow[] = rows.map((r) => ({

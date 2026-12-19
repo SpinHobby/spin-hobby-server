@@ -2,7 +2,7 @@ import { Readable } from 'node:stream';
 import { Injectable } from '@nestjs/common';
 import { AppError } from '../../../common/errors.js';
 import { shopDateTime } from '../../../common/shop-day.js';
-import { SHOP_TIME_ZONE } from '../../../config/shop.config.js';
+import { shopInstantSql } from '../../../common/shop-time.js';
 import { Db } from '../../../database/db.service.js';
 import type { AddressJson, OrderRow } from '../../../database/rows.js';
 import { isPickup, type OrderDeliveryColumns } from '../../orders/delivery.js';
@@ -23,8 +23,8 @@ const EXPORT_BATCH_SQL = `select o.id, o.paid_at, o.status, o.provider, o.provid
        coalesce((select string_agg(i.quantity || ' × ' || i.name, '; ' order by i.id) from public.order_items i where i.order_id = o.id), '') as items,
        ${REFUND_TOTALS_AS_JSON}
   from public.orders o
- where o.paid_at >= ($1::date::timestamp at time zone '${SHOP_TIME_ZONE}')
-   and o.paid_at < (($2::date + 1)::timestamp at time zone '${SHOP_TIME_ZONE}')
+ where o.paid_at >= ${shopInstantSql('$1::date::timestamp')}
+   and o.paid_at < ${shopInstantSql('($2::date + 1)::timestamp')}
    and o.id > $3
  order by o.id
  limit ${EXPORT_BATCH}`;

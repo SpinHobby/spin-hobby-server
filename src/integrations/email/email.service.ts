@@ -28,6 +28,7 @@ import {
 import { EmailQuotaService, type EmailKind } from './email-quota.service.js';
 import { EMAIL_COLORS, emailButton, emailLayout, trackingUrl } from './layout.js';
 import { layoutMedium, tagEmailLinks, type EmailMedium } from './utm.js';
+import { formatShopTime } from '../../common/shop-time.js';
 
 const money = (cents: unknown) =>
   `${Number(cents) < 0 ? '-' : ''}$${(Math.abs(Number(cents)) / 100).toFixed(2)}`;
@@ -436,7 +437,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const rows = products
       .map((p) => {
         const until = p.order_by_date
-          ? ` · order by ${new Date(p.order_by_date).toLocaleDateString('en-CA', { month: 'short', day: 'numeric' })}`
+          ? ` · order by ${formatShopTime(p.order_by_date, { month: 'short', day: 'numeric' })}`
           : '';
         return productRow(p).replace('</td></tr>', `${until}</td></tr>`);
       })
