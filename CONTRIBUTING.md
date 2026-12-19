@@ -159,7 +159,8 @@ waiting room, so do the checks *before* pushing.
    git fetch && git log origin/production -1      # the commit you meant to release
    ```
 2. Server: wait until `https://spin-hobby-server.onrender.com/health` shows the new `version` (the commit), with
-   `migrations` `ok` and nothing `pending`. The API applies new migrations itself as it starts.
+   `migrations` `ok` and nothing `pending`. The API applies new migrations itself as it starts. If it shows `skipped` or
+   `failed`, see [Releasing branches with migrations](#releasing-branches-with-migrations).
 3. Website: the same push in `spin-hobby`; the live site has the new build when its page loads a new `assets/index-….js`.
 4. Open the live site and try what changed (and a page or two that didn't).
 
@@ -175,6 +176,88 @@ To make the release a deliberate step again, turn automatic deploys off: Render 
 Auto-Deploy → Off** (and `autoDeploy: false` in `render.yaml`), and Netlify → **Deploys → Stop auto publishing**. Then
 each release ends with Render's **Manual Deploy** and Netlify's **Publish deploy**. A GitHub rule that only the owner may
 push to `production` (Settings → Rules, where the plan allows it) stops a mistaken push before it happens.
+
+## Releasing branches with migrations
+
+**The rule.** When the API starts, it runs only the migration files *newer* than the newest version the database has
+recorded (`supabase_migrations.schema_migrations`). An older file that was never recorded is a *gap*: it is skipped, on
+every start, and never runs by itself. That is deliberate (the server never guesses about a file that arrives out of
+order); your job is to make sure it doesn't happen, and to apply it by hand when it does.
+
+**What an out-of-order release looks like.** Branch A adds `20261216120000_a.sql`, branch B adds
+`20261217160600_b.sql`. B is merged and pushed first, so the database records `20261217160600`. Then A is pushed:
+`20261216120000` is older than what is recorded, so A's table is never created, while A's code expects it. CI's order
+check only compares each pull request with the `staging` of its day, so two branches can each pass it and still land
+like this. Staging and production deploy on every push, so a push in between is enough.
+
+**So: merge every branch that carries a migration together, then let `staging` change once.** Merging their pull
+requests one by one on GitHub is one deploy per merge. Instead, collect them on one branch and merge that:
+
+```sh
+git checkout staging && git pull
+git checkout -b release/<name>
+git merge --no-ff origin/<branch-1>     # every branch with a migration, in any order
+git merge --no-ff origin/<branch-2>
+npm run typecheck && npm test && npm run test:e2e
+git push -u origin release/<name>       # then one pull request into staging, merged once: one deploy
+```
+
+The same holds for the release: move `staging` onto `production` in one push (see above). Before that, list the files
+`staging` would bring that are older than the newest one on `production`, which would be skipped there:
+
+```sh
+git checkout staging && git pull && node scripts/check-migration-order.mjs origin/production
+```
+
+If it lists a file that has not run on any database yet, rename it with the current time (`YYYYMMDDHHMMSS_name.sql`) on
+its branch before releasing. Never rename a file that has already run somewhere (on staging, say): release it and apply
+it by hand on production instead (below).
+
+**What to read in `/health` after each release** (`https://spin-hobby-server-staging.onrender.com/health`, then
+`https://spin-hobby-server.onrender.com/health`), in `checks.migrations`:
+
+| You see | It means |
+| --- | --- |
+| `"ok": true`, `"state": "ok"`, `"pending": []` | Every file ran. `applied` lists the ones this start ran. |
+| `"ok": false`, `"state": "gaps"`, `"skipped": [...]` and a `warning` | Those files were skipped and never ran. Apply them by hand (below). |
+| `"ok": false`, `"state": "failed"`, `"failed"`, `"notRun"` and a `warning` | `failed` broke and was rolled back; the files in `applied` ran and stay; `notRun` were not tried. |
+
+The Render log says the same at error level (search the log for `SKIPPED` or `FAILED`). In both cases the API keeps
+serving the shop on the database it has, and the overall `status` stays `ok` (the host only checks `/health/live`, so a
+migration problem never takes the shop offline by itself). Features that need the missing tables fail until you fix it.
+A failed file is not recorded, so a fixed version of it runs on the next deploy: fix it on a branch and release again
+(if it already ran on staging, add a new file with the fix instead of editing it).
+
+**Applying a skipped file by hand.** Back up the database first (above). You need the database's *Session pooler* URI
+(Supabase → the project → **Connect → Session pooler**; it is also `DATABASE_URL` on Render). It holds the password: never
+paste it into a chat or a file in git, and percent-encode special characters in the password (RFC 3986). With the
+Supabase CLI (`supabase --version`; to install it see
+https://supabase.com/docs/guides/local-development/cli/getting-started), from this repo:
+
+```sh
+supabase migration list --remote="<session pooler URI>"                     # a file with a blank Remote column was skipped
+supabase db push --include-all --dry-run --remote="<session pooler URI>"    # prints what would run; nothing changes
+supabase db push --include-all --remote="<session pooler URI>"              # runs each skipped file and records it
+supabase migration list --remote="<session pooler URI>"                     # every file now has a Remote version
+```
+
+`--include-all` is what makes `db push` take files older than the newest recorded one. On a CLI older than v3, which has
+no `--remote`, use `--db-url "<session pooler URI>"` in its place (v3 still accepts it, but marks it deprecated). Then
+restart or redeploy the service on Render, so it reads the history again, and check that `/health` shows `"state": "ok"`.
+
+Without the CLI: open the file, paste it into the Supabase dashboard's **SQL Editor** for that project and run it. Only if
+it ran without an error, record it so that neither the CLI nor the server treats it as missing (use the file's own
+14-digit version and name):
+
+```sql
+insert into supabase_migrations.schema_migrations (version, name) values ('20261216120000', 'a');
+```
+
+or, with the CLI, `supabase migration repair 20261216120000 --status applied --remote="<session pooler URI>"`, which
+records it without running anything.
+
+Commands checked against the Supabase CLI reference, https://supabase.com/docs/reference/cli/supabase-db-push (sections
+`db push`, `migration list` and `migration repair`), on 2026-12-19.
 
 ## Where to read more
 
