@@ -26,6 +26,9 @@ const REQUIRED = [
 const OPTIONAL: Record<string, string[]> = {
   paypal: ['PAYPAL_CLIENT_ID', 'PAYPAL_CLIENT_SECRET'],
   square: ['SQUARE_ACCESS_TOKEN', 'SQUARE_APPLICATION_ID', 'SQUARE_LOCATION_ID'],
+  // Without both, every Square webhook is refused (webhooks/square-signature.ts) and in-person sales reach the website's stock
+  // only through the scheduled sync. Only whether they are set is reported, never their values.
+  squareWebhook: ['SQUARE_WEBHOOK_SIGNATURE_KEY', 'SQUARE_WEBHOOK_URL'],
   email: ['RESEND_API_KEY', 'FROM_EMAIL'],
   cashierAi: ['ANTHROPIC_API_KEY'],
   auditDrive: ['GOOGLE_SERVICE_ACCOUNT_JSON', 'AUDIT_DRIVE_FOLDER_ID'],

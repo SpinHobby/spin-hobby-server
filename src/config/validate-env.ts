@@ -79,6 +79,14 @@ export function checkEnvironment(): EnvProblem[] {
       'SQUARE_LOCATION_ID',
       'SQUARE_ACCESS_TOKEN is set but SQUARE_LOCATION_ID is not; checkout and sync need both.',
     );
+  if (
+    env('SQUARE_ACCESS_TOKEN') &&
+    !(env('SQUARE_WEBHOOK_SIGNATURE_KEY') && env('SQUARE_WEBHOOK_URL'))
+  )
+    add(
+      'SQUARE_WEBHOOK_SIGNATURE_KEY',
+      'SQUARE_ACCESS_TOKEN is set but SQUARE_WEBHOOK_SIGNATURE_KEY or SQUARE_WEBHOOK_URL is not; every Square webhook will be refused, so in-person sales reach the website only through the scheduled sync.',
+    );
   if (env('EBAY_CLIENT_ID') && !env('EBAY_TOKEN_KEY'))
     add(
       'EBAY_TOKEN_KEY',

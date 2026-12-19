@@ -86,4 +86,37 @@ describe('site analytics', () => {
       .expect(204);
     await http.post('/client-errors').send({}).expect(400);
   });
+
+  it('takes Content-Security-Policy reports in the content types browsers send them in', async () => {
+    const report = {
+      'csp-report': {
+        'document-uri': 'https://spinhobby.com/checkout',
+        'violated-directive': 'script-src-elem',
+        'blocked-uri': 'https://evil.example/x.js',
+        disposition: 'report',
+      },
+    };
+    await http
+      .post('/csp-reports')
+      .set('Content-Type', 'application/csp-report')
+      .send(JSON.stringify(report))
+      .expect(204);
+    await http
+      .post('/csp-reports')
+      .set('Content-Type', 'application/reports+json')
+      .send(
+        JSON.stringify([
+          {
+            type: 'csp-violation',
+            body: {
+              documentURL: 'https://spinhobby.com/',
+              effectiveDirective: 'img-src',
+              blockedURL: 'https://x.example/a.png',
+            },
+          },
+        ]),
+      )
+      .expect(204);
+    await http.post('/csp-reports').send({ message: 'not a report' }).expect(400);
+  });
 });
