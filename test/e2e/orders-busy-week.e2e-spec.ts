@@ -201,6 +201,12 @@ describe('the new-orders badge', () => {
         .expect(200)
     ).body;
     expect(badge.count).toBe(1);
+    // nothing seen yet is fine too
+    const none = await http
+      .get(`/admin/orders/new-paid?since=${encodeURIComponent(seenNow.asOf)}&seen=`)
+      .set(as(staff))
+      .expect(200);
+    expect(none.body.count).toBeGreaterThan(badge.count);
     expect(badge.recentPaid).toEqual(expect.arrayContaining([shown, late]));
   });
 });
