@@ -74,6 +74,15 @@ describe('announcement', () => {
       expect(() => announcement({ text: 'x', link }), String(link)).toThrow();
   });
 
+  it('an end sent as a date alone runs to the end of that day in Calgary, so one day alone is a whole day', () => {
+    expect(announcement({ text: 'x', startsAt: '2026-12-24', endsAt: '2026-12-24' })).toMatchObject(
+      {
+        startsAt: '2026-12-24T06:00:00.000Z',
+        endsAt: '2026-12-25T06:00:00.000Z',
+      },
+    );
+  });
+
   it('refuses an end at or before the start, bad times, and a countdown with no end', () => {
     expect(() =>
       announcement({

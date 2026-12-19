@@ -64,6 +64,9 @@ describe('banner ads', () => {
     expect(optionalMoment('2026-12-01T00:00:00-06:00', 'startsAt')).toBe(
       '2026-12-01T06:00:00.000Z',
     );
+    // a date alone: the start of the day as a start, the end of the day as an end (Calgary)
+    expect(optionalMoment('2026-12-24', 'startsAt')).toBe('2026-12-24T06:00:00.000Z');
+    expect(optionalMoment('2026-12-24', 'endsAt', 'end')).toBe('2026-12-25T06:00:00.000Z');
     expect(() => optionalMoment('soon', 'startsAt')).toThrow();
   });
 });
