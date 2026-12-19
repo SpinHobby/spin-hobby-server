@@ -87,6 +87,8 @@ const communityBox = () =>
   `</tr></table>` +
   `</div>`;
 const COUNTRY_NAMES: Record<string, string> = { CA: 'Canada', US: 'United States' };
+/** Which refund email: Cancel order's, a refund that completes the order's, or a part. */
+export type RefundEmailKind = 'cancelled' | 'full' | 'part';
 /** Where a stop link lands: a small page on the API itself (works even if the website is down). */
 export const api = () =>
   (publicApiUrl() ?? renderExternalUrl() ?? `http://localhost:${port()}`).replace(/\/$/, '');
@@ -561,12 +563,18 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  /** Sent when an order is refunded: in full (the order is cancelled) or in part. */
-  refundedHtml(orderId: number, amountCents: number, full: boolean) {
+  /**
+   * Sent when an order is refunded: cancelled by the shop and refunded (Cancel order), refunded in full without a cancel (a shipped
+   * order, say), or in part. `amountCents` is everything refunded for the first two, this refund for a part.
+   */
+  refundedHtml(orderId: number, amountCents: number, kind: RefundEmailKind) {
+    const order = `Your Spin Hobby order <strong>#${orderId}</strong>`;
     return (
-      (full
-        ? `<p>Your Spin Hobby order <strong>#${orderId}</strong> has been cancelled and refunded in full: <strong>${money(amountCents)}</strong>.</p>`
-        : `<p>We've refunded <strong>${money(amountCents)}</strong> of your Spin Hobby order <strong>#${orderId}</strong>.</p>`) +
+      {
+        cancelled: `<p>${order} has been cancelled and refunded in full: <strong>${money(amountCents)}</strong>.</p>`,
+        full: `<p>${order} has been refunded in full: <strong>${money(amountCents)}</strong>.</p>`,
+        part: `<p>We've refunded <strong>${money(amountCents)}</strong> of your Spin Hobby order <strong>#${orderId}</strong>.</p>`,
+      }[kind] +
       `<p>The money goes back to the card or PayPal account you paid with. Depending on your bank it can take 5 to 10 business days to show.</p>` +
       `<p>Questions? Reply to this email with your order number.</p>`
     );

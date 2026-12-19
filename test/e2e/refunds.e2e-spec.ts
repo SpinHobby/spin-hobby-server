@@ -556,8 +556,13 @@ describe('cancelling an order', () => {
       expect(again.body).toMatchObject({ replayed: true, customerEmailed: false });
       const mails = refundMails(fake);
       expect(mails).toHaveLength(1);
-      expect(mails[0].body.subject).toBe(`Your Spin Hobby order #${paid.id} has been refunded`);
-      expect(mails[0].body.html).toContain('cancelled and refunded in full');
+      // the email says what the cancel dialog promised: cancelled and refunded, with the amount
+      expect(mails[0].body.subject).toBe(
+        `Your Spin Hobby order #${paid.id} has been cancelled and refunded ($${(paid.total_cents / 100).toFixed(2)})`,
+      );
+      expect(mails[0].body.html).toContain(
+        `cancelled and refunded in full: <strong>$${(paid.total_cents / 100).toFixed(2)}</strong>`,
+      );
       expect(callsTo(fake, '/v2/refunds')).toHaveLength(1);
       expect(await stock(KEY)).toBe(1);
     } finally {
@@ -585,7 +590,10 @@ describe('cancelling an order', () => {
       });
       const mails = refundMails(fake);
       expect(mails).toHaveLength(2);
-      expect(mails[1].body.subject).toBe(`Your Spin Hobby order #${paid.id} has been refunded`);
+      expect(mails[0].body.subject).toBe(`A refund of $1.00 on your Spin Hobby order #${paid.id}`);
+      expect(mails[1].body.subject).toBe(
+        `Your Spin Hobby order #${paid.id} has been cancelled and refunded ($${(paid.total_cents / 100).toFixed(2)})`,
+      );
       expect(mails[1].body.html).toContain('cancelled and refunded in full');
     } finally {
       fake.restore();

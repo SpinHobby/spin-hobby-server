@@ -1,4 +1,6 @@
 import type { OrderEventRow, OrderItemRow, OrderWithDetails } from '../../database/rows.js';
+import { orderStage, stageFacts, type OrderStage } from '../admin/orders/order-stage.js';
+import type { OrderDeliveryColumns } from './delivery.js';
 
 /*
  * What a buyer may read of their own order: GET /orders/:id (signed in) and the guest lookup's summary both go through here, so
@@ -120,10 +122,35 @@ function pick<T extends object>(row: T, columns: readonly string[]): Record<stri
   return Object.fromEntries(columns.map((c) => [c, source[c] ?? null]));
 }
 
+/** What the buyer has been refunded: the amounts of the order's 'refunded' steps. */
+export const buyerRefundedCents = (events: OrderEventRow[]) =>
+  events
+    .filter((e) => e.event_type === 'refunded')
+    .reduce(
+      (sum, e) => sum + Number((e.data as { amount_cents?: number } | null)?.amount_cents ?? 0),
+      0,
+    );
+
+/**
+ * The order's stage by the same rule as the admin's (order-stage.ts), so the buyer's page and the shop agree: a pickup order ready
+ * on the shelf is 'ready_for_pickup', a collected one 'picked_up', and an order the shop cancelled is 'cancelled' though its
+ * status is 'refunded'. The buyer's page words each one for the buyer.
+ */
+export function buyerStage(order: OrderWithDetails): OrderStage {
+  return orderStage(
+    {
+      ...(order as OrderWithDetails & OrderDeliveryColumns),
+      refunded_cents: buyerRefundedCents(order.order_events),
+    },
+    stageFacts(order.order_events),
+  ).stage;
+}
+
 /** One order with its items and history as its buyer may read it (GET /orders/:id for a customer). */
 export function buyerOrder(order: OrderWithDetails) {
   return {
     ...pick(order, BUYER_ORDER_COLUMNS),
+    stage: buyerStage(order),
     order_items: order.order_items.map((i) => pick(i, BUYER_ITEM_COLUMNS)),
     order_events: buyerEvents(order.order_events),
   };

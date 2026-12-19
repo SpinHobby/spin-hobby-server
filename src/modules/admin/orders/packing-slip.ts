@@ -2,19 +2,42 @@ import { escapeHtml as escape } from '../../../common/html.js';
 import { formatShopTime } from '../../../common/shop-time.js';
 import type { AddressJson, OrderItemRow, OrderRow } from '../../../database/rows.js';
 import { isPickup, type OrderDeliveryColumns } from '../../orders/delivery.js';
+import type { OrderStage } from './order-stage.js';
 
 /** The parts of an order the slip prints (an order row with its `order_items` attached). */
 export type PackingSlipOrder = Pick<OrderRow, 'id'> &
   Partial<
     Pick<
       OrderRow,
-      'created_at' | 'shipping_method' | 'shipping_carrier' | 'shipping_service' | 'billing_address'
+      | 'created_at'
+      | 'status'
+      | 'shipping_method'
+      | 'shipping_carrier'
+      | 'shipping_service'
+      | 'billing_address'
     >
   > &
   OrderDeliveryColumns & {
     shipping_address?: AddressJson | null;
     order_items?: Pick<OrderItemRow, 'name' | 'quantity'>[] | null;
+    /** The order's stage and its label (order-stage.ts), as the Orders screen shows it. */
+    stage?: OrderStage;
+    stage_label?: string;
+    /** Refunded so far (REFUND_TOTALS_AS_JSON): a checkout let go before payment was never charged, so nothing was refunded. */
+    refunded_cents?: number | string | null;
   };
+
+/** Stages where nothing should go in a box: the slip says so at the top. */
+const NOT_TO_PACK: Partial<Record<OrderStage, string>> = {
+  cancelled: 'Cancelled and refunded: do not pack or hand over.',
+  refunded: 'Refunded: do not pack or hand over.',
+  pending: 'Not paid: do not pack yet.',
+};
+
+/** A checkout cancelled before it was paid (status 'cancelled', nothing refunded): no money was taken, so none went back. */
+const NOT_PAID_CANCELLED = 'Cancelled before payment: do not pack.';
+const unpaidCancel = (order: PackingSlipOrder) =>
+  order.status === 'cancelled' && !(Number(order.refunded_cents ?? 0) > 0);
 
 /** The countries the shop ships to, by name: a US parcel's slip says so in full. */
 const COUNTRY_NAMES: Record<string, string> = { CA: 'Canada', US: 'United States' };
@@ -61,16 +84,19 @@ function slipSection(order: PackingSlipOrder) {
   const facts = [
     order.created_at ? `Ordered ${escape(orderDate(new Date(order.created_at)))}` : '',
     isPickup(order) ? '' : `Shipping: ${escape(shippingLabel(order))}`,
+    order.stage_label ? `Status: ${escape(order.stage_label)}` : '',
   ]
     .filter(Boolean)
     .join(' · ');
+  const stop = unpaidCancel(order) ? NOT_PAID_CANCELLED : order.stage && NOT_TO_PACK[order.stage];
+  const warning = stop ? `<p class="stop"><strong>${escape(stop)}</strong></p>` : '';
   const gift = order.gift_hide_prices
     ? `<p class="gift"><strong>Gift order:</strong> leave the receipt and anything priced out of the box.</p>`
     : '';
   const note = order.gift_message
     ? `<div class="note"><strong>Gift note</strong><p>${escape(order.gift_message).replace(/\n/g, '<br>')}</p></div>`
     : '';
-  return `<section class="slip"><h1>Spin Hobby · Packing slip #${order.id}</h1>${facts ? `<p class="facts">${facts}</p>` : ''}${gift}${who}<table><thead><tr><th>Item</th><th>Qty</th></tr></thead><tbody>${items}</tbody></table>${note}<p class="thanks">Thank you for shopping at Spin Hobby!</p></section>`;
+  return `<section class="slip"><h1>Spin Hobby · Packing slip #${order.id}</h1>${facts ? `<p class="facts">${facts}</p>` : ''}${warning}${gift}${who}<table><thead><tr><th>Item</th><th>Qty</th></tr></thead><tbody>${items}</tbody></table>${note}<p class="thanks">Thank you for shopping at Spin Hobby!</p></section>`;
 }
 
 /**
@@ -82,7 +108,7 @@ function slipSection(order: PackingSlipOrder) {
 export function packingSlipsHtml(orders: PackingSlipOrder[]) {
   const title =
     orders.length === 1 ? `Packing slip #${orders[0].id}` : `Packing slips (${orders.length})`;
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>@page{margin:16mm}body{font:14px system-ui;margin:32px;color:#171a2b}.slip{break-after:page}.slip:last-child{break-after:auto}@media screen{.slip+.slip{margin-top:40px;padding-top:32px;border-top:2px dashed #999}}@media print{body{margin:0}}h1{margin:0 0 8px}.facts{margin:0 0 20px;color:#555}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #ddd;text-align:left}.gift{padding:8px 12px;border:2px solid #171a2b;border-radius:8px}.note{margin:24px 0 0;padding:12px 16px;border:1px dashed #999;border-radius:8px}.note p{margin:6px 0 0}.thanks{margin:24px 0 0}</style></head><body>${orders.map(slipSection).join('')}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>@page{margin:16mm}body{font:14px system-ui;margin:32px;color:#171a2b}.slip{break-after:page}.slip:last-child{break-after:auto}@media screen{.slip+.slip{margin-top:40px;padding-top:32px;border-top:2px dashed #999}}@media print{body{margin:0}}h1{margin:0 0 8px}.facts{margin:0 0 20px;color:#555}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #ddd;text-align:left}.gift,.stop{padding:8px 12px;border:2px solid #171a2b;border-radius:8px}.note{margin:24px 0 0;padding:12px 16px;border:1px dashed #999;border-radius:8px}.note p{margin:6px 0 0}.thanks{margin:24px 0 0}</style></head><body>${orders.map(slipSection).join('')}</body></html>`;
 }
 
 /** One order's printable packing slip. */

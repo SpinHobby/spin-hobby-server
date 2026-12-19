@@ -12,7 +12,8 @@ import {
 import { EVENTS_AS_JSON, ITEMS_AS_JSON } from '../../orders/order-history.service.js';
 import { AdminLog } from '../admin-log.service.js';
 import type { AdminOrdersQuery, ShipOrderDto } from './dto/orders.dto.js';
-import { REFUND_TOTALS_AS_JSON } from './order-refunds.service.js';
+import { REFUND_TOTALS_AS_JSON, STAGE_FACTS_AS_JSON } from './order-refunds.service.js';
+import { withStage } from './order-stage.js';
 import { packingSlipHtml, packingSlipsHtml } from './packing-slip.js';
 
 const ORDER_STATUSES = [
@@ -89,7 +90,7 @@ export class AdminOrdersService {
     const params = [search, filtered ? status : null];
     const [items, count, counts] = await Promise.all([
       this.db.many<OrderWithItems>(
-        `select o.*, ${ITEMS_AS_JSON}, ${REFUND_TOTALS_AS_JSON} from public.orders o where ${where}
+        `select o.*, ${ITEMS_AS_JSON}, ${REFUND_TOTALS_AS_JSON}, ${STAGE_FACTS_AS_JSON} from public.orders o where ${where}
           order by o.created_at desc, o.id desc limit ${limit} offset ${offset}`,
         params,
       ),
@@ -112,7 +113,8 @@ export class AdminOrdersService {
       ...tabCounts
     } = (counts ?? {}) as Record<string, unknown>;
     return {
-      items,
+      // each order's stage, label and actions (order-stage.ts), added to the row
+      items: items.map(withStage),
       total: count?.total ?? 0,
       counts: tabCounts as Record<OrderView, number>,
       asOf: new Date((asOf as string | undefined) ?? Date.now()).toISOString(),
@@ -148,11 +150,11 @@ export class AdminOrdersService {
   /** One order with its items and full history. */
   async detail(orderId: number) {
     const order = await this.db.one<OrderWithDetails>(
-      `select o.*, ${ITEMS_AS_JSON}, ${EVENTS_AS_JSON}, ${REFUND_TOTALS_AS_JSON} from public.orders o where o.id = $1`,
+      `select o.*, ${ITEMS_AS_JSON}, ${EVENTS_AS_JSON}, ${REFUND_TOTALS_AS_JSON}, ${STAGE_FACTS_AS_JSON} from public.orders o where o.id = $1`,
       [orderId],
     );
     if (!order) throw notFound('Order');
-    return order;
+    return withStage(order);
   }
 
   async packingSlip(orderId: number) {
@@ -165,13 +167,13 @@ export class AdminOrdersService {
    */
   async packingSlips(ids: number[]) {
     const orders = await this.db.many<OrderWithItems>(
-      `select o.*, ${ITEMS_AS_JSON} from public.orders o where o.id = any($1::int[])
+      `select o.*, ${ITEMS_AS_JSON}, ${REFUND_TOTALS_AS_JSON}, ${STAGE_FACTS_AS_JSON} from public.orders o where o.id = any($1::int[])
         order by o.paid_at asc nulls last, o.id asc`,
       [ids],
     );
     const missing = ids.filter((id) => !orders.some((o) => o.id === id));
     if (missing.length) throw notFound(`Order #${missing.join(', #')}`);
-    return packingSlipsHtml(orders);
+    return packingSlipsHtml(orders.map(withStage));
   }
 
   /**

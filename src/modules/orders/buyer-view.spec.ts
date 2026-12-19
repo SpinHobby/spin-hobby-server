@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { OrderEventRow } from '../../database/rows.js';
-import { BUYER_ORDER_COLUMNS, buyerEvents, buyerOrder } from './buyer-view.js';
+import { BUYER_ORDER_COLUMNS, buyerEvents, buyerOrder, buyerStage } from './buyer-view.js';
 
 let next = 1;
 const event = (
@@ -104,10 +104,69 @@ describe('buyerOrder', () => {
       ],
       order_events: [event('created', 1), event('check_stock', 2)],
     } as never);
-    expect(Object.keys(order)).toEqual([...BUYER_ORDER_COLUMNS, 'order_items', 'order_events']);
+    expect(Object.keys(order)).toEqual([
+      ...BUYER_ORDER_COLUMNS,
+      'stage',
+      'order_items',
+      'order_events',
+    ]);
     expect(JSON.stringify(order)).not.toMatch(/PAY-1|SQO-1|receipt|code_claimed|tok/);
     expect(order).toMatchObject({ id: 7, status: 'paid', total_cents: 5039, gift_message: null });
     expect(order.order_items[0]).not.toHaveProperty('created_at');
     expect(order.order_events.map((e) => e.event_type)).toEqual(['created']);
+    expect(order.stage).toBe('to_ship');
+  });
+});
+
+describe('buyerStage', () => {
+  const stageOf = (o: Record<string, unknown>, events: OrderEventRow[]) =>
+    buyerStage({ total_cents: 5000, order_items: [], ...o, order_events: events } as never);
+
+  it.each([
+    ['paid, to ship', { status: 'paid' }, [event('paid', 1)], 'to_ship'],
+    [
+      'paid pickup',
+      { status: 'paid', delivery_method: 'pickup' },
+      [event('paid', 1)],
+      'to_pick_up',
+    ],
+    [
+      'pickup ready',
+      { status: 'paid', delivery_method: 'pickup' },
+      [event('paid', 1), event('pickup_ready', 2, { emailed: true })],
+      'ready_for_pickup',
+    ],
+    [
+      'collected',
+      { status: 'shipped', delivery_method: 'pickup' },
+      [event('paid', 1), event('picked_up', 2)],
+      'picked_up',
+    ],
+    ['shipped', { status: 'shipped' }, [event('paid', 1), event('shipped', 2)], 'shipped'],
+    [
+      'cancelled by the shop',
+      { status: 'refunded' },
+      [
+        event('paid', 1),
+        event('refunded', 2, { amount_cents: 5000, refund: 1, cancel: true }),
+        event('cancelled', 2, { refunded_cents: 5000 }),
+      ],
+      'cancelled',
+    ],
+    [
+      'refunded in full, not cancelled',
+      { status: 'refunded' },
+      [event('paid', 1), event('refunded', 2, { amount_cents: 5000, refund: 1 })],
+      'refunded',
+    ],
+    [
+      'partly refunded',
+      { status: 'paid' },
+      [event('paid', 1), event('refunded', 2, { amount_cents: 1000, refund: 1 })],
+      'to_ship',
+    ],
+    ['paid pre-order', { status: 'preorder_reserved' }, [event('paid', 1)], 'preorder'],
+  ])('%s', (_name, o, events, stage) => {
+    expect(stageOf(o, events)).toBe(stage);
   });
 });
