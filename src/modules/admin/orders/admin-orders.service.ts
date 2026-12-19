@@ -51,6 +51,12 @@ const ORDER_SEARCH = `($1::text is null
 /** Paid and not shipped yet: a pre-order that has arrived ships from preorder_reserved. */
 const SHIPPABLE = ['paid', 'preorder_reserved', 'fulfilled'];
 
+/** How far back the "new" badge looks past its last read, for a payment that commits just after it (see newPaid). */
+const PAYMENT_GRACE = '30 seconds';
+/** The orders paid within PAYMENT_GRACE of now, at most 100: what a read has already shown (the badge's `seen` next time). */
+const RECENT_PAID_SQL = `(select coalesce(array_agg(r.id order by r.id), '{}'::int[]) from (
+    select id from public.orders where paid_at > now() - interval '${PAYMENT_GRACE}' order by paid_at desc limit 100) r)`;
+
 /** Looking at and shipping customers' orders (refunds and cancels: OrderRefundsService). */
 @Injectable()
 export class AdminOrdersService {
@@ -94,32 +100,49 @@ export class AdminOrdersService {
       this.db.one<Record<string, number | string>>(
         `select ${Object.entries(ORDER_VIEWS)
           .map(([key, sql]) => `count(*) filter (where ${sql})::int as "${key}"`)
-          .join(', ')}, now() as as_of from public.orders o where ${ORDER_SEARCH}`,
+          .join(
+            ', ',
+          )}, now() as as_of, ${RECENT_PAID_SQL} as recent_paid from public.orders o where ${ORDER_SEARCH}`,
         [search],
       ),
     ]);
-    const { as_of: asOf, ...tabCounts } = counts ?? {};
+    const {
+      as_of: asOf,
+      recent_paid: recentPaid,
+      ...tabCounts
+    } = (counts ?? {}) as Record<string, unknown>;
     return {
       items,
       total: count?.total ?? 0,
       counts: tabCounts as Record<OrderView, number>,
-      asOf: new Date(asOf ?? Date.now()).toISOString(),
+      asOf: new Date((asOf as string | undefined) ?? Date.now()).toISOString(),
+      recentPaid: (recentPaid as number[] | undefined) ?? [],
       offset,
       limit,
     };
   }
 
   /**
-   * How many orders were paid after `since` (a moment this server gave before), for the Orders tab's "new" badge, and the database's
-   * clock now (the next `since`). Without `since` the count is 0: the admin has just started looking.
+   * How many orders were paid after `since` (a moment this server gave before), for the Orders tab's "new" badge, the database's
+   * clock now (the next `since`) and the orders paid just before it (`recentPaid`, the next `seen`). Without `since` the count is 0:
+   * the admin has just started looking.
+   *
+   * An order's paid_at is when its payment transaction began, so one that commits just after a read can carry a time before that
+   * read's `asOf`. The count therefore looks PAYMENT_GRACE further back and leaves out the orders already `seen` then.
    */
-  async newPaid(since?: string) {
-    const row = await this.db.one<{ count: number; as_of: string }>(
-      `select (select count(*)::int from public.orders where $1::timestamptz is not null and paid_at > $1::timestamptz) as count,
-              now() as as_of`,
-      [since ?? null],
+  async newPaid(since?: string, seen: number[] = []) {
+    const row = await this.db.one<{ count: number; as_of: string; recent: number[] }>(
+      `select (select count(*)::int from public.orders
+                where $1::timestamptz is not null and paid_at > $1::timestamptz - interval '${PAYMENT_GRACE}'
+                  and not (id = any($2::int[]))) as count,
+              now() as as_of, ${RECENT_PAID_SQL} as recent`,
+      [since ?? null, seen],
     );
-    return { count: row?.count ?? 0, asOf: new Date(row?.as_of ?? Date.now()).toISOString() };
+    return {
+      count: row?.count ?? 0,
+      asOf: new Date(row?.as_of ?? Date.now()).toISOString(),
+      recentPaid: row?.recent ?? [],
+    };
   }
 
   /** One order with its items and full history. */

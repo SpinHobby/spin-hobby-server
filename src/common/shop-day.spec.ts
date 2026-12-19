@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { shopDateTime, shopDay, shopDayStart, shopMidnight } from './shop-day.js';
+import { isCalendarDay, shopDateTime, shopDay, shopDayStart, shopMidnight } from './shop-day.js';
 
 describe('shop days (Calgary)', () => {
   it('counts a winter evening in Calgary as that day, though it is already tomorrow in UTC', () => {
@@ -38,5 +38,21 @@ describe('shop days (Calgary)', () => {
   it('writes a date and time in Calgary time', () => {
     expect(shopDateTime('2026-12-18T06:59:00Z')).toBe('2026-12-17 23:59');
     expect(shopDateTime(new Date('2026-12-18T07:05:00Z'))).toBe('2026-12-18 00:05');
+  });
+
+  it('accepts only real calendar days', () => {
+    for (const day of ['2026-02-28', '2028-02-29', '2026-12-31'])
+      expect(isCalendarDay(day)).toBe(true);
+    for (const day of [
+      '2026-02-30',
+      '2026-02-29',
+      '2026-02-31',
+      '2026-13-01',
+      '2026-00-10',
+      '2026-12-1',
+      'today',
+      20261201,
+    ])
+      expect(isCalendarDay(day)).toBe(false);
   });
 });

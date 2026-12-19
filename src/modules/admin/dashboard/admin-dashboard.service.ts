@@ -24,7 +24,7 @@ export class AdminDashboardService {
         // every order still to ship or waiting for its pre-order (however old: a busy week must not push one off the list), and
         // every order placed since midnight in Calgary (the "Today" numbers)
         `select id, billing_email, total_cents, status, created_at, delivery_method from public.orders
-          where status in ('paid', 'preorder_reserved') or created_at >= $1
+          where status in ('paid', 'fulfilled', 'preorder_reserved') or created_at >= $1
           order by created_at desc limit 2000`,
         [dayStart.toISOString()],
       ),
@@ -47,8 +47,11 @@ export class AdminDashboardService {
     const today = dayStart.getTime();
     const placedToday = (o: Pick<OrderRow, 'created_at'>) =>
       new Date(o.created_at).getTime() >= today;
-    // a pickup order is handed over in Calgary, not shipped, so it is never on the to-ship list
-    const toShip = orders.filter((o) => o.status === 'paid' && !isPickup(o));
+    // paid or packed and not shipped yet, as the Orders screen's "To ship" tab counts it; a pickup order is handed over in Calgary,
+    // not shipped, so it is never on the to-ship list
+    const toShip = orders.filter(
+      (o) => (o.status === 'paid' || o.status === 'fulfilled') && !isPickup(o),
+    );
     const preorders = orders.filter((o) => o.status === 'preorder_reserved');
     // The "Low stock" card leads with items that are running low, then the ones already sold out.
     const low = products

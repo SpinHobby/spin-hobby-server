@@ -1,4 +1,5 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { Db } from '../../src/database/db.service.js';
 import { AdminDashboardService } from '../../src/modules/admin/dashboard/admin-dashboard.service.js';
 import { EXPORT_BATCH } from '../../src/modules/admin/orders/orders-export.service.js';
 import { startShop } from '../support/shop.js';
@@ -136,6 +137,10 @@ describe('the orders list in a busy week', () => {
 
 describe('the new-orders badge', () => {
   it('counts the orders paid since the moment the server last gave', async () => {
+    // the bulk orders above were all paid a moment ago: move them an hour back, so the badge's grace period starts empty
+    await pglite.query(
+      "update public.orders set paid_at = paid_at - interval '1 hour' where paid_at > now() - interval '1 minute'",
+    );
     await http.get('/admin/orders/new-paid').expect(401);
     await http.get('/admin/orders/new-paid').set(as(shopper)).expect(403);
     const start = (await http.get('/admin/orders/new-paid').set(as(staff)).expect(200)).body;
@@ -157,6 +162,46 @@ describe('the new-orders badge', () => {
     ).body;
     expect(later.count).toBe(1);
     await http.get('/admin/orders/new-paid?since=yesterday-ish').set(as(staff)).expect(400);
+    await http
+      .get(`/admin/orders/new-paid?since=${encodeURIComponent(start.asOf)}&seen=x`)
+      .set(as(staff))
+      .expect(400);
+  });
+
+  it('counts a payment that committed just after a read, but not one that read already showed', async () => {
+    const read = (await http.get('/admin/orders?view=all').set(as(staff)).expect(200)).body;
+    // shown by the read: paid a few seconds before it, so it is in recentPaid
+    const shown = await insertOrder({
+      email: 'shown@example.com',
+      paidAt: null,
+      status: 'pending',
+    });
+    await pglite.query(
+      "update public.orders set status = 'paid', paid_at = $2::timestamptz - interval '5 seconds' where id = $1",
+      [shown, read.asOf],
+    );
+    const seenNow = (await http.get('/admin/orders?view=all').set(as(staff)).expect(200)).body;
+    expect(seenNow.recentPaid).toContain(shown);
+    // its payment began before that read but committed after it: paid_at is earlier than asOf, and the read never saw it
+    const late = await insertOrder({
+      email: 'late-commit@example.com',
+      paidAt: null,
+      status: 'pending',
+    });
+    await pglite.query(
+      "update public.orders set status = 'paid', paid_at = $2::timestamptz - interval '2 seconds' where id = $1",
+      [late, seenNow.asOf],
+    );
+    const badge = (
+      await http
+        .get(
+          `/admin/orders/new-paid?since=${encodeURIComponent(seenNow.asOf)}&seen=${seenNow.recentPaid.join(',')}`,
+        )
+        .set(as(staff))
+        .expect(200)
+    ).body;
+    expect(badge.count).toBe(1);
+    expect(badge.recentPaid).toEqual(expect.arrayContaining([shown, late]));
   });
 });
 
@@ -263,6 +308,41 @@ describe('the orders export', () => {
       .expect(400);
   });
 
+  it('refuses a day that is not on the calendar, before any file starts', async () => {
+    for (const [from, to] of [
+      ['2026-02-30', '2026-12-18'],
+      ['2026-02-31', '2026-03-01'],
+      ['2026-12-01', '2026-13-01'],
+    ]) {
+      const res = await http
+        .get(`/admin/orders/export.csv?from=${from}&to=${to}`)
+        .set(as(owner))
+        .expect(400);
+      expect(res.headers['content-type']).toMatch(/json/);
+      expect(res.body.error).toMatch(/must be a date like/);
+    }
+  });
+
+  it('answers with an error, not a file with only the header, when the first read fails', async () => {
+    const db = shop.app.get(Db);
+    const real = db.many.bind(db);
+    const many = vi
+      .spyOn(db, 'many')
+      .mockImplementation(async (...args: Parameters<Db['many']>) => {
+        if (String(args[0]).includes('string_agg')) throw new Error('connection lost');
+        return real(...args);
+      });
+    try {
+      const res = await http
+        .get('/admin/orders/export.csv?from=2025-02-10&to=2025-02-10')
+        .set(as(owner))
+        .expect(500);
+      expect(res.headers['content-type']).toMatch(/json/);
+    } finally {
+      many.mockRestore();
+    }
+  });
+
   it('lists the orders paid on Calgary days, with every column, in batches', async () => {
     // more than one batch paid on Feb 10, 2025 (Calgary), plus orders either side of its midnights
     await insertOrders(EXPORT_BATCH + 20, {
@@ -325,13 +405,33 @@ describe('the orders export', () => {
 
     const late = rows.find((r) => r.startsWith(`${lateEvening},`))!;
     expect(late).toBe(
-      `${lateEvening},2025-02-10 23:59,shipped,"'=HYPERLINK(""http://x"") Lee, Jr.","Austin, TX, US",1 × Rem 1/7 Scale Figure; 2 × Can Badge Set,` +
+      `${lateEvening},2025-02-10 23:59,Shipped,"'=HYPERLINK(""http://x"") Lee, Jr.","Austin, TX, US",1 × Rem 1/7 Scale Figure; 2 × Can Badge Set,` +
         '20.00,2.50,15.00,1.13,33.63,0.00,CAD,PayPal,,Canada Post,TRACK-1',
     );
     // the next day's export has the order paid at midnight
     expect((await csvOf('2025-02-11', '2025-02-11')).text).toContain(
       `\r\n${nextDay},2025-02-11 00:00,`,
     );
+  });
+
+  it('breaks the download, rather than ending it short, when a later batch fails', async () => {
+    // Feb 10, 2025 has more than one batch (the test above); the second read fails
+    const db = shop.app.get(Db);
+    const real = db.many.bind(db);
+    let reads = 0;
+    const many = vi
+      .spyOn(db, 'many')
+      .mockImplementation(async (...args: Parameters<Db['many']>) => {
+        if (String(args[0]).includes('string_agg') && ++reads === 2)
+          throw new Error('statement timeout');
+        return real(...args);
+      });
+    try {
+      await expect(csvOf('2025-02-10', '2025-02-10')).rejects.toThrow();
+      expect(reads).toBe(2);
+    } finally {
+      many.mockRestore();
+    }
   });
 });
 
@@ -361,5 +461,13 @@ describe('the dashboard counts today in Calgary', () => {
     const body = (await http.get('/admin/dashboard').set(as(staff)).expect(200)).body;
     expect(body.oldestToShipDays).toBeGreaterThan(300);
     expect(body.toShip).toBeGreaterThan(78); // the 78 bulk orders to ship, and more
+
+    // the same number as the Orders screen's "To ship" tab, packed orders included
+    await insertOrder({ email: 'packed@example.com', status: 'fulfilled' });
+    const after = (await http.get('/admin/dashboard').set(as(staff)).expect(200)).body;
+    const tab = (await http.get('/admin/orders?view=to-ship&limit=1').set(as(staff)).expect(200))
+      .body;
+    expect(after.toShip).toBe(body.toShip + 1);
+    expect(after.toShip).toBe(tab.counts['to-ship']);
   });
 });

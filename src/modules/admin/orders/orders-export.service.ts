@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import { Injectable } from '@nestjs/common';
 import { AppError } from '../../../common/errors.js';
 import { shopDateTime } from '../../../common/shop-day.js';
@@ -98,6 +99,23 @@ function destination(o: ExportRow) {
   return [a.city, a.province, a.country].filter((p) => p && String(p).trim()).join(', ');
 }
 
+/** The words the admin's Orders screen uses for each status, not the database's codes. */
+const STATUS_LABEL: Record<string, string> = {
+  pending: 'Pending',
+  paid: 'To ship',
+  fulfilled: 'To ship',
+  preorder_reserved: 'Pre-order',
+  shipped: 'Shipped',
+  refunded: 'Refunded',
+  cancelled: 'Cancelled',
+};
+
+/** An order's status as staff know it; a paid order collected in the shop is "To pick up". */
+export function statusLabel(o: Pick<ExportRow, 'status'> & OrderDeliveryColumns) {
+  if ((o.status === 'paid' || o.status === 'fulfilled') && isPickup(o)) return 'To pick up';
+  return STATUS_LABEL[o.status] ?? o.status;
+}
+
 function csvLine(o: ExportRow) {
   const money = [
     o.subtotal_cents,
@@ -110,7 +128,7 @@ function csvLine(o: ExportRow) {
   return [
     csvCell(o.id, { number: true }),
     csvCell(shopDateTime(o.paid_at)),
-    csvCell(o.status),
+    csvCell(statusLabel(o)),
     csvCell(fullName(o.shipping_address) || fullName(o.billing_address)),
     csvCell(destination(o)),
     csvCell(o.items),
@@ -136,17 +154,26 @@ export class OrdersExportService {
   }
 
   /**
-   * The CSV, a piece at a time: a byte-order mark (so Excel reads the names and items as UTF-8), the header, then the orders by
-   * order number, EXPORT_BATCH at a time.
+   * The CSV as a stream, a piece at a time: a byte-order mark (so Excel reads the names and items as UTF-8), the header, then the
+   * orders by order number, EXPORT_BATCH at a time. The first batch is read before this returns, so a database error there is an
+   * ordinary error reply rather than a file with only the header.
    */
-  async *csv(from: string, to: string): AsyncGenerator<string> {
+  async open(from: string, to: string): Promise<Readable> {
+    const first = await this.batch(from, to, 0);
+    return Readable.from(this.lines(from, to, first), { objectMode: false });
+  }
+
+  private batch(from: string, to: string, after: number) {
+    return this.db.many<ExportRow>(EXPORT_BATCH_SQL, [from, to, after]);
+  }
+
+  private async *lines(from: string, to: string, first: ExportRow[]): AsyncGenerator<string> {
     yield `\ufeff${HEADER.join(',')}\r\n`;
-    let after = 0;
+    let rows = first;
     for (;;) {
-      const rows = await this.db.many<ExportRow>(EXPORT_BATCH_SQL, [from, to, after]);
       if (rows.length) yield rows.map((o) => `${csvLine(o)}\r\n`).join('');
       if (rows.length < EXPORT_BATCH) return;
-      after = rows[rows.length - 1].id;
+      rows = await this.batch(from, to, rows[rows.length - 1].id);
     }
   }
 }
