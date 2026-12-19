@@ -30,6 +30,16 @@ const UNSHIPPED_ORDERS_FOR = `select o.id, min(oi.name) as name, sum(oi.quantity
  group by o.id, o.paid_at, o.square_order_id
  order by o.paid_at desc, o.id desc`;
 
+/**
+ * Of the given variations, those that an unshipped paid web order paid without a Square order holds (the same orders as
+ * UNSHIPPED_ORDERS_FOR's `off_square`): only for those can a count of 0 or more still be short.
+ */
+const OFF_SQUARE_VARIATIONS = `select distinct oi.square_variation_id
+  from public.orders o
+  join public.order_items oi on oi.order_id = o.id
+ where oi.square_variation_id = any($1::text[]) and not oi.is_preorder
+   and o.square_order_id is null and o.status = 'paid' and o.paid_at > now() - interval '30 days'`;
+
 /** Logged once per process: alerts are on but nobody is named to get them. */
 let warnedNoRecipients = false;
 
@@ -103,6 +113,31 @@ export class OrderAlertsService implements OnModuleDestroy {
     });
     this.oversoldQueue = next;
     return this.bounded(next);
+  }
+
+  /**
+   * The counts of one Square webhook that can show a shortfall: every count below zero, and those of variations an unshipped PayPal (or
+   * test-payment) order holds. One query for the whole webhook, so a bulk recount does not wait on one check per count. If the query
+   * fails, every count is checked as before.
+   */
+  async countsToCheck(counts: { variationId: string; quantity: number }[]) {
+    const candidates = counts.filter((c) => c.quantity >= 0).map((c) => c.variationId);
+    let offSquare: Set<string>;
+    try {
+      offSquare = candidates.length
+        ? new Set(
+            (
+              await this.db.many<{ square_variation_id: string }>(OFF_SQUARE_VARIATIONS, [
+                candidates,
+              ])
+            ).map((r) => r.square_variation_id),
+          )
+        : new Set();
+    } catch (e) {
+      this.logger.warn(`Could not look up PayPal orders for Square's counts: ${errorText(e)}`);
+      return counts;
+    }
+    return counts.filter((c) => c.quantity < 0 || offSquare.has(c.variationId));
   }
 
   /** Resolves once every alert started so far has finished (tests, and shutdown, so a deploy does not cut an email off). */

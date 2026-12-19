@@ -248,3 +248,36 @@ describe('OrderAlertsService.flagOversold (Square counts below zero after paymen
     await expect(broken.flagOversold('V1', -1)).resolves.toEqual([]);
   });
 });
+
+describe('OrderAlertsService.countsToCheck (which counts of a Square webhook can show a shortfall)', () => {
+  const counts = [
+    { variationId: 'NEG', quantity: -1 },
+    { variationId: 'PAYPAL', quantity: 0 },
+    { variationId: 'PLAIN', quantity: 3 },
+  ];
+
+  it('keeps counts below zero and those an unshipped PayPal order holds, with one query for the whole webhook', async () => {
+    const queries: unknown[][] = [];
+    const db = {
+      many: async (_sql: string, params: unknown[]) => (
+        queries.push(params),
+        [{ square_variation_id: 'PAYPAL' }]
+      ),
+    } as unknown as Db;
+    const service = new OrderAlertsService(db, fakeEmail(async () => true).email);
+    expect(await service.countsToCheck(counts)).toEqual([counts[0], counts[1]]);
+    expect(queries).toEqual([[['PAYPAL', 'PLAIN']]]);
+  });
+
+  it('asks nothing when every count is below zero, and checks every count when the query fails', async () => {
+    let asked = 0;
+    const quiet = { many: async () => (asked++, []) } as unknown as Db;
+    const email = fakeEmail(async () => true).email;
+    expect(await new OrderAlertsService(quiet, email).countsToCheck([counts[0]])).toEqual([
+      counts[0],
+    ]);
+    expect(asked).toBe(0);
+    const broken = new OrderAlertsService(fakeDb({ fail: true }).db, email);
+    expect(await broken.countsToCheck(counts)).toEqual(counts);
+  });
+});
