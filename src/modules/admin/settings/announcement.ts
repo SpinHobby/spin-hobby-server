@@ -80,7 +80,7 @@ export function announcement(value: unknown): Announcement | null {
   if (!text) return null;
   // the same times the home banner's ads take (banner.ts), so the two schedule alike
   const startsAt = optionalMoment(v.startsAt, 'The announcement start');
-  const endsAt = optionalMoment(v.endsAt, 'The announcement end');
+  const endsAt = optionalMoment(v.endsAt, 'The announcement end', 'end');
   if (startsAt && endsAt && Date.parse(endsAt) <= Date.parse(startsAt))
     fail('the end must be after the start.');
   if (v.countdown !== undefined && typeof v.countdown !== 'boolean')

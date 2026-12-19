@@ -1,4 +1,5 @@
 import { OptionalText, Rule, Text } from '../../../../common/validation/decorators.js';
+import { orderByDayValue } from '../../../../common/order-by-day.js';
 import { positiveInteger } from '../../../../common/validation/rules.js';
 import { categoryId } from '../../categories/category-id.js';
 import { dateOrMonth, imageUrls, priceCents, stock } from './merch-rules.js';
@@ -24,7 +25,8 @@ export class CreateManualProductDto {
   @Rule((v) => (v === 'preorder' ? 'preorder' : 'auto'))
   availability: 'auto' | 'preorder' = 'auto';
 
-  @Rule((v) => dateOrMonth(v, 'order-by date'))
+  /** The last day to order, a calendar day (YYYY-MM-DD) in shop time (common/order-by-day.ts). */
+  @Rule(orderByDayValue)
   orderByDate: string | null = null;
 
   /** `YYYY-MM`; stored as the first of that month. */

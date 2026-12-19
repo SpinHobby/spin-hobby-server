@@ -28,7 +28,7 @@ export class CreateSlideDto {
   @Rule((v) => optionalMoment(v, 'startsAt'))
   startsAt: string | null = null;
 
-  @Rule((v) => optionalMoment(v, 'endsAt'))
+  @Rule((v) => optionalMoment(v, 'endsAt', 'end'))
   endsAt: string | null = null;
 
   /** What shows behind the words: product photos, the photo in `imageUrl`, or the products in `productIds`. */
@@ -77,7 +77,7 @@ export class UpdateSlideDto {
   startsAt?: string | null;
 
   @Provided()
-  @Rule((v) => optionalMoment(v, 'endsAt'))
+  @Rule((v) => optionalMoment(v, 'endsAt', 'end'))
   endsAt?: string | null;
 
   @Provided()
