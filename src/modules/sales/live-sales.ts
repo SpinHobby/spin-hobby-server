@@ -14,6 +14,8 @@ export type SaleRow = Pick<
 >;
 
 export interface LiveSales {
+  /** Whether a sale is running right now (with the switch on). While none is, every price is the product's own. */
+  live(): boolean;
   /** This product's price under the sales live right now, or null. */
   offer(row: SaleRow): SaleOffer | null;
   /** The products a live sale lowers right now (for the storefront's Sale section). */
@@ -52,6 +54,9 @@ export function shownPrice(row: SaleRow): {
       }
     : { priceCents: row.price_cents, compareAtCents: row.compare_at_cents };
 }
+
+/** Whether a sale is running right now (false while sales are off): only then can a sale price differ from the row's own. */
+export const aSaleIsLive = (): boolean => current?.live() ?? false;
 
 /** The products a live sale lowers right now (empty while sales are off or none is live). */
 export const liveSaleIds = (): string[] => current?.ids() ?? [];

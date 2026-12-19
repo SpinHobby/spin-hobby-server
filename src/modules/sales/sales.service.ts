@@ -21,6 +21,7 @@ import {
   type SaleOffer,
   type SaleRule,
   type SaleScope,
+  validPercent,
 } from './sale-price.js';
 
 /** A row of public.sale_events. */
@@ -204,6 +205,12 @@ export class SalesService
       },
       this.rules,
       at,
+    );
+  }
+
+  live(at = Date.now()): boolean {
+    return (
+      saleEventsEnabled() && this.rules.some((r) => validPercent(r.percentOff) && isLive(r, at))
     );
   }
 
