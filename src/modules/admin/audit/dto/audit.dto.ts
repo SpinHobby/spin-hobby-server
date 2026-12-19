@@ -1,11 +1,10 @@
 import { AppError } from '../../../../common/errors.js';
+import { isCalendarDay } from '../../../../common/shop-day.js';
 import { Rule } from '../../../../common/validation/decorators.js';
 import { boolValue } from '../../../../common/validation/rules.js';
 
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const day = (field: string) => (value: unknown) => {
-  if (typeof value === 'string' && DAY.test(value) && !Number.isNaN(Date.parse(value)))
-    return value;
+  if (isCalendarDay(value)) return value;
   throw new AppError(`${field} must be a date like 2026-10-01.`);
 };
 

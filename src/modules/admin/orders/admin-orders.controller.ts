@@ -1,9 +1,9 @@
-import { Readable } from 'node:stream';
 import {
   Body,
   Controller,
   Get,
   HttpCode,
+  Logger,
   Param,
   Post,
   Query,
@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
+import { reportError } from '../../../integrations/sentry/sentry.js';
 import { Access, CurrentUser } from '../../auth/access.js';
 import type { AppUser } from '../../auth/auth.service.js';
 import { atLeast } from '../../auth/roles.js';
@@ -34,6 +35,8 @@ import { OrdersExportService } from './orders-export.service.js';
 @Controller('admin/orders')
 @Access('staff')
 export class AdminOrdersController {
+  private readonly logger = new Logger(AdminOrdersController.name);
+
   constructor(
     private readonly orders: AdminOrdersService,
     private readonly refunds: OrderRefundsService,
@@ -49,7 +52,7 @@ export class AdminOrdersController {
   /** How many orders were paid since `since` (the "new" badge on the Orders tab), and the moment to ask from next time. */
   @Get('new-paid')
   async newPaid(@Query() query: NewPaidQuery) {
-    return { success: true, ...(await this.orders.newPaid(query.since)) };
+    return { success: true, ...(await this.orders.newPaid(query.since, query.seen)) };
   }
 
   /** Several orders' packing slips as one printable HTML page, one slip per sheet, oldest paid first. */
@@ -64,12 +67,22 @@ export class AdminOrdersController {
    */
   @Get('export.csv')
   @Access('owner')
-  exportCsv(@Query() query: OrdersExportQuery, @Res({ passthrough: true }) res: Response) {
+  async exportCsv(@Query() query: OrdersExportQuery, @Res({ passthrough: true }) res: Response) {
     this.exports.check(query.from, query.to);
+    const csv = await this.exports.open(query.from, query.to);
     res.setHeader('Cache-Control', 'private, no-store');
-    return new StreamableFile(Readable.from(this.exports.csv(query.from, query.to)), {
+    return new StreamableFile(csv, {
       type: 'text/csv; charset=utf-8',
       disposition: `attachment; filename="spin-hobby-orders-${query.from}-to-${query.to}.csv"`,
+    }).setErrorHandler((error) => {
+      // A batch failed after the file had started: report it and break the download, so the owner's browser says it failed
+      // instead of saving a file that looks complete but stops part way.
+      this.logger.error(
+        `Orders export ${query.from} to ${query.to} failed part way: ${error.stack ?? error.message}`,
+      );
+      reportError(error);
+      if (res.headersSent) res.destroy(error);
+      else res.status(500).json({ success: false, error: 'The export failed. Please try again.' });
     });
   }
 
