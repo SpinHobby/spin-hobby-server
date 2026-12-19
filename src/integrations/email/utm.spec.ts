@@ -60,6 +60,26 @@ describe('tagEmailLinks', () => {
   });
 });
 
+describe('pre-order news: the order-by day', () => {
+  it('prints the calendar day the admin typed, stored as 00:00 UTC, not the evening before in Calgary', () => {
+    const html = new EmailService().preorderNewsHtml(
+      [
+        {
+          id: 'FIG1',
+          name: 'Miku Figure',
+          images: [],
+          price_cents: 5000,
+          currency: 'CAD',
+          order_by_date: '2026-12-22T00:00:00.000Z',
+        } as unknown as StorefrontProductRow,
+      ],
+      [{ kind: 'all', name: 'all', token: randomUUID() }],
+    );
+    expect(html).toContain('order by Dec 22');
+    expect(html).not.toContain('Dec 21');
+  });
+});
+
 describe('links in the shop emails', () => {
   const email = new EmailService();
   const product = {
