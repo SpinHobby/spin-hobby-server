@@ -42,12 +42,20 @@ the announcement's start and end, a discount code's dates and a points offer's e
 - An exact ISO time (ending in `Z` or an offset such as `-06:00`) is kept as sent. The website always sends these.
 - A time **without** a zone (`2026-12-26T09:00`) is shop time: 9 a.m. in Calgary. Before this rule it was read on the
   server's own clock, which on the owner's PC is Calgary with stale data (UTC-7) and on the live server is UTC.
-- A date alone (`2026-12-26`) is midnight at the start of that day, shop time. It used to be midnight UTC, 6 p.m. the
-  evening before in Calgary.
+- A date alone (`2026-12-26`) names that whole day, shop time. As a **start** it is the midnight that begins the day; as an
+  **end** (every `endsAt` above) it is the midnight that ends it, 00:00 on Dec 27, so "ends 2026-12-26" keeps the last day
+  as a pre-order's order-by day does. Both used to be midnight UTC, 6 p.m. the evening before in Calgary, so a plain end day
+  lost the whole day it named.
 - Anything else (`Dec 26, 2026`, an impossible day) is refused with a 400 that says how to write the time.
 
 Requests that take a plain day already meant a shop day and are unchanged: a suspension's last day (it ends at midnight
 after that day, Calgary time), the orders export and audit periods, and "added between" in the product search.
+
+A pre-order's order-by day is a plain day too (`order_by_date` in `PATCH /admin/products/:id`, `orderByDate` in
+`POST /admin/products` and `POST /admin/products/quick-add`): `YYYY-MM-DD`, read by `src/common/order-by-day.ts`.
+Only the day counts, so a time of day is refused with a 400 rather than dropped without a word (`2026-12-20T18:00-06:00`
+used to become Dec 21). The one timestamp taken is the form the API gives back, 00:00 UTC on the day, so a value read can
+be sent back unchanged.
 `GET /admin/orders/new-paid?since=` takes back a moment the server itself gave.
 
 ## The last day of a pre-order
@@ -64,6 +72,9 @@ and the pre-order email print ("order by Dec 20").
   product its `pre` or `closed` status (migration `20261219002300_preorder_last_day`);
 - the storefront: `daysToOrderBy` in the website's `src/v3/storefront/nudges.ts` ("Last day to order"), and the admin's
   preview of a product's status.
+
+The API and the database take an order at 11:59:59 p.m. and refuse one from 00:00:00. The storefront's countdown counts
+to 11:59:59 p.m., so for under a second it may say closed while the cart still takes the order.
 
 Before this, the database and the API closed a pre-order at the stored moment itself: 00:00 UTC on Dec 20, which is 6 p.m.
 on Dec 19 in Calgary. So from 6 p.m. the evening before the day shown, and all through that day, the product page said
