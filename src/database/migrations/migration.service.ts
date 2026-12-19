@@ -5,24 +5,42 @@ import { Db } from '../db.service.js';
 import { databaseUrl, migrateOnStart, migrationsDir } from '../../config/database.config.js';
 
 export interface MigrationStatus {
-  state: 'ok' | 'skipped' | 'failed' | 'not-run';
+  /** `gaps`: every newer file ran, but older files missing from the history were skipped (they never run by themselves). */
+  state: 'ok' | 'gaps' | 'skipped' | 'failed' | 'not-run';
   applied: string[]; // applied during this boot
   pending: string[]; // still not applied
   latest: string | null; // newest version recorded in the database
   message?: string;
+  /** Older files not in the history, so never run automatically (only when there are some). */
+  skipped?: string[];
+  /** The file that failed (only when one did); it was rolled back. */
+  failed?: string;
+  /** Files after the failed one, not attempted (only when a file failed). */
+  notRun?: string[];
 }
+
+/**
+ * The command that applies files missing from the history and records them, for the log and /health. Checked against
+ * https://supabase.com/docs/reference/cli/supabase-db-push (CLI v3: `--remote=<url>`; older CLIs take `--db-url <url>`).
+ */
+export const APPLY_BY_HAND =
+  'supabase db push --include-all --dry-run --remote="<this database\'s URL>", then the same without --dry-run';
+export const RELEASE_DOC = 'CONTRIBUTING.md, "Releasing branches with migrations"';
 
 const LOCK_KEY = 72_4_2026; // arbitrary constant for pg_advisory_lock
 
 /**
  * Applies supabase/migrations/*.sql that are newer than the latest version recorded in
  * supabase_migrations.schema_migrations - the same table `supabase db push` uses, so the CLI
- * and this server agree on what has run. Each file runs in its own transaction.
+ * and this server agree on what has run. All pending files run in one transaction (under the
+ * advisory lock), each in its own savepoint, so their table locks are held until the last finishes.
  *
  * Safety rules:
  * - never runs when the history table is missing or empty (unknown database state);
- * - only applies versions newer than the newest recorded one (older gaps are reported, not run);
- * - stops at the first failure and reports it via /health.
+ * - only applies versions newer than the newest recorded one (older gaps are logged as errors and
+ *   shown on /health, not run);
+ * - stops at the first failure, keeps the files before it, logs what did and did not run and shows
+ *   it on /health. The API still starts.
  * Disable with MIGRATE_ON_START=false.
  */
 @Injectable()
@@ -147,29 +165,51 @@ export class MigrationService implements OnModuleInit {
           this.logger.log(`Applied migration ${m.file}`);
         } catch (error) {
           await this.db.exec(`rollback to savepoint m_${m.version}`, [], lockTx);
+          const pending = todo.map((t) => t.file).filter((f) => !applied.includes(f));
           this.status = {
             state: 'failed',
             applied,
             latest,
-            pending: todo.map((t) => t.file).filter((f) => !applied.includes(f)),
+            pending,
             message: `${m.file}: ${(error as Error).message.split('\n')[0]}`,
+            failed: m.file,
+            notRun: pending.slice(1),
+            ...(gaps.length ? { skipped: gaps } : {}),
           };
           this.logger.error(`Migration ${this.status.message}`);
+          this.logger.error(
+            `Migration ${m.file} FAILED and was rolled back. Applied and kept this start: ${list(applied)}. ` +
+              `Not run: ${list(pending)}. The API is starting anyway, on a database without them. ` +
+              `Fix the file and deploy again; see ${RELEASE_DOC}.`,
+          );
+          this.logGaps(gaps);
           return this.status; // commits the ones that succeeded
         }
       }
+      this.logGaps(gaps);
       this.status = {
-        state: 'ok',
+        state: gaps.length ? 'gaps' : 'ok',
         applied,
         pending: gaps,
         latest: applied.length ? todo.at(-1)!.version : latest,
         ...(gaps.length
           ? {
               message: `Older migrations not recorded in history (not run automatically): ${gaps.join(', ')}`,
+              skipped: gaps,
             }
           : {}),
       };
       return this.status;
     });
   }
+
+  private logGaps(gaps: string[]) {
+    if (!gaps.length) return;
+    this.logger.error(
+      `${gaps.length} older migration(s) SKIPPED: not in the database's history and never run automatically: ` +
+        `${gaps.join(', ')}. Apply them by hand: ${APPLY_BY_HAND}. See ${RELEASE_DOC}.`,
+    );
+  }
 }
+
+const list = (files: string[]) => (files.length ? files.join(', ') : 'none');
