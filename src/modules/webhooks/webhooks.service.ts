@@ -74,8 +74,9 @@ export class WebhooksService {
   }
 
   /**
-   * Square sends absolute counts. Only in-stock counts for variations we know about are applied (floored at 0). A count below zero
-   * means more were sold than Square had: a paid web order may hold a unit sold in person, so OrderAlertsService flags it for staff.
+   * Square sends absolute counts. Only in-stock counts for variations we know about are applied (floored at 0). Each count then goes
+   * to OrderAlertsService: below zero (or below the unshipped web orders Square's count leaves out, those paid through PayPal), more
+   * were sold than there were, so a paid web order may hold a unit sold in person, and it is flagged for staff.
    */
   private async applyInventoryCounts(counts: ExternalJson[], at: string) {
     const inStock = counts.filter(
@@ -94,9 +95,11 @@ export class WebhooksService {
         ],
       );
     }
-    for (const count of inStock)
-      if (Number(count.quantity) < 0)
-        await this.alerts.notifyOversold(String(count.catalog_object_id), Number(count.quantity));
+    const reported = inStock
+      .filter((c) => c.quantity !== undefined && Number.isFinite(Number(c.quantity)))
+      .map((c) => ({ variationId: String(c.catalog_object_id), quantity: Number(c.quantity) }));
+    for (const count of await this.alerts.countsToCheck(reported))
+      await this.alerts.notifyOversold(count.variationId, count.quantity);
   }
 
   /** PayPal: verified with PayPal's own API, then just recorded (payments are captured by the checkout flow). */

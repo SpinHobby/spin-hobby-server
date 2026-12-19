@@ -599,7 +599,13 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     > &
       OrderDeliveryColumns,
     items: Pick<OrderItemRow, 'name' | 'quantity' | 'is_preorder'>[],
-    stockIssues: { name: string; quantity: number; inStock: number; squareCount?: number }[],
+    stockIssues: {
+      name: string;
+      quantity: number;
+      inStock: number;
+      squareCount?: number;
+      soldOutsideSquare?: number;
+    }[],
     options: { test?: 'payment' | 'staging'; oversoldLater?: boolean } = {},
   ) {
     const C = EMAIL_COLORS;
@@ -620,9 +626,11 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
           .map(
             (s) =>
               `<p style="margin:0 0 4px">${escape(s.name)}: bought ${s.quantity}, ` +
-              (s.squareCount !== undefined
-                ? `and Square now counts ${s.squareCount}: more were sold than it had.</p>`
-                : `the stock count shows ${s.inStock} left.</p>`),
+              (s.squareCount !== undefined && s.soldOutsideSquare
+                ? `and Square now counts ${s.squareCount}, not counting ${s.soldOutsideSquare} sold on the website through PayPal: more may have been sold than there were. If someone already took that PayPal sale off Square's count by hand, the count is right and this is a false alarm.</p>`
+                : s.squareCount !== undefined
+                  ? `and Square now counts ${s.squareCount}: more were sold than it had.</p>`
+                  : `the stock count shows ${s.inStock} left.</p>`),
           )
           .join('') +
         `<p style="margin:6px 0 0">Count the shelf, and if it is gone, contact the buyer today to refund or offer something else.</p>` +

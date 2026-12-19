@@ -10,6 +10,21 @@ import type { ExternalJson } from '../../common/external-json.js';
 import { providerFetch } from '../provider-fetch.js';
 
 const base = () => paypalBaseUrl();
+
+/**
+ * PayPal answered a capture with an error. Carries PayPal's HTTP status and its first detail's `issue` (INSTRUMENT_DECLINED,
+ * TRANSACTION_REFUSED, ...), so the caller can tell a definite refusal from an answer whose outcome is unknown. Shoppers only see the
+ * message.
+ */
+export class PayPalRequestError extends AppError {
+  constructor(
+    message: string,
+    readonly httpStatus: number,
+    readonly issue: string | undefined,
+  ) {
+    super(message, 502);
+  }
+}
 const dollars = (cents: number) => (cents / 100).toFixed(2);
 
 /**
@@ -71,7 +86,14 @@ export class PayPalClient {
       undefined,
       `spin-hobby-capture-${orderId}`,
     );
-    if (!res.ok) throw new AppError('PayPal could not capture this payment.', 502);
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as ExternalJson;
+      throw new PayPalRequestError(
+        'PayPal could not capture this payment.',
+        res.status,
+        body?.details?.[0]?.issue,
+      );
+    }
     return (await res.json()) as ExternalJson;
   }
 

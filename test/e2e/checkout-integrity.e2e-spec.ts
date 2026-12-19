@@ -541,7 +541,28 @@ describe('more edges of checkout integrity', () => {
     }
     // the lost charge went through, and Square's count for the unit it sold reaches us first
     await soldInPerson('RETRY_V', 0);
-    const ok = square(completed);
+    const row = (
+      await pglite.query<any>(
+        'select square_order_id, total_cents from public.orders where id = $1',
+        [id],
+      )
+    ).rows[0];
+    // the stock no longer fits, so Square is asked first: it holds this order's payment
+    const ok = mockFetch({
+      '/v2/payments': (init) =>
+        init?.method === 'GET'
+          ? {
+              payments: [
+                {
+                  id: 'SQ-PAY-FIRST',
+                  status: 'COMPLETED',
+                  order_id: row.square_order_id,
+                  amount_money: { amount: Number(row.total_cents), currency: 'CAD' },
+                },
+              ],
+            }
+          : completed(),
+    });
     try {
       const res = await pay(id).expect(200);
       expect(res.body.status).toBe('paid');

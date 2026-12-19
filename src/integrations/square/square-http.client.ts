@@ -32,13 +32,18 @@ export class SquareHttpClient {
     return this.send('POST', path, payload, idempotencyKey);
   }
 
+  /** A PUT with a JSON body (an update, such as UpdateOrder). */
+  async put(path: string, payload: unknown, idempotencyKey?: string): Promise<ExternalJson> {
+    return this.send('PUT', path, payload, idempotencyKey);
+  }
+
   /** A GET (a lookup or a list); `path` carries any query string. */
   async get(path: string): Promise<ExternalJson> {
     return this.send('GET', path);
   }
 
   private async send(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PUT',
     path: string,
     payload?: unknown,
     idempotencyKey?: string,
@@ -49,11 +54,11 @@ export class SquareHttpClient {
       method,
       headers: {
         Authorization: `Bearer ${token}`,
-        ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+        ...(method !== 'GET' ? { 'Content-Type': 'application/json' } : {}),
         ...(squareApiVersion() ? { 'Square-Version': squareApiVersion()! } : {}),
         ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
       },
-      ...(method === 'POST' ? { body: JSON.stringify(payload) } : {}),
+      ...(method !== 'GET' ? { body: JSON.stringify(payload) } : {}),
     });
     const body = (await res.json().catch(() => ({}))) as ExternalJson;
     if (!res.ok)

@@ -6,6 +6,7 @@ import { AnalyticsModule } from '../analytics/analytics.module.js';
 import { PaymentsService } from './payments.service.js';
 import { PaymentRecoveryService } from './payment-recovery.service.js';
 import { StuckPaymentsService } from './stuck-payments.service.js';
+import { SquareOrderCloser } from './square-order-closer.service.js';
 
 /**
  * Runs a payment with Square or PayPal for an order and records the result through OrdersService; PaymentRecoveryService finishes the
@@ -13,7 +14,7 @@ import { StuckPaymentsService } from './stuck-payments.service.js';
  */
 @Module({
   imports: [OrdersModule, SquareModule, PayPalModule, AnalyticsModule],
-  providers: [PaymentsService, PaymentRecoveryService, StuckPaymentsService],
+  providers: [PaymentsService, PaymentRecoveryService, StuckPaymentsService, SquareOrderCloser],
   exports: [PaymentsService, PaymentRecoveryService],
 })
 export class PaymentsModule {}

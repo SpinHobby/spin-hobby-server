@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PayPalClient } from './paypal.client.js';
+import { PayPalClient, PayPalRequestError } from './paypal.client.js';
 import { ProviderTimeoutError } from '../provider-fetch.js';
 
 const SAVED = { ...process.env };
@@ -55,6 +55,34 @@ describe('PayPalClient', () => {
     expect(url).toBe('https://api-m.sandbox.paypal.com/v2/checkout/orders/PP-1');
     expect(init).toMatchObject({ method: 'GET', headers: { Authorization: 'Bearer tok' } });
     expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("carries PayPal's status and issue when a capture is refused", async () => {
+    fetchMock.mockImplementation((url: string) =>
+      url.endsWith('/v1/oauth2/token')
+        ? json({ access_token: 'tok' })
+        : json({ name: 'UNPROCESSABLE_ENTITY', details: [{ issue: 'INSTRUMENT_DECLINED' }] }, 422),
+    );
+    const error = await client.capture('PP-2', 8).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PayPalRequestError);
+    expect(error).toMatchObject({
+      status: 502,
+      httpStatus: 422,
+      issue: 'INSTRUMENT_DECLINED',
+      message: 'PayPal could not capture this payment.',
+    });
+  });
+
+  it('carries no issue when a refused capture has no readable body', async () => {
+    fetchMock.mockImplementation((url: string) =>
+      url.endsWith('/v1/oauth2/token')
+        ? json({ access_token: 'tok' })
+        : new Response('oops', { status: 500 }),
+    );
+    await expect(client.capture('PP-3', 9)).rejects.toMatchObject({
+      httpStatus: 500,
+      issue: undefined,
+    });
   });
 
   it("carries PayPal's status when a lookup is refused", async () => {

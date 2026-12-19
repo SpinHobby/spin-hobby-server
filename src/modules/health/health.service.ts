@@ -9,6 +9,7 @@ import { stagingAdmin } from '../auth/staging-admin.js';
 import { explainDbError } from './db-error.js';
 import { SquareFreshnessService } from '../square-sync/square-freshness.service.js';
 import { StuckPaymentsService } from '../payments/stuck-payments.service.js';
+import { CodeUsesCheckService } from '../discounts/code-uses-check.service.js';
 import { environmentName, isEnvSet, releaseVersion } from '../../config/app.config.js';
 import {
   supabasePublishableKey,
@@ -83,6 +84,7 @@ export class HealthService {
     private readonly migrations: MigrationService,
     private readonly squareFreshness: SquareFreshnessService,
     private readonly stuckPayments: StuckPaymentsService,
+    private readonly codeUses: CodeUsesCheckService,
   ) {}
 
   /** `npm run dev:local`: no Supabase at all; sign-in and uploads are simulated locally. */
@@ -105,6 +107,9 @@ export class HealthService {
       : { ok: false, error: 'database_unavailable' };
     checks.payments = checks.database.ok
       ? await this.payments()
+      : { ok: false, error: 'database_unavailable' };
+    checks.discountCodes = checks.database.ok
+      ? await this.discountCodes()
       : { ok: false, error: 'database_unavailable' };
 
     const ok = ['config', 'database', 'schema', 'auth'].every((name) => checks[name].ok);
@@ -277,6 +282,18 @@ export class HealthService {
   private async payments(): Promise<Check> {
     try {
       return { ...(await timed(() => this.stuckPayments.report())) };
+    } catch (error) {
+      return { ok: false, ...explainDbError(error) };
+    }
+  }
+
+  /**
+   * Discount codes whose stored count of uses differs from the orders holding them (a count left one too high by an order that crossed
+   * a deploy or rollback). How many only: the codes are named in the server log, since this page is public. Never fails readiness.
+   */
+  private async discountCodes(): Promise<Check> {
+    try {
+      return { ...(await timed(() => this.codeUses.report())) };
     } catch (error) {
       return { ok: false, ...explainDbError(error) };
     }
