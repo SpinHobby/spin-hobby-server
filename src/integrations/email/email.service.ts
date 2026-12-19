@@ -615,7 +615,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
             (s) =>
               `<p style="margin:0 0 4px">${escape(s.name)}: bought ${s.quantity}, ` +
               (s.squareCount !== undefined && s.soldOutsideSquare
-                ? `and Square now counts ${s.squareCount}, not counting ${s.soldOutsideSquare} sold on the website through PayPal: more were sold than there were.</p>`
+                ? `and Square now counts ${s.squareCount}, not counting ${s.soldOutsideSquare} sold on the website through PayPal: more may have been sold than there were. If someone already took that PayPal sale off Square's count by hand, the count is right and this is a false alarm.</p>`
                 : s.squareCount !== undefined
                   ? `and Square now counts ${s.squareCount}: more were sold than it had.</p>`
                   : `the stock count shows ${s.inStock} left.</p>`),
