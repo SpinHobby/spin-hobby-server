@@ -3,6 +3,7 @@ import { inventoryEvents } from '../../common/inventory-events.js';
 import { homeCountsEnabled } from '../../config/app.config.js';
 import { AppError } from '../../common/errors.js';
 import { likePattern } from '../../common/validation/rules.js';
+import { shopWallSql } from '../../common/shop-time.js';
 import { Db } from '../../database/db.service.js';
 import type { HeroSlideRow, StoreEventRow, StorefrontProductRow } from '../../database/rows.js';
 import {
@@ -129,7 +130,7 @@ const POPULAR = `sold as (
 ), interest as (
   select product_id, sum(count * case event when 'add_to_cart' then 3 else 1 end)::int as points
     from public.analytics_daily
-   where event in ('product_view', 'add_to_cart') and day > current_date - ${POPULARITY_DAYS}
+   where event in ('product_view', 'add_to_cart') and day > ${shopWallSql('now()')}::date - ${POPULARITY_DAYS}
    group by product_id
 )`;
 /** A product's popularity from the POPULAR tables, joined as below. */

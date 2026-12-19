@@ -61,8 +61,8 @@ describe('banner ads', () => {
     expect(() => pickedProducts('a')).toThrow();
     expect(() => pickedProducts(Array.from({ length: 13 }, (_, i) => `p${i}`))).toThrow();
     expect(optionalMoment('', 'startsAt')).toBeNull();
-    expect(optionalMoment('2026-12-01T00:00:00-07:00', 'startsAt')).toBe(
-      '2026-12-01T07:00:00.000Z',
+    expect(optionalMoment('2026-12-01T00:00:00-06:00', 'startsAt')).toBe(
+      '2026-12-01T06:00:00.000Z',
     );
     expect(() => optionalMoment('soon', 'startsAt')).toThrow();
   });

@@ -12,6 +12,13 @@ import {
   supabaseUrl,
 } from '../../config/supabase.config.js';
 import { devLoginFlag } from '../../config/auth.config.js';
+import {
+  SHOP_FIXED_SINCE,
+  SHOP_TIME_ZONE,
+  ZONE_PROBE,
+  runtimeZoneCheck,
+  utcOffsetLabel,
+} from '../../common/shop-time.js';
 
 type Check = { ok: boolean; [key: string]: unknown };
 
@@ -42,6 +49,13 @@ const TABLES = [
   'ai_usage_log',
   'store_categories',
 ];
+
+/** The database's own offset for the shop's zone at ZONE_PROBE, in minutes: its time-zone data, not the shop's rule. */
+const DATABASE_ZONE_PROBE_SQL = `select (extract(epoch from (timestamptz '${ZONE_PROBE}' at time zone '${SHOP_TIME_ZONE}')
+  - (timestamptz '${ZONE_PROBE}' at time zone 'UTC')) / 60)::int as minutes`;
+
+/** The zone-data line is information only, so a slow database gets 2 seconds for it, not the readiness checks' 12. */
+export const SHOP_TIME_PROBE_MS = 2_000;
 
 /** Gives a slow dependency 12 seconds to answer, so the health check itself can never hang. */
 async function timed<T>(fn: () => Promise<T>, ms = 12_000): Promise<T> {
@@ -100,6 +114,7 @@ export class HealthService {
         environment: environmentName(),
         version: releaseVersion(),
         time: new Date().toISOString(),
+        shopTime: await this.shopTime(checks.database.ok),
       },
     };
   }
@@ -243,6 +258,43 @@ export class HealthService {
     } catch (error) {
       return { ok: false, ...explainDbError(error) };
     }
+  }
+
+  /**
+   * Whether Node's and the database's own time-zone data agree with the shop's rule for Calgary in December 2026
+   * (src/common/shop-time.ts). Shop time never depends on them, so this is information only and never fails readiness: it tells the
+   * owner when a runtime still carries data from before Alberta stopped changing its clocks.
+   */
+  private async shopTime(databaseUp: boolean) {
+    const { rule, runtime: node } = runtimeZoneCheck();
+    let database: number | null = null;
+    if (databaseUp) {
+      try {
+        const row = await timed(
+          () => this.db.one<{ minutes?: number | null }>(DATABASE_ZONE_PROBE_SQL),
+          SHOP_TIME_PROBE_MS,
+        );
+        database = typeof row?.minutes === 'number' ? row.minutes : null;
+      } catch {
+        database = null;
+      }
+    }
+    const say = (who: string, minutes: number | null) =>
+      minutes === null
+        ? `${who} could not be asked.`
+        : minutes === rule
+          ? `${who} agrees (${utcOffsetLabel(minutes)}).`
+          : `${who} says ${utcOffsetLabel(minutes)}: out of date, and not used for shop time.`;
+    const tzData = process.versions.tz ?? 'unknown';
+    return {
+      summary: `Calgary time is ${utcOffsetLabel(rule)} all year since ${SHOP_FIXED_SINCE?.slice(0, 10)} (the shop's own rule). For December 2026, ${say(`Node's time-zone data (${tzData})`, node)} ${say("The database's time-zone data", database)}`,
+      rule: utcOffsetLabel(rule),
+      node: { tzData, december2026: utcOffsetLabel(node), agrees: node === rule },
+      database:
+        database === null
+          ? { december2026: null, agrees: null }
+          : { december2026: utcOffsetLabel(database), agrees: database === rule },
+    };
   }
 
   /** Which optional integrations have all their settings. */

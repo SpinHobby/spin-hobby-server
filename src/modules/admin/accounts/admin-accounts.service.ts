@@ -1,4 +1,4 @@
-import { SHOP_TIME_ZONE } from '../../../config/shop.config.js';
+import { shopInstantSql } from '../../../common/shop-time.js';
 import { Injectable } from '@nestjs/common';
 import { AppError, notFound } from '../../../common/errors.js';
 import { Db } from '../../../database/db.service.js';
@@ -219,7 +219,7 @@ export class AdminAccountsService {
       if (days < 0) throw new AppError('The suspension must end after today.');
       if (days > MAX_SUSPENSION_DAYS)
         throw new AppError('For longer than five years, ban the account instead.');
-      sql = `update public.profiles set suspended_until = (($2::date + 1)::timestamp at time zone '${SHOP_TIME_ZONE}'),
+      sql = `update public.profiles set suspended_until = ${shopInstantSql('($2::date + 1)::timestamp')},
                banned_at = null, restriction_reason = $3, restricted_by = $4 where id = $1 returning *`;
       params = [id, dto.until, reason, ownerId];
       detail = { email: row.email, until: dto.until, reason };

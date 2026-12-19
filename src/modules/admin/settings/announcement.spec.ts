@@ -21,15 +21,15 @@ describe('announcement', () => {
       announcement({
         text: '  Order by Dec 22 with Express\nfor Christmas  ',
         link: '/sale',
-        startsAt: '2026-12-18T07:00:00-07:00',
-        endsAt: '2026-12-22T23:59:00-07:00',
+        startsAt: '2026-12-18T07:00:00-06:00',
+        endsAt: '2026-12-22T23:59:00-06:00',
         countdown: true,
       }),
     ).toEqual({
       text: 'Order by Dec 22 with Express for Christmas',
       link: '/sale',
-      startsAt: '2026-12-18T14:00:00.000Z',
-      endsAt: '2026-12-23T06:59:00.000Z',
+      startsAt: '2026-12-18T13:00:00.000Z',
+      endsAt: '2026-12-23T05:59:00.000Z',
       countdown: true,
     });
     expect(announcement({ text: 'Closed Dec 24-28' })).toEqual({
