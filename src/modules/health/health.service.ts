@@ -54,6 +54,9 @@ const TABLES = [
 const DATABASE_ZONE_PROBE_SQL = `select (extract(epoch from (timestamptz '${ZONE_PROBE}' at time zone '${SHOP_TIME_ZONE}')
   - (timestamptz '${ZONE_PROBE}' at time zone 'UTC')) / 60)::int as minutes`;
 
+/** The zone-data line is information only, so a slow database gets 2 seconds for it, not the readiness checks' 12. */
+export const SHOP_TIME_PROBE_MS = 2_000;
+
 /** Gives a slow dependency 12 seconds to answer, so the health check itself can never hang. */
 async function timed<T>(fn: () => Promise<T>, ms = 12_000): Promise<T> {
   return Promise.race([
@@ -267,8 +270,9 @@ export class HealthService {
     let database: number | null = null;
     if (databaseUp) {
       try {
-        const row = await timed(() =>
-          this.db.one<{ minutes?: number | null }>(DATABASE_ZONE_PROBE_SQL),
+        const row = await timed(
+          () => this.db.one<{ minutes?: number | null }>(DATABASE_ZONE_PROBE_SQL),
+          SHOP_TIME_PROBE_MS,
         );
         database = typeof row?.minutes === 'number' ? row.minutes : null;
       } catch {

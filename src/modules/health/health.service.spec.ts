@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Db } from '../../database/db.service.js';
 import type { MigrationService } from '../../database/migrations/migration.service.js';
-import { HealthService } from './health.service.js';
+import { ZONE_PROBE } from '../../common/shop-time.js';
+import { HealthService, SHOP_TIME_PROBE_MS } from './health.service.js';
 import { SquareFreshnessService } from '../square-sync/square-freshness.service.js';
 import { StuckPaymentsService } from '../payments/stuck-payments.service.js';
 
@@ -215,7 +216,7 @@ describe('HealthService', () => {
     const db = fakeDb();
     const one = db.one.bind(db);
     db.one = (async (sql: string, params?: unknown[]) =>
-      sql.includes('extract(epoch') ? { minutes: -420 } : one(sql, params)) as Db['one'];
+      sql.includes(ZONE_PROBE) ? { minutes: -420 } : one(sql, params)) as Db['one'];
     const { ok, body } = await healthOf(db).report();
     expect(ok).toBe(true);
     expect(body.shopTime.rule).toBe('UTC-6');
@@ -226,6 +227,19 @@ describe('HealthService', () => {
     expect(body.shopTime.node.tzData).toBe(process.versions.tz ?? 'unknown');
     expect(typeof body.shopTime.node.agrees).toBe('boolean');
     expect(body.checks).not.toHaveProperty('shopTime');
+  });
+
+  it('waits only a short time for a slow database to answer the zone-data question, then reports it as not asked', async () => {
+    const db = fakeDb();
+    const one = db.one.bind(db);
+    const hang: Db['one'] = (sql, params) =>
+      sql.includes(ZONE_PROBE) ? new Promise(() => undefined) : one(sql, params);
+    db.one = hang;
+    const started = Date.now();
+    const { ok, body } = await healthOf(db).report();
+    expect(Date.now() - started).toBeLessThan(SHOP_TIME_PROBE_MS + 1_500);
+    expect(ok).toBe(true);
+    expect(body.shopTime.database).toEqual({ december2026: null, agrees: null });
   });
 
   it('reports the database as not asked when it is down', async () => {
