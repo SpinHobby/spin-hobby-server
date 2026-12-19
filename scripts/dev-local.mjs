@@ -227,6 +227,10 @@ const api = spawn(process.execPath, [nestCli, 'start', '--watch'], {
     FINDS_BLOCKS: process.env.FINDS_BLOCKS ?? 'on',
     // links and pictures in emails (mascots, icons) point at the local website, which has them before the live site does
     STOREFRONT_URL: setting('DEV_STOREFRONT_URL') || 'http://localhost:3000',
+    // the shop's "New order #N" email goes to the local owner and staff (in Mailpit), not to nobody or to addresses in .env;
+    // ORDER_ALERT_EMAILS in the shell still chooses (off: nobody)
+    ORDER_ALERT_EMAILS:
+      process.env.ORDER_ALERT_EMAILS || 'owner@spinhobby.test,staff@spinhobby.test',
     // every email goes to the local Mailpit inbox, even with a Resend key in .env
     MAIL_TRANSPORT: 'mailpit',
     MAILPIT_URL: mailpitBase,
