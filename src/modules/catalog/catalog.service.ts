@@ -295,10 +295,14 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const group = query.group ? GROUPS[query.group] : undefined;
     if (query.group && !group) throw new AppError('Unknown section.');
     if (group?.status) add((n) => `status = any(${n}::text[])`, group.status);
+    const q = query.q?.trim().slice(0, 100);
+    // Every term has to appear somewhere on the product ("miku figure" finds a Miku in Prize Figures), as typed or as one of its
+    // synonyms or singular forms; filters written in the search ("under $50", "in stock") apply unless the page set its own.
+    const parsed = q ? parseSearch(q, await this.synonyms()) : null;
     // While a sale is live, the price compared and sorted by is the one each product shows (sale-prices.service.ts). Only a
-    // question that can compare prices reads them: a price bound, the Sale section, a price sort, or a search with a number in
-    // it (the only kind that can say "under $50"). The sale prices are then one more value, added the first time a clause
-    // uses them (a value no clause uses is an error). With no sale live, price() is the column itself: the SQL is unchanged.
+    // question that can compare prices reads them: a price bound (set by the page, or read from the search by parseSearch),
+    // the Sale section, or a price sort. The sale prices are then one more value, added the first time a clause uses them (a
+    // value no clause uses is an error). With no sale live, price() is the column itself: the SQL is unchanged.
     const given = (v: string | null | undefined) => v != null && v !== '';
     const comparesPrices =
       given(query.min) ||
@@ -306,7 +310,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       !!group?.sale ||
       query.sort === 'price_asc' ||
       query.sort === 'price_desc' ||
-      /\d/.test((query.q ?? '').normalize('NFKC'));
+      parsed?.maxCents != null ||
+      parsed?.minCents != null;
     const sale = comparesPrices ? await this.salePrices.current() : null;
     let saleAt = '';
     const price = () => {
@@ -365,10 +370,6 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     }
     const seriesSlug = query.series?.trim().toLowerCase().slice(0, 100);
     if (seriesSlug) add((n) => `series = any(${n}::text[])`, await this.seriesNamed(seriesSlug));
-    const q = query.q?.trim().slice(0, 100);
-    // Every term has to appear somewhere on the product ("miku figure" finds a Miku in Prize Figures), as typed or as one of its
-    // synonyms or singular forms; filters written in the search ("under $50", "in stock") apply unless the page set its own.
-    const parsed = q ? parseSearch(q, await this.synonyms()) : null;
     // words the catalogue doesn't know get the catalogue words a typo or two away ("hatsne" → hatsune)
     const fuzzy =
       parsed && parsed.terms.some((t) => mayBeTypo(t.typed))
