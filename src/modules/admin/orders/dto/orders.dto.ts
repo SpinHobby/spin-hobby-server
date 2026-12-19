@@ -83,7 +83,7 @@ export class NewPaidQuery {
 
   /** The `recentPaid` order numbers the server gave with `since`, already seen: "12,15" (up to 100). */
   @Provided()
-  @Rule((value) => (value === '' ? [] : orderIds(value)))
+  @Rule((value) => (value === '' || (Array.isArray(value) && !value.length) ? [] : orderIds(value)))
   seen?: number[];
 }
 
