@@ -253,6 +253,10 @@ describe('packing slips in a batch', () => {
     ).body.html;
     expect(html.match(/<section class="slip">/g)).toHaveLength(2);
     expect(html).toContain('.slip{break-after:page}');
+    // on screen each slip after the first is set apart by a gap and a dashed rule; printed, each has its own sheet
+    expect(html).toContain(
+      '@media screen{.slip+.slip{margin-top:40px;padding-top:32px;border-top:2px dashed #999}}',
+    );
     // packed in the order they were paid: the Canadian order (paid on the 15th) first
     expect(html.indexOf(`Packing slip #${ca}`)).toBeLessThan(html.indexOf(`Packing slip #${us}`));
     expect(html).toContain('United States');

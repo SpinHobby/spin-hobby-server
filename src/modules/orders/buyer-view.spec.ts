@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'vitest';
+import type { OrderEventRow } from '../../database/rows.js';
+import { BUYER_ORDER_COLUMNS, buyerEvents, buyerOrder } from './buyer-view.js';
+
+let next = 1;
+const event = (
+  event_type: string,
+  minute: number,
+  data: Record<string, unknown> = {},
+): OrderEventRow => ({
+  id: next++,
+  order_id: 7,
+  actor_id: 'staff-1',
+  event_type,
+  data,
+  created_at: `2026-12-18T20:${String(minute).padStart(2, '0')}:00.000Z`,
+});
+const steps = (events: OrderEventRow[]) => buyerEvents(events).map((e) => e.event_type);
+
+describe('buyerEvents', () => {
+  it('keeps only the steps meant for the buyer, with no actor and no data but a refund amount', () => {
+    const out = buyerEvents([
+      event('created', 1, { items: 2 }),
+      event('check_stock', 2, { lines: [] }),
+      event('paid', 3, { paymentId: 'CAP-1' }),
+      event('code_over_limit', 4, { code: 'STAFF50' }),
+      event('pickup_ready', 5, { note: 'shelf' }),
+      event('refunded', 6, { amount_cents: '500', refund: 3 }),
+    ]);
+    expect(out.map((e) => [e.event_type, e.actor_id, e.data])).toEqual([
+      ['created', null, {}],
+      ['paid', null, {}],
+      ['pickup_ready', null, {}],
+      ['refunded', null, { amount_cents: 500 }],
+    ]);
+  });
+
+  it.each(['sold_out', 'code_used_up', 'payment_failed', 'expired', 'superseded'])(
+    "shows a checkout cancelled for %s as a plain 'cancelled' step",
+    (reason) => {
+      const out = buyerEvents([event('created', 1), event(reason, 2, { code: 'ONCE-A' })]);
+      expect(out.map((e) => [e.event_type, e.data])).toEqual([
+        ['created', {}],
+        ['cancelled', {}],
+      ]);
+    },
+  );
+
+  it('shows one cancelled step even when the history holds two', () => {
+    expect(steps([event('created', 1), event('payment_failed', 2), event('cancelled', 3)])).toEqual(
+      ['created', 'cancelled'],
+    );
+  });
+
+  it('shows no cancelled step for a checkout that expired and was then paid late', () => {
+    expect(
+      steps([
+        event('created', 1),
+        event('expired', 2),
+        event('code_over_limit', 3),
+        event('paid', 4),
+      ]),
+    ).toEqual(['created', 'paid']);
+  });
+
+  it('shows no cancelled step for a checkout staff cancelled that was then paid late', () => {
+    expect(
+      steps([event('created', 1), event('cancelled', 2, { by: 'staff-1' }), event('paid', 3)]),
+    ).toEqual(['created', 'paid']);
+  });
+
+  it("keeps staff's cancel of a paid order", () => {
+    expect(
+      steps([event('created', 1), event('paid', 2), event('cancelled', 3, { by: 'x' })]),
+    ).toEqual(['created', 'paid', 'cancelled']);
+  });
+});
+
+describe('buyerOrder', () => {
+  it('returns only the listed columns, the items without their row date, and the buyer steps', () => {
+    const order = buyerOrder({
+      id: 7,
+      status: 'paid',
+      provider: 'square',
+      provider_payment_id: 'PAY-1',
+      square_order_id: 'SQO-1',
+      receipt_url: 'https://squareup.com/receipt/PAY-1',
+      provider_metadata: { code_claimed: true },
+      review_token: 'tok',
+      total_cents: 5039,
+      order_items: [
+        {
+          id: 1,
+          order_id: 7,
+          square_item_id: 'I',
+          square_variation_id: 'V',
+          name: 'Miku',
+          image_url: null,
+          unit_price_cents: 3900,
+          quantity: 1,
+          is_preorder: false,
+          created_at: 'x',
+        },
+      ],
+      order_events: [event('created', 1), event('check_stock', 2)],
+    } as never);
+    expect(Object.keys(order)).toEqual([...BUYER_ORDER_COLUMNS, 'order_items', 'order_events']);
+    expect(JSON.stringify(order)).not.toMatch(/PAY-1|SQO-1|receipt|code_claimed|tok/);
+    expect(order).toMatchObject({ id: 7, status: 'paid', total_cents: 5039, gift_message: null });
+    expect(order.order_items[0]).not.toHaveProperty('created_at');
+    expect(order.order_events.map((e) => e.event_type)).toEqual(['created']);
+  });
+});

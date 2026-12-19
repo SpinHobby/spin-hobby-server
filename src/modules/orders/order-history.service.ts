@@ -4,7 +4,8 @@ import { Db } from '../../database/db.service.js';
 import type { AppUser } from '../auth/auth.service.js';
 import { localPickupInstructions } from '../../config/pickup.config.js';
 import { isPickup, type OrderDeliveryColumns } from './delivery.js';
-import type { OrderEventRow, OrderRow, OrderWithDetails } from '../../database/rows.js';
+import type { OrderRow, OrderWithDetails } from '../../database/rows.js';
+import { BUYER_ORDER_COLUMNS, buyerEvents, buyerOrder } from './buyer-view.js';
 
 /** Looking up orders as the customer who placed them (or as staff). */
 
@@ -15,48 +16,14 @@ import type { OrderEventRow, OrderRow, OrderWithDetails } from '../../database/r
 export const ITEMS_AS_JSON = `coalesce((select json_agg(i order by i.id) from public.order_items i where i.order_id = o.id), '[]') as order_items`;
 export const EVENTS_AS_JSON = `coalesce((select json_agg(e order by e.created_at) from public.order_events e where e.order_id = o.id), '[]') as order_events`;
 
-/**
- * The steps of an order a buyer is told about when they read their own order. Everything else in its history is the shop's own
- * (the stock check with its counts, a discount code over its limit, a payment recovered, emails sent, restocks), and so is who did
- * each step and the event's internal data: a buyer gets each step's type and time, and a refund's amount.
- */
-export const BUYER_EVENT_TYPES: readonly string[] = [
-  'created',
-  'paid',
-  'shipped',
-  'pickup_ready',
-  'picked_up',
-  'refunded',
-  'cancelled',
-];
-
-/** An order's history as its buyer may read it (see BUYER_EVENT_TYPES). */
-export function buyerEvents(events: OrderEventRow[]): OrderEventRow[] {
-  return events
-    .filter((e) => BUYER_EVENT_TYPES.includes(e.event_type))
-    .map((e) => ({
-      id: e.id,
-      order_id: e.order_id,
-      actor_id: null,
-      event_type: e.event_type,
-      data:
-        e.event_type === 'refunded'
-          ? {
-              amount_cents: Number((e.data as { amount_cents?: number } | null)?.amount_cents ?? 0),
-            }
-          : {},
-      created_at: e.created_at,
-    }));
-}
-
 @Injectable()
 export class OrderHistoryService {
   constructor(private readonly db: Db) {}
 
   /** All of a customer's orders, newest first. */
   list(userId: string) {
-    return this.db.many<OrderRow>(
-      'select * from public.orders where user_id = $1 order by created_at desc',
+    return this.db.many<Partial<OrderRow>>(
+      `select ${BUYER_ORDER_COLUMNS.join(', ')} from public.orders where user_id = $1 order by created_at desc`,
       [userId],
     );
   }
@@ -169,17 +136,17 @@ export class OrderHistoryService {
         unitPriceCents: Number(i.unit_price_cents),
         isPreorder: i.is_preorder,
       })),
-      events: order.order_events
-        .filter((e) =>
-          ['created', 'paid', 'shipped', 'picked_up', 'refunded'].includes(e.event_type),
-        )
-        .map((e) => ({ type: e.event_type, at: e.created_at })),
+      // the same steps as a signed-in buyer reads (buyer-view.ts)
+      events: buyerEvents(order.order_events).map((e) => ({
+        type: e.event_type,
+        at: e.created_at,
+      })),
     };
   }
 
   /**
-   * One order with its items and history. Customers only see their own, with only the steps meant for them (buyerEvents); staff
-   * and owners see any, with its whole history.
+   * One order with its items and history. Customers only see their own, and only what buyer-view.ts lists (no payment ids, no
+   * internal columns, only the steps meant for them); staff and owners see any, whole, with its whole history.
    */
   async findFor(user: AppUser, orderId: number) {
     const order = await this.db.one<OrderWithDetails>(
@@ -189,8 +156,7 @@ export class OrderHistoryService {
       [orderId, user.role !== 'customer', user.id],
     );
     if (!order) throw notFound('Order');
-    if (user.role === 'customer')
-      return { ...order, order_events: buyerEvents(order.order_events) };
+    if (user.role === 'customer') return buyerOrder(order);
     return order;
   }
 }
