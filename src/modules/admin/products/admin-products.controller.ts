@@ -24,6 +24,9 @@ import { SquarePhotosService } from './square-photos.service.js';
 import { PhotoBackgroundsService } from './photo-backgrounds.service.js';
 import { ChannelPhotosService } from './channel-photos.service.js';
 import { PhotoFramesService } from './photo-frames.service.js';
+import { PhotoFocusService } from './photo-focus.service.js';
+import { WebsitePhotosService } from './website-photos.service.js';
+import { WebsitePhotoDto } from './dto/website-photo.dto.js';
 import { PhotoFrameDto } from './dto/photo-frame.dto.js';
 import { ChannelPhotosDto } from './dto/channel-photos.dto.js';
 import { CatalogSearchService } from './catalog-search.service.js';
@@ -54,6 +57,8 @@ export class AdminProductsController {
     private readonly backgrounds: PhotoBackgroundsService,
     private readonly channels: ChannelPhotosService,
     private readonly frames: PhotoFramesService,
+    private readonly focus: PhotoFocusService,
+    private readonly website: WebsitePhotosService,
   ) {}
 
   /**
@@ -176,6 +181,22 @@ export class AdminProductsController {
       cutouts: await this.backgrounds.cutouts(squareItemId),
       // the photos picked for eBay (not connected yet: kept for when it is)
       ebay: await this.channels.list(squareItemId, 'ebay'),
+      // the shown photos kept in Square but left off the website (Square ids)
+      offWebsite: await this.website.hidden(squareItemId),
+    };
+  }
+
+  /** Puts one of the product's Square photos on the website or takes it off; it stays in Square either way. */
+  @Put('products/:id/website-photo')
+  @HttpCode(200)
+  async websitePhoto(
+    @CurrentUser() admin: AppUser,
+    @Param('id') squareItemId: string,
+    @Body() dto: WebsitePhotoDto,
+  ) {
+    return {
+      success: true,
+      offWebsite: await this.website.set(admin.id, squareItemId, dto.id, dto.onWebsite),
     };
   }
 
@@ -198,6 +219,38 @@ export class AdminProductsController {
       success: true,
       frames: await this.frames.set(admin.id, squareItemId, url, { x, y, zoom }),
     };
+  }
+
+  /** Where the face is in each of the product's photos (the ones an admin has set), by address. */
+  @Get('products/:id/photo-focus')
+  async photoFocus(@Param('id') squareItemId: string) {
+    return { success: true, focus: await this.focus.list(squareItemId) };
+  }
+
+  /** Sets where the face is in one photo: a large, cropped picture of it (a banner ad's) is framed on that point. */
+  @Put('products/:id/photo-focus')
+  @HttpCode(200)
+  async setPhotoFocus(
+    @CurrentUser() admin: AppUser,
+    @Param('id') squareItemId: string,
+    @Body() dto: PhotoFrameDto,
+  ) {
+    const { url, x, y, zoom } = dto;
+    return {
+      success: true,
+      focus: await this.focus.set(admin.id, squareItemId, url, { x, y, zoom }),
+    };
+  }
+
+  /** Forgets one photo's focus point (`?url=`): the shop goes back to its own guess. */
+  @Delete('products/:id/photo-focus')
+  async clearPhotoFocus(
+    @CurrentUser() admin: AppUser,
+    @Param('id') squareItemId: string,
+    @Query('url') url: string,
+  ) {
+    if (typeof url !== 'string' || !url) throw new AppError("Send the photo's address.");
+    return { success: true, focus: await this.focus.clear(admin.id, squareItemId, url) };
   }
 
   /** Which of the product's photos go on eBay, in order (eBay is not connected yet: they are kept for when it is). */
@@ -285,6 +338,23 @@ export class AdminProductsController {
       success: true,
       ...(await this.transfer.setVisible(admin.id, squareItemId, dto.visible)),
     };
+  }
+
+  /**
+   * "Zero & hide": sets the product's stock to 0 and hides it from the website; a Square product is also archived
+   * in Square (off the POS and Square Online, not deleted).
+   */
+  @Post('products/:id/zero-and-hide')
+  @HttpCode(200)
+  async zeroAndHide(@CurrentUser() admin: AppUser, @Param('id') squareItemId: string) {
+    return { success: true, ...(await this.transfer.zeroAndHide(admin.id, squareItemId)) };
+  }
+
+  /** The undo of zero-and-hide: unarchives the product in Square and shows it on the website; stock is left as it is. */
+  @Post('products/:id/unarchive-and-show')
+  @HttpCode(200)
+  async unarchiveAndShow(@CurrentUser() admin: AppUser, @Param('id') squareItemId: string) {
+    return { success: true, ...(await this.transfer.unarchiveAndShow(admin.id, squareItemId)) };
   }
 
   /**

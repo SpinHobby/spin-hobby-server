@@ -88,6 +88,7 @@ export class QuickAddService {
     const next = current + quantity;
     await this.square.setInitialInventoryCount(product.variation_id, next).catch(fromSquare);
     await this.sync.syncItems([itemId]).catch(fromSquare);
+    await this.keepStock(product.variation_id, next);
     await this.log.write(adminId, 'product.stock_added', itemId, { quantity, next });
     return next;
   }
@@ -131,9 +132,15 @@ export class QuickAddService {
         if (saved < buffers.length)
           throw new AppError(`Square accepted only ${saved} of ${buffers.length} photos.`, 502);
       }
-      if (dto.stockCount != null)
-        await this.square.setInitialInventoryCount(variationId, dto.stockCount).catch(fromSquare);
+      if (dto.stockCount != null) {
+        const counted = await this.square
+          .setInitialInventoryCount(variationId, dto.stockCount)
+          .catch(fromSquare);
+        if (counted != null && counted !== dto.stockCount)
+          throw new AppError(`Square counted ${counted} in stock, not ${dto.stockCount}.`, 502);
+      }
       await this.sync.syncItems([itemId]).catch(fromSquare);
+      if (dto.stockCount != null) await this.keepStock(variationId, dto.stockCount);
       await this.checkCopy(itemId, dto, buffers.length);
       await this.saveStorefrontDetails(itemId, dto);
     } catch (error) {
@@ -153,6 +160,19 @@ export class QuickAddService {
       photos: buffers.length,
     });
     return { id: itemId, name: dto.name, photos: buffers.length };
+  }
+
+  /**
+   * Our copy of the stock is the count Square confirmed when it was set. Read back from Square straight after, a new item's count could
+   * still be 0 for longer than 15 seconds, and the check after adding then said "the stock differs" and undid a good item (the live admin,
+   * 2026-11-19); the next sync reads Square's count as usual.
+   */
+  private async keepStock(variationId: string, quantity: number) {
+    await this.db.exec(
+      `insert into public.inventory_snapshots (square_variation_id, quantity, synced_at) values ($1, $2, now())
+       on conflict (square_variation_id) do update set quantity = excluded.quantity, synced_at = excluded.synced_at`,
+      [variationId, quantity],
+    );
   }
 
   /** What our database now holds for the new item must match what was entered. */
@@ -199,13 +219,17 @@ export class QuickAddService {
       await this.db.exec(
         `insert into public.product_metadata
            (square_item_id, series, series_id, jan_code, category_id, availability, order_by_date, release_month,
-            compare_at_cents, max_per_customer, is_featured, sort_order)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            compare_at_cents, max_per_customer, is_featured, sort_order, manufacturer, product_line, product_type, character, product_version)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
          on conflict (square_item_id) do update set series = excluded.series, series_id = excluded.series_id, jan_code = excluded.jan_code,
-           category_id = excluded.category_id, availability = excluded.availability,
+           category_id = coalesce(excluded.category_id, public.product_metadata.category_id), availability = excluded.availability,
            order_by_date = excluded.order_by_date, release_month = excluded.release_month,
            compare_at_cents = excluded.compare_at_cents, max_per_customer = excluded.max_per_customer,
-           is_featured = excluded.is_featured, sort_order = excluded.sort_order`,
+           is_featured = excluded.is_featured, sort_order = excluded.sort_order,
+           manufacturer = excluded.manufacturer, product_line = excluded.product_line,
+           product_type = excluded.product_type,
+           character = coalesce(excluded.character, public.product_metadata.character),
+           product_version = coalesce(excluded.product_version, public.product_metadata.product_version)`,
         [
           itemId,
           series?.name ?? null,
@@ -219,6 +243,11 @@ export class QuickAddService {
           dto.maxPerCustomer,
           dto.isFeatured,
           last?.next ?? 0,
+          dto.manufacturer ?? null,
+          dto.productLine ?? null,
+          dto.productType ?? null,
+          dto.character ?? null,
+          dto.version ?? null,
         ],
         tx,
       );

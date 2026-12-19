@@ -1,9 +1,21 @@
 import { ChannelPhotosService } from './products/channel-photos.service.js';
 import { RewardsModule } from '../rewards/rewards.module.js';
 import { PhotoFramesService } from './products/photo-frames.service.js';
+import { PhotoFocusService } from './products/photo-focus.service.js';
+import { AdminRequestsController } from './requests/admin-requests.controller.js';
+import { AdminRequestsService } from './requests/admin-requests.service.js';
+import { WebsitePhotosService } from './products/website-photos.service.js';
 import { AdminPhotoBackgroundsController } from './products/admin-photo-backgrounds.controller.js';
 import { PhotoBackgroundsService } from './products/photo-backgrounds.service.js';
+import { AdminProductBackgroundsController } from './products/admin-product-backgrounds.controller.js';
+import { ProductBackgroundsService } from './products/product-backgrounds.service.js';
 import { ProductPhotosController } from './products/product-photos.controller.js';
+import { AdminProductModelsController } from './products/admin-product-models.controller.js';
+import { ProductModelsService } from './products/product-models.service.js';
+import { AdminModelJobsController } from './model-jobs/admin-model-jobs.controller.js';
+import { GleamshelfModelJobsController } from './model-jobs/gleamshelf-model-jobs.controller.js';
+import { ModelJobsService } from './model-jobs/model-jobs.service.js';
+import { ModelFiles } from './model-jobs/model-files.js';
 import { Module } from '@nestjs/common';
 import { GoogleDriveModule } from '../../integrations/google-drive/google-drive.module.js';
 import { AdminAccountsController } from './accounts/admin-accounts.controller.js';
@@ -68,6 +80,9 @@ import { AdminSettingsService } from './settings/admin-settings.service.js';
 import { AdminSquareController } from './square/admin-square.controller.js';
 import { AdminSquareService } from './square/admin-square.service.js';
 import { AssistantModule } from '../assistant/assistant.module.js';
+import { ProductListsController } from './product-lists/product-lists.controller.js';
+import { ProductListsService } from './product-lists/product-lists.service.js';
+import { ProductCodesService } from './product-lists/product-codes.service.js';
 
 /** The staff/owner admin API: dashboard, products, orders, homepage, categories and merchandise. */
 @Module({
@@ -97,6 +112,7 @@ import { AssistantModule } from '../assistant/assistant.module.js';
     AdminMerchController,
     AdminSettingsController,
     AdminHomepageController,
+    AdminRequestsController,
     AdminEventsController,
     AdminReviewsController,
     AdminSearchController,
@@ -106,13 +122,21 @@ import { AssistantModule } from '../assistant/assistant.module.js';
     AdminImportsController,
     AdminPhotoJobsController,
     AdminPhotoBackgroundsController,
+    AdminProductBackgroundsController,
+    AdminProductModelsController,
     AdminListingJobsController,
     AdminDescribeJobsController,
     AdminBarcodesController,
     GleamshelfController,
+    AdminModelJobsController,
+    GleamshelfModelJobsController,
+    ProductListsController,
   ],
   providers: [
     AdminLog,
+    ProductModelsService,
+    ModelJobsService,
+    ModelFiles,
     AdminAuditService,
     AdminAccountsService,
     ImportsService,
@@ -131,8 +155,12 @@ import { AssistantModule } from '../assistant/assistant.module.js';
     QuickAddService,
     SquarePhotosService,
     PhotoBackgroundsService,
+    ProductBackgroundsService,
     ChannelPhotosService,
     PhotoFramesService,
+    PhotoFocusService,
+    AdminRequestsService,
+    WebsitePhotosService,
     AdminMerchService,
     AdminCategoriesService,
     CategorySortingService,
@@ -143,8 +171,16 @@ import { AssistantModule } from '../assistant/assistant.module.js';
     AdminReviewsService,
     AdminSearchService,
     AdminSquareService,
+    ProductListsService,
+    ProductCodesService,
   ],
   // what the eBay module builds on: product photos, the photos picked for eBay, and the admin log
-  exports: [AdminLog, SquarePhotosService, ChannelPhotosService, PhotoBackgroundsService],
+  exports: [
+    AdminLog,
+    SquarePhotosService,
+    ChannelPhotosService,
+    PhotoBackgroundsService,
+    ProductBackgroundsService,
+  ],
 })
 export class AdminModule {}

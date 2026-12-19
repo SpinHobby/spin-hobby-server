@@ -21,6 +21,7 @@ import {
   mailpitUrl,
   mailTransport,
   resendApiKey,
+  shopMailingAddress,
   supportEmail,
 } from '../../config/email.config.js';
 import { EmailQuotaService, type EmailKind } from './email-quota.service.js';
@@ -87,7 +88,25 @@ const productRow = (p: StorefrontProductRow, quantity?: number) =>
   `<td style="padding:6px 0"><a href="${escape(productUrl(p))}">${escape(p.name)}</a>${quantity && quantity > 1 ? ` × ${quantity}` : ''}<br>${money(p.price_cents)} ${escape(p.currency || 'CAD')}</td></tr>`;
 /** Every email a shopper opted in to says who sent it and why (Canada's anti-spam law). */
 const optInFooter = (why: string, stopUrl: string, stopText: string) =>
-  `<p style="font-size:12px">${why} <a href="${escape(stopUrl)}">${stopText}</a>. Spin Hobby, Canada · ${escape(site())}</p>`;
+  `<p style="font-size:12px">${why} <a href="${escape(stopUrl)}">${stopText}</a>. ${senderLine()}</p>`;
+/** Who sent it and where they are: the shop's name, its mailing address when one is set, and its site. */
+export const senderLine = () =>
+  `Spin Hobby, ${escape(shopMailingAddress() || 'Canada')} · ${escape(site())}`;
+
+/**
+ * The headers that let a mail app show its own "Unsubscribe" button for an email with a stop link (Gmail and Yahoo expect them on
+ * anything a shopper opted in to): the email's first stop link, which also answers a POST with nothing to confirm (one click). None
+ * for an email with no stop link (orders, codes).
+ */
+export function unsubscribeHeaders(html: string): Record<string, string> | undefined {
+  const m =
+    /https?:\/\/[^"'\s<>]+\/(?:reminders|follows|reviews|win-back)\/stop\?token=[0-9a-f-]{36}/i.exec(
+      html.replace(/&amp;/g, '&'),
+    );
+  return m
+    ? { 'List-Unsubscribe': `<${m[0]}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' }
+    : undefined;
+}
 
 /** "Spin Hobby <shop@x.com>" or "shop@x.com" as Mailpit's { Name, Email }. */
 export function addressParts(value: string) {
@@ -159,13 +178,17 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   /**
    * Sends an email, or holds it in the queue when Resend's daily or monthly limit is near (news waits first, at 80% of the
    * limit; codes and order emails go until the limit itself). Queued emails go out later, most important first (`drain`).
+   * With `queue: false` nothing is ever queued: where it would be, the answer is 'no-room' and the email is not kept (for an email
+   * that must be checked again before it goes, such as the win-back email).
    */
   async deliver(
     to: string,
     subject: string,
     html: string,
     kind: EmailKind = 'order',
-  ): Promise<'sent' | 'queued' | 'failed'> {
+    options: { queue?: boolean } = {},
+  ): Promise<'sent' | 'queued' | 'failed' | 'no-room'> {
+    const queue = options.queue ?? true;
     const transport = mailTransport();
     if (transport === 'off')
       throw new AppError('Email is not configured (RESEND_API_KEY, FROM_EMAIL).', 503);
@@ -185,6 +208,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       return 'sent';
     }
     if (this.quota && (await this.quota.room(kind)) <= 0) {
+      if (!queue) return 'no-room';
       await this.quota.enqueue(to, subject, page, kind);
       this.logger.warn(`Resend limit reached: "${subject}" to ${masked(to)} waits in the queue.`);
       return 'queued';
@@ -196,6 +220,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     }
     // 429: Resend's own limit (rate or quota): keep it for later instead of losing it
     if (status === 429 && this.quota) {
+      if (!queue) return 'no-room';
       await this.quota.enqueue(to, subject, page, kind, 'Resend 429');
       return 'queued';
     }
@@ -247,6 +272,8 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
         reply_to: supportEmail(), // "reply to this email" reaches the shop even when From is a no-reply address
         subject,
         html: page,
+        // (an email with a stop link carries the headers for the mail app's own Unsubscribe button)
+        headers: unsubscribeHeaders(page),
       }),
       signal: AbortSignal.timeout(8_000), // a slow mail provider must never hold up the caller for long
     });
@@ -292,6 +319,30 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  /** The shop's answer to "Ask us to find one": found (the listing to buy and the shop's note), or not found. */
+  requestAnswerHtml(
+    productName: string,
+    found: boolean,
+    message: string | null,
+    listing?: StorefrontProductRow | null,
+  ) {
+    const note = message ? `<p>${escape(message)}</p>` : '';
+    if (!found)
+      return (
+        `<p>You asked us to find <strong>${escape(productName)}</strong>. We looked, and we could not find one this time.</p>` +
+        note +
+        emailButton(site(), "See what's new") +
+        `<p style="font-size:12px">You asked us about this item on Spin Hobby. This is the only email about it.</p>`
+      );
+    return (
+      `<p>You asked us to find <strong>${escape(productName)}</strong>. We have one.</p>` +
+      note +
+      (listing ? `<table style="border-collapse:collapse">${productRow(listing)}</table>` : '') +
+      emailButton(listing ? productUrl(listing) : site(), listing ? 'View it' : 'Shop now') +
+      `<p style="font-size:12px">It is not held for you: the first to check out gets it. You asked us about this item on Spin Hobby; this is the only email about it.</p>`
+    );
+  }
+
   /** "You left something in your cart": the items still for sale, a link that opens the same cart again, and a stop link. */
   cartReminderHtml(items: { product: StorefrontProductRow; quantity: number }[], token: string) {
     return (
@@ -302,6 +353,55 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
         "You're getting this one reminder because you asked for it at checkout.",
         `${api()}/reminders/stop?token=${token}`,
         'Stop cart reminders',
+      )
+    );
+  }
+
+  /**
+   * "How is your order?": what was in an order that shipped a while ago, each item linked to its page's reviews, the order number
+   * (a guest needs it to write one) and a stop link.
+   */
+  reviewRequestHtml(
+    orderId: number,
+    items: { id: string; name: string; imageUrl: string | null }[],
+    token: string,
+  ) {
+    const row = (i: { id: string; name: string; imageUrl: string | null }) => {
+      const slug = slugify(i.name);
+      const url = `${site()}/product/${encodeURIComponent(i.id.toLowerCase())}${slug ? `/${slug}` : ''}#reviews`;
+      return (
+        `<tr><td style="padding:6px 12px 6px 0">${i.imageUrl ? `<img src="${escape(i.imageUrl)}" alt="" width="64" height="64" style="object-fit:contain">` : ''}</td>` +
+        `<td style="padding:6px 0">${escape(i.name)}<br><a href="${escape(url)}">Write a review</a></td></tr>`
+      );
+    };
+    return (
+      `<p>Your Spin Hobby order #${orderId} should be with you by now. We hope it arrived safely.</p>` +
+      `<p>If you have a minute, tell other collectors what you think. A few honest lines help the next person decide, and help us choose what to bring in.</p>` +
+      `<table style="border-collapse:collapse">${items.map(row).join('')}</table>` +
+      `<p style="font-size:14px">Not signed in? Have your order number (#${orderId}) and this email address ready: the review form asks for both.</p>` +
+      `<p style="font-size:14px">Something wrong with the order? Just reply to this email and we'll put it right.</p>` +
+      optInFooter(
+        "You're getting this once because you ordered from us.",
+        `${api()}/reviews/stop?token=${token}`,
+        'Stop emails like this',
+      )
+    );
+  }
+
+  /**
+   * "New since your last order": a few things that came in since a shopper's last order and are in stock now, a link to everything
+   * new and a stop link. No discount, no points: only what is on the shelf.
+   */
+  winBackHtml(products: StorefrontProductRow[], token: string) {
+    return (
+      `<p>It's been a while since your last Spin Hobby order, so here are a few things that came in since then and are in stock now.</p>` +
+      `<table style="border-collapse:collapse">${products.map((p) => productRow(p)).join('')}</table>` +
+      `<p>Most of what we sell is one of a kind, so what's here today may be gone next week.</p>` +
+      emailButton(`${site()}/new-arrivals`, 'See everything new') +
+      optInFooter(
+        "You're getting this because you bought from Spin Hobby in the past two years. We send it at most once a year.",
+        `${api()}/win-back/stop?token=${token}`,
+        'Stop emails like this',
       )
     );
   }
@@ -332,7 +432,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       `<table style="border-collapse:collapse">${rows}</table>` +
       `<p>Pre-orders are reserved now and ship on release.</p>` +
       emailButton(`${site()}/pre-orders`, 'See all pre-orders') +
-      `<p style="font-size:12px">You're getting this because you asked for news about ${follows.map((f) => escape(f.name)).join(', ')}. ${stops}. Spin Hobby, Canada · ${escape(site())}</p>`
+      `<p style="font-size:12px">You're getting this because you asked for news about ${follows.map((f) => escape(f.name)).join(', ')}. ${stops}. ${senderLine()}</p>`
     );
   }
 

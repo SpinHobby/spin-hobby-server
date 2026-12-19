@@ -35,6 +35,8 @@ function fromSquare(error: unknown): never {
 @Injectable()
 export class ProductTransferService {
   private readonly moving = new Set<string>();
+  /** Products being zeroed and hidden right now (a double click doesn't start a second run). */
+  private readonly zeroing = new Set<string>();
 
   constructor(
     private readonly db: Db,
@@ -79,6 +81,124 @@ export class ProductTransferService {
       source: product.source,
     });
     return { visible };
+  }
+
+  /**
+   * "Zero & hide": takes a product off sale everywhere in one step. Its stock becomes 0 (every variation) and it is
+   * hidden from the website; a Square product is also archived in Square, so it leaves the POS and Square Online.
+   * Stock goes first: if hiding then fails, the product is at least sold out, and the message says what was done.
+   * Running it again finishes the job (both steps are safe to repeat).
+   */
+  async zeroAndHide(adminId: string, itemId: string) {
+    const product = await this.db.one<Pick<CatalogProductRow, 'source' | 'is_active' | 'name'>>(
+      'select source, is_active, name from public.catalog_products where square_item_id = $1',
+      [itemId],
+    );
+    if (!product) throw notFound('Product');
+    if (!product.is_active)
+      throw new AppError('This product is retired, so there is nothing to hide.');
+    if (this.zeroing.has(itemId)) throw new AppError('This product is already being hidden.', 409);
+    this.zeroing.add(itemId);
+    try {
+      const ours = (
+        await this.db.many<{ square_variation_id: string }>(
+          'select square_variation_id from public.catalog_variations where square_item_id = $1',
+          [itemId],
+        )
+      ).map((v) => v.square_variation_id);
+
+      let categoryIds: string[] | null = null;
+      if (product.source === 'square') {
+        await this.square.setStockToZero(ours).catch((e: unknown) => {
+          throw new AppError(`Nothing was changed. Square said: ${errorText(e)}`, 502);
+        });
+        await this.zeroLocalStock(ours);
+        const archived = await this.square.archiveAndHideItem(itemId).catch((e: unknown) => {
+          throw new AppError(
+            `Stock is now 0, but Square could not archive and hide the product: ${errorText(e)} Press the button again to finish.`,
+            502,
+          );
+        });
+        // variations Square has that our copy doesn't yet: zero them too, so none is left on sale
+        const missed = archived.variationIds.filter((id) => !ours.includes(id));
+        if (missed.length) await this.square.setStockToZero(missed).catch(() => undefined);
+        categoryIds = archived.categoryIds;
+        await this.db.exec(
+          'update public.catalog_products set is_visible = false, category_ids = $2 where square_item_id = $1',
+          [itemId, categoryIds],
+        );
+      } else {
+        await this.zeroLocalStock(ours);
+        await this.db.exec(
+          'update public.catalog_products set is_visible = false where square_item_id = $1',
+          [itemId],
+        );
+      }
+      await this.log.write(adminId, 'product.zeroed_and_hidden', itemId, {
+        source: product.source,
+        variations: ours.length,
+      });
+      return { stock: 0, visible: false, archived: product.source === 'square' };
+    } finally {
+      this.zeroing.delete(itemId);
+    }
+  }
+
+  /**
+   * "Unarchive & show", the undo of zeroAndHide: a Square product is unarchived in Square and loses the "hidden from
+   * the website" category; any product is shown on the website again. The stock is left as it is (staff set it).
+   * When Square's own settings still hide the item, it stays hidden here too and `warning` says what to change.
+   */
+  async unarchiveAndShow(adminId: string, itemId: string) {
+    const product = await this.db.one<Pick<CatalogProductRow, 'source' | 'is_active'>>(
+      'select source, is_active from public.catalog_products where square_item_id = $1',
+      [itemId],
+    );
+    if (!product) throw notFound('Product');
+    if (!product.is_active) throw new AppError('This product is retired, so it cannot be shown.');
+
+    let visible = true;
+    let warning: string | null = null;
+    if (product.source === 'square') {
+      const shown = await this.square.unarchiveAndShowItem(itemId).catch((e: unknown) => {
+        throw new AppError(`Nothing was changed. Square said: ${errorText(e)}`, 502);
+      });
+      if (shown.hiddenInSquare) {
+        visible = false;
+        warning =
+          'Unarchived in Square, but Square itself still hides it (its online visibility or location). Turn that on in the Square Dashboard to show it on the website.';
+      }
+      await this.db.exec(
+        'update public.catalog_products set is_visible = $2, category_ids = $3 where square_item_id = $1',
+        [itemId, visible, shown.categoryIds],
+      );
+    } else {
+      await this.db.exec(
+        'update public.catalog_products set is_visible = true where square_item_id = $1',
+        [itemId],
+      );
+    }
+    if (visible)
+      await this.db.exec(
+        "update public.product_metadata set availability = 'auto' where square_item_id = $1 and availability = 'hidden'",
+        [itemId],
+      );
+    await this.log.write(adminId, 'product.unarchived_and_shown', itemId, {
+      source: product.source,
+      visible,
+    });
+    return { visible, archived: false, warning };
+  }
+
+  /** Our copy of the stock: 0 for every one of these variations (a missing row is added). */
+  private async zeroLocalStock(variationIds: string[]) {
+    if (!variationIds.length) return;
+    await this.db.exec(
+      `insert into public.inventory_snapshots (square_variation_id, quantity, synced_at)
+         select unnest($1::text[]), 0, now()
+       on conflict (square_variation_id) do update set quantity = 0, synced_at = now()`,
+      [variationIds],
+    );
   }
 
   /**

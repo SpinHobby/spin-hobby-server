@@ -315,3 +315,60 @@ describe('items the cashier hides from the website', () => {
     expect((await storefrontIds()).sort()).toEqual(['ITEM_C', 'ITEM_H']);
   });
 });
+
+describe('a product seen for the first time gets a shop category', () => {
+  const categoryOf = async (id: string) =>
+    (
+      await pglite.query<any>(
+        `select sc.name from public.product_metadata m join public.store_categories sc on sc.id = m.category_id
+          where m.square_item_id = $1`,
+        [id],
+      )
+    ).rows[0]?.name ?? null;
+  const quiet = async (items: CatalogItem[]) => {
+    process.env.SQUARE_SYNC_RETIRE_MAX_RATIO = '0'; // this test is about categories; nothing may retire
+    try {
+      await run([items]);
+    } finally {
+      delete process.env.SQUARE_SYNC_RETIRE_MAX_RATIO;
+    }
+  };
+  const figure: CatalogItem = {
+    id: 'ITEM_F',
+    name: '[Figure] One Piece <Zoro>',
+    categories: [],
+    variations: [{ id: 'F1' }],
+  };
+  const plush: CatalogItem = { id: 'ITEM_P', name: 'Nezuko', variations: [{ id: 'P1' }] }; // Square category "Plushies"
+  const unknown: CatalogItem = {
+    id: 'ITEM_U',
+    name: 'Chopper',
+    categories: [],
+    variations: [{ id: 'U1' }],
+  };
+
+  it('files it by its name and Square category, in the categories the shop has', async () => {
+    await pglite.query(
+      "insert into public.store_categories (name, sort_order) values ('Figures', 0), ('Plushies', 1), ('Keychains', 2)",
+    );
+    await quiet([C, figure, plush, unknown]);
+    expect(await categoryOf('ITEM_F')).toBe('Figures');
+    expect(await categoryOf('ITEM_P')).toBe('Plushies');
+    expect(await categoryOf('ITEM_U')).toBeNull(); // nothing in the name says what it is: left for a person
+    // a product that was already here stays as it was, for a person to sort
+    expect(await categoryOf('ITEM_C')).toBeNull();
+  });
+
+  it('never moves a product again, whatever a person did with it since', async () => {
+    await pglite.query(
+      `update public.product_metadata set category_id = (select id from public.store_categories where name = 'Keychains')
+        where square_item_id = 'ITEM_F'`,
+    );
+    await pglite.query(
+      "update public.product_metadata set category_id = null where square_item_id = 'ITEM_P'",
+    );
+    await quiet([C, figure, plush, unknown]);
+    expect(await categoryOf('ITEM_F')).toBe('Keychains');
+    expect(await categoryOf('ITEM_P')).toBeNull();
+  });
+});

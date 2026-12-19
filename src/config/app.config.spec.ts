@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { originAllowed, shopAssistantEnabled } from './app.config.js';
+import { gleamshelfSiteOrigin, originAllowed, shopAssistantEnabled } from './app.config.js';
 
 describe('originAllowed', () => {
   afterEach(() => {
@@ -19,6 +19,21 @@ describe('originAllowed', () => {
     expect(originAllowed('https://a.b--spinhobby.netlify.app')).toBe(false);
     expect(originAllowed('https://x--spinhobby.netlify.app.evil.com')).toBe(false);
     expect(originAllowed('https://x--spinhobbyXnetlify.app')).toBe(false);
+  });
+});
+
+describe('gleamshelfSiteOrigin', () => {
+  afterEach(() => {
+    delete process.env.GLEAMSHELF_SITE_ORIGINS;
+  });
+
+  it('is gleamshelf.com and GLEAMSHELF_SITE_ORIGINS, and is not a storefront origin', () => {
+    process.env.GLEAMSHELF_SITE_ORIGINS = 'https://*--gleamshelf.netlify.app';
+    expect(gleamshelfSiteOrigin('https://gleamshelf.com')).toBe(true);
+    expect(gleamshelfSiteOrigin('https://www.gleamshelf.com')).toBe(true);
+    expect(gleamshelfSiteOrigin('https://deploy-preview-3--gleamshelf.netlify.app')).toBe(true);
+    expect(gleamshelfSiteOrigin('https://gleamshelf.com.evil.example')).toBe(false);
+    expect(originAllowed('https://gleamshelf.com')).toBe(false);
   });
 });
 

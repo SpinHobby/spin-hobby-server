@@ -15,12 +15,30 @@ export interface DraftDetails {
   official: OfficialPhoto | null;
   /** When the product fits none of the shop's categories: the new category the app suggests, and the existing one it would go under (null: top level). */
   suggestedCategory: { name: string; under: string | null } | null;
+  /** The maker and product line the app read off the box or a product page (null when it could not: nothing is guessed). */
+  maker?: string | null;
+  line?: string | null;
+  /** What kind of product it is ("Prize Figure", "Plush"), when the app could tell (Gleamshelf apps from late November 2026). */
+  productType?: string | null;
+  /** The character's name alone ("Rem") and the version on the box ("Flower Dress"), when the app could tell them (Gleamshelf apps from late November 2026). */
+  character?: string | null;
+  version?: string | null;
   /** How sure the app's cut-out is (0-1, with its reasons), and the share of the product still as photographed (0-1). */
   quality: DraftQuality | null;
   /** The app's listing health: a 0-100 score and the top fixes. */
   health: DraftHealth | null;
+  /**
+   * Where the clean product photo came from: `redraw` (drawn by the photo computer's model), `maker` (the maker's own photo, cut out:
+   * real pixels), `shop` (an established shop's copy of the maker's photo), `own` (the shop's own photo of the box, cleaned: nothing
+   * drawn) or `base` (a base photo a person added on the draft, cut out: nothing drawn). The same value from a manual push and from a
+   * listing job. Null: not said (older apps, and drafts stored before the photo computer's listing jobs sent it), shown as not known.
+   */
+  cleanFrom: CleanFrom | null;
   generator: string | null;
 }
+
+export const CLEAN_FROM = ['redraw', 'maker', 'shop', 'own', 'base'] as const;
+export type CleanFrom = (typeof CLEAN_FROM)[number];
 
 export interface DraftQuality {
   cutout: number;
@@ -284,8 +302,14 @@ export function parseDraft(raw: unknown): DraftInput {
       market: parseMarket(d.market),
       official: parseOfficial(d.official),
       suggestedCategory: parseSuggestedCategory(d.newCategory),
+      maker: text(d.maker, 'maker', 120),
+      line: text(d.line, 'product line', 120),
+      productType: text(d.productType, 'product type', 60),
+      character: text(d.character, 'character', 120),
+      version: text(d.version, 'version', 80),
       quality: parseQuality(d.quality),
       health: parseHealth(d.health),
+      cleanFrom: CLEAN_FROM.find((c) => c === d.cleanFrom) ?? null,
       generator: text(d.generator, 'generator', 60),
     },
   };
