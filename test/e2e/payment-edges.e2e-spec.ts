@@ -668,6 +668,8 @@ describe('the late oversell warning for an order paid through PayPal', () => {
       expect(late?.html).toContain(
         'bought 1, and Square now counts 0, not counting 1 sold on the website through PayPal',
       );
+      // staff may already have lowered Square's count by hand for the PayPal sale: the email says what that would mean
+      expect(late?.html).toContain('this is a false alarm');
 
       // the same count again flags nobody new
       await squareCount(item, '0');
