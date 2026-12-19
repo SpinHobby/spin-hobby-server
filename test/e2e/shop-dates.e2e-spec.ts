@@ -1,14 +1,17 @@
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { startShop } from '../support/shop.js';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { shopDay } from '../../src/common/shop-day.js';
+import { shopWallToInstant } from '../../src/common/shop-time.js';
+import { mockFetch } from '../support/harness.js';
+import { address, future, startShop } from '../support/shop.js';
 
-// Times sent without a zone, on the shop's clock (Calgary, UTC-6 since 2026-03-08).
+// Times sent without a zone, and the last day of a pre-order, on the shop's clock (Calgary, UTC-6 since 2026-03-08).
 process.env.SALE_EVENTS = 'on';
 const shop = await startShop();
 afterAll(async () => {
   delete process.env.SALE_EVENTS;
   await shop.close();
 });
-const { http, staff, owner } = shop;
+const { http, pglite, staff, owner } = shop;
 
 describe('a time sent without a zone is shop time', () => {
   const sale = (startsAt: string, endsAt: string) =>
@@ -66,5 +69,81 @@ describe('a time sent without a zone is shop time', () => {
     const code = res.body.code ?? res.body.discount ?? res.body;
     expect(code.starts_at ?? code.startsAt).toBe('2027-12-26T06:00:00.000Z');
     expect(code.ends_at ?? code.endsAt).toBe('2028-01-01T05:59:59.000Z');
+  });
+});
+
+describe('the last day of a pre-order', () => {
+  // the order-by day D is tomorrow in the shop; the admin saves it as a plain day, which the database keeps as 00:00 UTC on D
+  const [y, m, d] = shopDay(new Date(Date.now() + 86_400_000))
+    .split('-')
+    .map(Number);
+  const D = new Date(Date.UTC(y, m - 1, d)).toISOString().slice(0, 10);
+  const at = (day: number, hour: number, minute: number) =>
+    shopWallToInstant(y, m, d + day, hour, minute);
+  const cart = {
+    items: [{ variationId: 'FIG1_V', quantity: 1 }],
+    shippingMethod: 'standard',
+    country: 'CA',
+    province: 'AB',
+  };
+  afterEach(async () => {
+    vi.useRealTimers();
+    await pglite.query(
+      "update public.product_metadata set order_by_date = $1 where square_item_id = 'FIG1'",
+      [future(20)],
+    );
+  });
+
+  it('takes orders until 11:59 p.m. on D in Calgary and stops at midnight', async () => {
+    await pglite.query(
+      "update public.product_metadata set order_by_date = $1 where square_item_id = 'FIG1'",
+      [D],
+    );
+    const stored = await pglite.query<{ order_by_date: Date }>(
+      "select order_by_date from public.product_metadata where square_item_id = 'FIG1'",
+    );
+    expect(new Date(stored.rows[0].order_by_date).toISOString()).toBe(`${D}T00:00:00.000Z`);
+
+    await http
+      .put('/admin/settings')
+      .set('Authorization', owner.auth)
+      .send({ payment_provider: 'square' })
+      .expect(200);
+    const square = mockFetch({ '/v2/orders': () => ({ order: { id: 'SQ-ORDER' } }) });
+    try {
+      // 6:30 p.m. the evening before D (00:30 UTC on D, already past the stored moment), and 11:30 p.m. on D: open
+      for (const when of [at(-1, 18, 30), at(0, 23, 30)]) {
+        vi.useFakeTimers({ toFake: ['Date'], now: when });
+        const q = (await http.post('/cart/quote').send(cart).expect(200)).body;
+        expect(q.warnings, when.toISOString()).toEqual([]);
+        expect(q.lines).toHaveLength(1);
+      }
+      // ...and a real checkout at 11:30 p.m. on D holds the item
+      const intent = await http
+        .post('/checkout/intent')
+        .send({ quote: cart, email: 'late@example.com', billing: address, shipping: address });
+      expect(intent.status, JSON.stringify(intent.body)).toBe(200);
+      expect(intent.body.orderId).toBeTruthy();
+
+      // 12:30 a.m. on the day after D: closed
+      vi.useFakeTimers({ toFake: ['Date'], now: at(1, 0, 30) });
+      const q = (await http.post('/cart/quote').send(cart).expect(200)).body;
+      expect(q.lines).toEqual([]);
+      expect(q.warnings).toEqual([
+        expect.objectContaining({ variationId: 'FIG1_V', code: 'PREORDER_CLOSED' }),
+      ]);
+      const late = await http
+        .post('/checkout/intent')
+        .send({ quote: cart, email: 'late@example.com', billing: address, shipping: address });
+      expect(late.status).not.toBe(200);
+    } finally {
+      square.restore();
+      vi.useRealTimers();
+      await http
+        .put('/admin/settings')
+        .set('Authorization', owner.auth)
+        .send({ payment_provider: 'paypal' })
+        .expect(200);
+    }
   });
 });

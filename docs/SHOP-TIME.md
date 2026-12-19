@@ -50,6 +50,23 @@ Requests that take a plain day already meant a shop day and are unchanged: a sus
 after that day, Calgary time), the orders export and audit periods, and "added between" in the product search.
 `GET /admin/orders/new-paid?since=` takes back a moment the server itself gave.
 
+## The last day of a pre-order
+
+The admin types a pre-order's order-by day as a plain day. `product_metadata.order_by_date` is a `timestamptz`, so the
+database keeps it as 00:00 UTC on that day, and the day is the stored moment's date in UTC: what the storefront, the admin
+and the pre-order email print ("order by Dec 20").
+
+**"Order by Dec 20" means orders are taken until the end of Dec 20 in Calgary**, so they stop at midnight that night
+(06:00 UTC on Dec 21). One rule says so on each side:
+
+- the API: `src/common/order-by.ts` (`orderByClosesAt`, `orderByPassed`), used by the cart quote and so by checkout;
+- the storefront: `daysToOrderBy` in the website's `src/v3/storefront/nudges.ts` ("Last day to order"), and the admin's
+  preview of a product's status.
+
+Before this, the database and the API closed a pre-order at the stored moment itself: 00:00 UTC on Dec 20, which is 6 p.m.
+on Dec 19 in Calgary. So from 6 p.m. the evening before the day shown, and all through that day, the product page said
+"Pre-order closed" and the cart refused it, while the date printed still said Dec 20.
+
 ## Dates a buyer sees
 
 Everything staff see in the admin is shop time. For buyers the website's `docs/SHOP-TIME.md` lists each place: a time
