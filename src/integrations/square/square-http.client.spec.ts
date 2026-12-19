@@ -67,6 +67,26 @@ describe('SquareHttpClient', () => {
     });
   });
 
+  it("keeps Square's status, error category and code so a declined card can be told apart", async () => {
+    fetchMock.mockResolvedValue(
+      json(
+        {
+          errors: [
+            { category: 'PAYMENT_METHOD_ERROR', code: 'GENERIC_DECLINE', detail: 'Declined.' },
+          ],
+        },
+        402,
+      ),
+    );
+    await expect(client.request('/v2/payments', {})).rejects.toMatchObject({
+      message: 'Declined.',
+      status: 502,
+      httpStatus: 402,
+      category: 'PAYMENT_METHOD_ERROR',
+      squareCode: 'GENERIC_DECLINE',
+    });
+  });
+
   it('uses a generic message when Square gives no reason (even for a non-JSON reply)', async () => {
     fetchMock.mockResolvedValue(new Response('<html>bad gateway</html>', { status: 500 }));
     await expect(client.request('/v2/payments', {})).rejects.toMatchObject({
