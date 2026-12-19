@@ -8,6 +8,7 @@ import { ZONE_PROBE } from '../../common/shop-time.js';
 import { HealthService, SHOP_TIME_PROBE_MS } from './health.service.js';
 import { SquareFreshnessService } from '../square-sync/square-freshness.service.js';
 import { StuckPaymentsService } from '../payments/stuck-payments.service.js';
+import { CodeUsesCheckService } from '../discounts/code-uses-check.service.js';
 
 const REQUIRED = [
   'DATABASE_URL',
@@ -40,8 +41,16 @@ const TABLES_PRESENT = [
   'store_categories',
 ].map((name) => ({ name, present: true }));
 const migrations = { status: { state: 'ok' } } as unknown as MigrationService;
+/** Every code's count agrees with its orders. */
+const codeUses = () => new CodeUsesCheckService({ many: async () => [] } as unknown as Db);
 const healthOf = (db: Db) =>
-  new HealthService(db, migrations, new SquareFreshnessService(db), new StuckPaymentsService(db));
+  new HealthService(
+    db,
+    migrations,
+    new SquareFreshnessService(db),
+    new StuckPaymentsService(db),
+    codeUses(),
+  );
 
 beforeEach(() => {
   process.env.NODE_ENV = 'test';
@@ -260,6 +269,7 @@ describe('HealthService', () => {
         { status } as unknown as MigrationService,
         new SquareFreshnessService(db),
         new StuckPaymentsService(db),
+        codeUses(),
       ).report();
     };
 
