@@ -86,10 +86,9 @@ const communityBox = () =>
   `</tr></table>` +
   `</div>`;
 const COUNTRY_NAMES: Record<string, string> = { CA: 'Canada', US: 'United States' };
-/** Where a stop link lands: a small page on the API itself (works even if the website is down). */
 /** Which refund email: Cancel order's, a refund that completes the order's, or a part. */
 export type RefundEmailKind = 'cancelled' | 'full' | 'part';
-
+/** Where a stop link lands: a small page on the API itself (works even if the website is down). */
 export const api = () =>
   (publicApiUrl() ?? renderExternalUrl() ?? `http://localhost:${port()}`).replace(/\/$/, '');
 const productUrl = (p: StorefrontProductRow) => {
