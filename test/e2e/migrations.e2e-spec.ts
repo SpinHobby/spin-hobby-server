@@ -119,7 +119,7 @@ describe('migrations on start', () => {
     expect(errorLines()).toContainEqual(
       expect.stringContaining(
         'Migration 20991231000000_broken.sql FAILED and was rolled back. Applied and kept this start: 20991230000000_first.sql. ' +
-          'Not run: 20991231000000_broken.sql, 20991231000001_after.sql. The API is starting anyway',
+          'Not tried after it: 20991231000001_after.sql. The API is starting anyway',
       ),
     );
     await pglite.close();
@@ -222,7 +222,7 @@ describe('migrations on /health', () => {
         notRun: ['20991231000001_after.sql'],
       });
       expect(res.body.checks.migrations.warning).toContain(
-        'Migration 20991231000000_broken.sql FAILED and was rolled back; not run: 20991231000000_broken.sql, 20991231000001_after.sql.',
+        'Migration 20991231000000_broken.sql FAILED and was rolled back; not tried after it: 20991231000001_after.sql.',
       );
     } finally {
       await app.close();

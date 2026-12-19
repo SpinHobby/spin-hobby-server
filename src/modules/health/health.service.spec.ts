@@ -171,9 +171,36 @@ describe('HealthService', () => {
         failed: '20261218000100_broken.sql',
       });
       expect(check.warning).toContain(
-        'Migration 20261218000100_broken.sql FAILED and was rolled back; not run: 20261218000100_broken.sql, 20261218000200_after.sql.',
+        'Migration 20261218000100_broken.sql FAILED and was rolled back; not tried after it: 20261218000200_after.sql.',
       );
       expect(check.warning).toContain('Applied this start: 20261218000000_first.sql.');
+    });
+
+    it('names both the failed file and the skipped ones when a start has both, with one pointer to the docs', async () => {
+      const { ok, body } = await withStatus({
+        state: 'failed',
+        applied: [],
+        pending: ['20261218000100_broken.sql', '20261218000200_after.sql'],
+        failed: '20261218000100_broken.sql',
+        notRun: ['20261218000200_after.sql'],
+        skipped: ['20261216120000_a.sql'],
+        latest: '20261217000000',
+        message: '20261218000100_broken.sql: syntax error',
+      });
+      expect(ok).toBe(true);
+      const check = body.checks.migrations;
+      expect(check).toMatchObject({
+        ok: false,
+        state: 'failed',
+        skipped: ['20261216120000_a.sql'],
+      });
+      expect(check.warning).toContain(
+        'Migration 20261218000100_broken.sql FAILED and was rolled back; not tried after it: 20261218000200_after.sql.',
+      );
+      expect(check.warning).toContain('Applied this start: none.');
+      expect(check.warning).toContain('SKIPPED, never run automatically: 20261216120000_a.sql.');
+      expect(String(check.warning).match(/See CONTRIBUTING\.md/g)).toHaveLength(1);
+      expect(check.warning).toMatch(/See CONTRIBUTING\.md[^.]*\.$/);
     });
   });
 });
