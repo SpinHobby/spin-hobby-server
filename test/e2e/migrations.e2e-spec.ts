@@ -1,10 +1,13 @@
+import type { PGlite } from '@electric-sql/pglite';
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { Logger } from '@nestjs/common';
+import request from 'supertest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { Db } from '../../src/database/db.service.js';
 import { MigrationService } from '../../src/database/migrations/migration.service.js';
-import { createDatabase } from '../support/harness.js';
+import { createApp, createDatabase } from '../support/harness.js';
 
 const SOURCE = join(import.meta.dirname, '..', '..', 'supabase', 'migrations');
 const FILES = readdirSync(SOURCE)
@@ -22,8 +25,34 @@ async function productionLike(appliedCount: number) {
       [f.slice(0, 14), f.slice(15, -4)],
     );
   }
-  return { pglite, service: new MigrationService(new Db(driver)) };
+  return { pglite, driver, service: new MigrationService(new Db(driver)) };
 }
+
+/** A copy of the real migrations plus `extra` files, as MIGRATIONS_DIR. */
+function migrationsWith(extra: Record<string, string>) {
+  const dir = mkdtempSync(join(tmpdir(), 'mig-'));
+  for (const f of FILES) copyFileSync(join(SOURCE, f), join(dir, f));
+  for (const [file, sql] of Object.entries(extra)) writeFileSync(join(dir, file), sql);
+  process.env.MIGRATIONS_DIR = dir;
+}
+
+/** An older file merged after a newer one ran: a gap the runner must skip, loudly. */
+const GAP = '20261130235959_gap_table.sql';
+const NEWER = '20991231000002_newer.sql';
+
+const tableExists = async (pglite: PGlite, name: string) =>
+  (await pglite.query<{ t: string | null }>(`select to_regclass('public.${name}')::text as t`))
+    .rows[0].t !== null;
+
+let errors: MockInstance<Logger['error']>;
+const errorLines = (): string[] => errors.mock.calls.map((c) => String(c[0]));
+beforeEach(() => {
+  errors = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+});
+afterEach(() => {
+  errors.mockRestore();
+  process.env.MIGRATIONS_DIR = SOURCE;
+});
 
 describe('migrations on start', () => {
   it('applies only migrations newer than the recorded history, once', async () => {
@@ -48,31 +77,72 @@ describe('migrations on start', () => {
 
     const again = await service.run();
     expect(again).toMatchObject({ state: 'ok', applied: [], pending: [] });
+    // Nothing skipped or failed: the status has exactly the fields it always had, and no error is logged.
+    expect(first).toEqual({
+      state: 'ok',
+      applied: FILES.slice(2),
+      pending: [],
+      latest: FILES.at(-1)!.slice(0, 14),
+    });
+    expect(again).toEqual({
+      state: 'ok',
+      applied: [],
+      pending: [],
+      latest: FILES.at(-1)!.slice(0, 14),
+    });
+    expect(errors).not.toHaveBeenCalled();
     await pglite.close();
   });
 
   it('stops at a failing migration, keeps earlier ones, and reports it', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'mig-'));
-    for (const f of FILES) copyFileSync(join(SOURCE, f), join(dir, f));
-    writeFileSync(
-      join(dir, '20991231000000_broken.sql'),
-      'create table public.oops (id int); select * from public.does_not_exist;',
-    );
-    writeFileSync(
-      join(dir, '20991231000001_after.sql'),
-      'create table public.after_broken (id int);',
-    );
-    process.env.MIGRATIONS_DIR = dir;
+    migrationsWith({
+      '20991230000000_first.sql': 'create table public.before_broken (id int);',
+      '20991231000000_broken.sql':
+        'create table public.oops (id int); select * from public.does_not_exist;',
+      '20991231000001_after.sql': 'create table public.after_broken (id int);',
+    });
     const { pglite, service } = await productionLike(FILES.length);
     const res = await service.run();
     expect(res.state).toBe('failed');
     expect(res.message).toMatch(/^20991231000000_broken\.sql: .*does_not_exist/);
+    expect(res.applied).toEqual(['20991230000000_first.sql']);
     expect(res.pending).toEqual(['20991231000000_broken.sql', '20991231000001_after.sql']);
-    const oops = await pglite.query<{ t: string | null }>(
-      "select to_regclass('public.oops')::text as t",
+    expect(res.failed).toBe('20991231000000_broken.sql');
+    expect(res.notRun).toEqual(['20991231000001_after.sql']);
+    expect(await tableExists(pglite, 'before_broken')).toBe(true); // committed
+    expect(await tableExists(pglite, 'oops')).toBe(false); // the failed file was rolled back entirely
+    expect(await tableExists(pglite, 'after_broken')).toBe(false); // never attempted
+    const history = await pglite.query<{ version: string }>(
+      'select version from supabase_migrations.schema_migrations order by version desc limit 1',
     );
-    expect(oops.rows[0].t).toBeNull(); // the failed file was rolled back entirely
-    process.env.MIGRATIONS_DIR = SOURCE;
+    expect(history.rows[0].version).toBe('20991230000000');
+    expect(errorLines()).toContainEqual(
+      expect.stringContaining(
+        'Migration 20991231000000_broken.sql FAILED and was rolled back. Applied and kept this start: 20991230000000_first.sql. ' +
+          'Not tried after it: 20991231000001_after.sql. The API is starting anyway',
+      ),
+    );
+    await pglite.close();
+  });
+
+  it('skips an older file missing from the history, runs the newer one, and logs the skip as an error', async () => {
+    migrationsWith({
+      [GAP]: 'create table public.gap_table (id int);',
+      [NEWER]: 'create table public.newer_table (id int);',
+    });
+    const { pglite, service } = await productionLike(FILES.length);
+    const res = await service.run();
+    expect(res).toMatchObject({ state: 'gaps', applied: [NEWER], pending: [GAP], skipped: [GAP] });
+    expect(await tableExists(pglite, 'gap_table')).toBe(false); // still never run by itself
+    expect(await tableExists(pglite, 'newer_table')).toBe(true);
+    const line = errorLines().find((l) => l.includes('SKIPPED'));
+    expect(line).toContain(GAP);
+    expect(line).toContain('supabase db push --include-all --dry-run --remote=');
+    expect(line).toContain('Releasing branches with migrations');
+
+    const again = await service.run(); // the next start reports it again and still does not run it
+    expect(again).toMatchObject({ state: 'gaps', applied: [], skipped: [GAP] });
+    expect(await tableExists(pglite, 'gap_table')).toBe(false);
     await pglite.close();
   });
 
@@ -149,5 +219,74 @@ describe('20261218020000_order_shop_restocked_at', () => {
     const rows = await pglite.query('select shop_restocked_at from public.orders');
     expect(rows.rows).toEqual([{ shop_restocked_at: null }]);
     await pglite.close();
+  });
+});
+
+/** The whole API starting on such a database: it starts, and GET /health shows the problem without going 503. */
+describe('migrations on /health', () => {
+  const saved = { ...process.env };
+  afterEach(() => {
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+    Object.assign(process.env, saved);
+  });
+
+  async function boot(extra: Record<string, string>) {
+    migrationsWith(extra);
+    process.env.DATABASE_URL = 'postgresql://unused-in-tests'; // the test DB driver is injected; this switches the runner on
+    process.env.AUTH_DEV_LOGIN = 'true'; // no Supabase calls from the health checks
+    const { pglite, driver } = await productionLike(FILES.length);
+    const app = await createApp(driver);
+    return { pglite, app, http: request(app.getHttpServer()) };
+  }
+
+  it('shows skipped files as a not-ok migrations check while the shop stays up', async () => {
+    const { pglite, app, http } = await boot({
+      [GAP]: 'create table public.gap_table (id int);',
+      [NEWER]: 'create table public.newer_table (id int);',
+    });
+    try {
+      await http.get('/health/live').expect(200);
+      const res = await http.get('/health').expect(200);
+      expect(res.body.status).toBe('ok');
+      expect(res.body.checks.migrations).toMatchObject({
+        ok: false,
+        state: 'gaps',
+        applied: [NEWER],
+        skipped: [GAP],
+      });
+      expect(res.body.checks.migrations.warning).toContain(
+        `SKIPPED, never run automatically: ${GAP}`,
+      );
+      expect(errorLines().some((l) => l.includes('SKIPPED') && l.includes(GAP))).toBe(true);
+    } finally {
+      await app.close();
+      await pglite.close();
+    }
+  });
+
+  it('starts anyway after a failed migration and names what did and did not run', async () => {
+    const { pglite, app, http } = await boot({
+      '20991230000000_first.sql': 'create table public.before_broken (id int);',
+      '20991231000000_broken.sql': 'select * from public.does_not_exist;',
+      '20991231000001_after.sql': 'create table public.after_broken (id int);',
+    });
+    try {
+      await http.get('/health/live').expect(200); // the API started
+      await http.get('/products').expect(200); // and serves the shop on the schema it has
+      const res = await http.get('/health').expect(200);
+      expect(res.body.checks.migrations).toMatchObject({
+        ok: false,
+        state: 'failed',
+        applied: ['20991230000000_first.sql'],
+        failed: '20991231000000_broken.sql',
+        notRun: ['20991231000001_after.sql'],
+      });
+      expect(res.body.checks.migrations.warning).toContain(
+        'Migration 20991231000000_broken.sql FAILED and was rolled back; not tried after it: 20991231000001_after.sql.',
+      );
+    } finally {
+      await app.close();
+      await pglite.close();
+    }
   });
 });

@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Db } from '../../database/db.service.js';
-import type { MigrationService } from '../../database/migrations/migration.service.js';
+import type {
+  MigrationService,
+  MigrationStatus,
+} from '../../database/migrations/migration.service.js';
 import { ZONE_PROBE } from '../../common/shop-time.js';
 import { HealthService, SHOP_TIME_PROBE_MS } from './health.service.js';
 import { SquareFreshnessService } from '../square-sync/square-freshness.service.js';
@@ -247,5 +250,103 @@ describe('HealthService', () => {
     const { body } = await healthOf(fakeDb(down)).report();
     expect(body.shopTime.database).toEqual({ december2026: null, agrees: null });
     expect(body.shopTime.summary).toContain("The database's time-zone data could not be asked.");
+  });
+
+  describe('migrations check', () => {
+    const withStatus = (status: MigrationStatus) => {
+      const db = fakeDb();
+      return new HealthService(
+        db,
+        { status } as unknown as MigrationService,
+        new SquareFreshnessService(db),
+        new StuckPaymentsService(db),
+      ).report();
+    };
+
+    it('is unchanged when everything ran: no warning, the status as it is', async () => {
+      const status: MigrationStatus = {
+        state: 'ok',
+        applied: ['20261215120000_product_lists.sql'],
+        pending: [],
+        latest: '20261215120000',
+      };
+      const { ok, body } = await withStatus(status);
+      expect(ok).toBe(true);
+      expect(body.checks.migrations).toEqual({ ok: true, ...status });
+    });
+
+    it('is not ok and names the skipped files and the command, without failing readiness', async () => {
+      const { ok, body } = await withStatus({
+        state: 'gaps',
+        applied: ['20261217160600_order_alerts.sql'],
+        pending: ['20261216120000_a.sql', '20261216120100_b.sql'],
+        skipped: ['20261216120000_a.sql', '20261216120100_b.sql'],
+        latest: '20261217160600',
+        message: 'Older migrations not recorded in history (not run automatically): ...',
+      });
+      expect(ok).toBe(true); // the shop keeps serving
+      expect(body.status).toBe('ok');
+      const check = body.checks.migrations;
+      expect(check).toMatchObject({
+        ok: false,
+        state: 'gaps',
+        skipped: ['20261216120000_a.sql', '20261216120100_b.sql'],
+      });
+      expect(check.warning).toContain(
+        'SKIPPED, never run automatically: 20261216120000_a.sql, 20261216120100_b.sql',
+      );
+      expect(check.warning).toContain('supabase db push --include-all');
+      expect(check.warning).toContain('Releasing branches with migrations');
+    });
+
+    it('is not ok and names the failed file and what did and did not run, without failing readiness', async () => {
+      const { ok, body } = await withStatus({
+        state: 'failed',
+        applied: ['20261218000000_first.sql'],
+        pending: ['20261218000100_broken.sql', '20261218000200_after.sql'],
+        failed: '20261218000100_broken.sql',
+        notRun: ['20261218000200_after.sql'],
+        latest: '20261215120000',
+        message: '20261218000100_broken.sql: relation "x" does not exist',
+      });
+      expect(ok).toBe(true);
+      const check = body.checks.migrations;
+      expect(check).toMatchObject({
+        ok: false,
+        state: 'failed',
+        failed: '20261218000100_broken.sql',
+      });
+      expect(check.warning).toContain(
+        'Migration 20261218000100_broken.sql FAILED and was rolled back; not tried after it: 20261218000200_after.sql.',
+      );
+      expect(check.warning).toContain('Applied this start: 20261218000000_first.sql.');
+    });
+
+    it('names both the failed file and the skipped ones when a start has both, with one pointer to the docs', async () => {
+      const { ok, body } = await withStatus({
+        state: 'failed',
+        applied: [],
+        pending: ['20261218000100_broken.sql', '20261218000200_after.sql'],
+        failed: '20261218000100_broken.sql',
+        notRun: ['20261218000200_after.sql'],
+        skipped: ['20261216120000_a.sql'],
+        latest: '20261217000000',
+        message: '20261218000100_broken.sql: syntax error',
+      });
+      expect(ok).toBe(true);
+      const check = body.checks.migrations;
+      expect(check).toMatchObject({
+        ok: false,
+        state: 'failed',
+        skipped: ['20261216120000_a.sql'],
+      });
+      expect(check.warning).toContain(
+        'Migration 20261218000100_broken.sql FAILED and was rolled back; not tried after it: 20261218000200_after.sql.',
+      );
+      expect(check.warning).toContain('Applied this start: none.');
+      expect(check.warning).toContain('SKIPPED, never run automatically: 20261216120000_a.sql.');
+      expect(String(check.warning).match(/See CONTRIBUTING\.md/g)).toHaveLength(1);
+      expect(check.warning).toMatch(/See CONTRIBUTING\.md[^.]*\.$/);
+    });
   });
 });
