@@ -63,6 +63,12 @@ describe('buyerEvents', () => {
     ).toEqual(['created', 'paid']);
   });
 
+  it('shows no cancelled step for a checkout staff cancelled that was then paid late', () => {
+    expect(
+      steps([event('created', 1), event('cancelled', 2, { by: 'staff-1' }), event('paid', 3)]),
+    ).toEqual(['created', 'paid']);
+  });
+
   it("keeps staff's cancel of a paid order", () => {
     expect(
       steps([event('created', 1), event('paid', 2), event('cancelled', 3, { by: 'x' })]),

@@ -35,7 +35,8 @@ export const CHECKOUT_CANCEL_REASONS: readonly string[] = [
 /**
  * An order's history as its buyer may read it: only BUYER_EVENT_TYPES, a checkout's cancel reason shown as one 'cancelled' step,
  * no actor, and no data except a refund's amount. A checkout that was cancelled and then paid late (markPaid honours a payment
- * that still lands) shows no cancelled step: the order went ahead.
+ * that still lands) shows no cancelled step, whether the cancel was a checkout reason or staff's plain 'cancelled': the order went
+ * ahead. A cancel after the payment stays.
  */
 export function buyerEvents(events: OrderEventRow[]): OrderEventRow[] {
   const paidAt = events
@@ -49,7 +50,7 @@ export function buyerEvents(events: OrderEventRow[]): OrderEventRow[] {
     if (!reason && !BUYER_EVENT_TYPES.includes(e.event_type)) continue;
     const type = reason ? 'cancelled' : e.event_type;
     if (type === 'cancelled') {
-      if (cancelShown || (reason && Date.parse(e.created_at) <= paidAt)) continue;
+      if (cancelShown || Date.parse(e.created_at) <= paidAt) continue;
       cancelShown = true;
     }
     out.push({
