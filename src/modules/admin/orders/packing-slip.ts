@@ -9,7 +9,12 @@ export type PackingSlipOrder = Pick<OrderRow, 'id'> &
   Partial<
     Pick<
       OrderRow,
-      'created_at' | 'shipping_method' | 'shipping_carrier' | 'shipping_service' | 'billing_address'
+      | 'created_at'
+      | 'status'
+      | 'shipping_method'
+      | 'shipping_carrier'
+      | 'shipping_service'
+      | 'billing_address'
     >
   > &
   OrderDeliveryColumns & {
@@ -18,6 +23,8 @@ export type PackingSlipOrder = Pick<OrderRow, 'id'> &
     /** The order's stage and its label (order-stage.ts), as the Orders screen shows it. */
     stage?: OrderStage;
     stage_label?: string;
+    /** Refunded so far (REFUND_TOTALS_AS_JSON): a checkout let go before payment was never charged, so nothing was refunded. */
+    refunded_cents?: number | string | null;
   };
 
 /** Stages where nothing should go in a box: the slip says so at the top. */
@@ -26,6 +33,11 @@ const NOT_TO_PACK: Partial<Record<OrderStage, string>> = {
   refunded: 'Refunded: do not pack or hand over.',
   pending: 'Not paid: do not pack yet.',
 };
+
+/** A checkout cancelled before it was paid (status 'cancelled', nothing refunded): no money was taken, so none went back. */
+const NOT_PAID_CANCELLED = 'Cancelled before payment: do not pack.';
+const unpaidCancel = (order: PackingSlipOrder) =>
+  order.status === 'cancelled' && !(Number(order.refunded_cents ?? 0) > 0);
 
 /** The countries the shop ships to, by name: a US parcel's slip says so in full. */
 const COUNTRY_NAMES: Record<string, string> = { CA: 'Canada', US: 'United States' };
@@ -76,7 +88,7 @@ function slipSection(order: PackingSlipOrder) {
   ]
     .filter(Boolean)
     .join(' · ');
-  const stop = order.stage && NOT_TO_PACK[order.stage];
+  const stop = unpaidCancel(order) ? NOT_PAID_CANCELLED : order.stage && NOT_TO_PACK[order.stage];
   const warning = stop ? `<p class="stop"><strong>${escape(stop)}</strong></p>` : '';
   const gift = order.gift_hide_prices
     ? `<p class="gift"><strong>Gift order:</strong> leave the receipt and anything priced out of the box.</p>`
