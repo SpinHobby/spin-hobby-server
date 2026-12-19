@@ -85,7 +85,7 @@ function slipSection(order: PackingSlipOrder) {
 export function packingSlipsHtml(orders: PackingSlipOrder[]) {
   const title =
     orders.length === 1 ? `Packing slip #${orders[0].id}` : `Packing slips (${orders.length})`;
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>@page{margin:16mm}body{font:14px system-ui;margin:32px;color:#171a2b}@media print{body{margin:0}}.slip{break-after:page}.slip:last-child{break-after:auto}h1{margin:0 0 8px}.facts{margin:0 0 20px;color:#555}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #ddd;text-align:left}.gift{padding:8px 12px;border:2px solid #171a2b;border-radius:8px}.note{margin:24px 0 0;padding:12px 16px;border:1px dashed #999;border-radius:8px}.note p{margin:6px 0 0}.thanks{margin:24px 0 0}</style></head><body>${orders.map(slipSection).join('')}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>@page{margin:16mm}body{font:14px system-ui;margin:32px;color:#171a2b}.slip{break-after:page}.slip:last-child{break-after:auto}@media screen{.slip+.slip{margin-top:40px;padding-top:32px;border-top:2px dashed #999}}@media print{body{margin:0}}h1{margin:0 0 8px}.facts{margin:0 0 20px;color:#555}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #ddd;text-align:left}.gift{padding:8px 12px;border:2px solid #171a2b;border-radius:8px}.note{margin:24px 0 0;padding:12px 16px;border:1px dashed #999;border-radius:8px}.note p{margin:6px 0 0}.thanks{margin:24px 0 0}</style></head><body>${orders.map(slipSection).join('')}</body></html>`;
 }
 
 /** One order's printable packing slip. */
