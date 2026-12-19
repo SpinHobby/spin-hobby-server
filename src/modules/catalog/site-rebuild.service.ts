@@ -3,15 +3,26 @@ import { isTest, siteBuildHookUrl, siteRebuildMinHours } from '../../config/app.
 import { Db } from '../../database/db.service.js';
 import { liveSaleFingerprint } from '../sales/live-sales.js';
 
-/** How often to look for changes. A rebuild still waits for SITE_REBUILD_MIN_HOURS since the last one. */
+/** How often to look for changes. A rebuild still waits for SITE_REBUILD_MIN_HOURS since the last one (unless a sale started or ended). */
 const CHECK_MINUTES = 30;
+
+/**
+ * Whether a sale event started, ended or was edited between two fingerprints. The feed and the product pages then show a
+ * price the checkout no longer (or not yet) charges, so the rebuild goes ahead without waiting SITE_REBUILD_MIN_HOURS. A
+ * covered product changing during a sale does not count: that waits like any other product change.
+ */
+export function saleStartedOrEnded(before: string | null | undefined, after: string): boolean {
+  const liveSales = (fingerprint: string | null | undefined) =>
+    (fingerprint ?? '').split('|')[1]?.split('.')[0] ?? '';
+  return liveSales(before) !== liveSales(after);
+}
 
 /**
  * Keeps the website's search-engine pages current. The sitemap, the Google Shopping feed and the page per product are written
  * when the website is built, so a product added in Square doesn't reach Google until the next build. This asks Netlify for one
  * (its build hook, SITE_BUILD_HOOK_URL) when what shoppers can see has changed: a product added, removed, renamed, repriced,
- * re-photographed or changing between in stock, sold out and pre-order. At most once every SITE_REBUILD_MIN_HOURS. Off without
- * the hook.
+ * re-photographed or changing between in stock, sold out and pre-order. At most once every SITE_REBUILD_MIN_HOURS, except when a
+ * sale event starts or ends (saleStartedOrEnded). Off without the hook.
  */
 @Injectable()
 export class SiteRebuildService implements OnModuleInit, OnModuleDestroy {
@@ -43,7 +54,8 @@ export class SiteRebuildService implements OnModuleInit, OnModuleDestroy {
          from public.storefront_products`,
     );
     // a sale event starting or ending changes the prices shown, though no product changed
-    return (row?.fingerprint ?? '') + liveSaleFingerprint();
+    const sales = liveSaleFingerprint();
+    return (row?.fingerprint ?? '') + (sales ? `|${sales}` : '');
   }
 
   /** Asks Netlify for a rebuild if the products changed since the last one asked for and it has been long enough. */
@@ -56,7 +68,11 @@ export class SiteRebuildService implements OnModuleInit, OnModuleDestroy {
     );
     if (last?.fingerprint === fingerprint) return 'unchanged';
     const wait = siteRebuildMinHours() * 3_600_000;
-    if (last?.requested_at && now.getTime() - new Date(last.requested_at).getTime() < wait)
+    if (
+      last?.requested_at &&
+      now.getTime() - new Date(last.requested_at).getTime() < wait &&
+      !saleStartedOrEnded(last.fingerprint, fingerprint)
+    )
       return 'waiting';
     const res = await fetch(hook, {
       method: 'POST',
