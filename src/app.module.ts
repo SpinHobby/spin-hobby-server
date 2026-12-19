@@ -17,6 +17,7 @@ import { AuthModule } from './modules/auth/auth.module.js';
 import { CashierModule } from './modules/cashier/cashier.module.js';
 import { CatalogModule } from './modules/catalog/catalog.module.js';
 import { CheckoutModule } from './modules/checkout/checkout.module.js';
+import { GleamshelfUpdatesModule } from './modules/gleamshelf-updates/gleamshelf-updates.module.js';
 import { GlossaryModule } from './modules/glossary/glossary.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { OpsModule } from './modules/ops/ops.module.js';
@@ -53,6 +54,7 @@ import { NotesModule } from './modules/notes/notes.module.js';
     CatalogModule,
     CheckoutModule,
     EbayModule,
+    GleamshelfUpdatesModule,
     GlossaryModule,
     HealthModule,
     OpsModule,

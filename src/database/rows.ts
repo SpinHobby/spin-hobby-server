@@ -154,6 +154,12 @@ export interface ProductMetadataRow {
   series_id: string | null;
   character: string | null;
   manufacturer: string | null;
+  /** The product line ("Relax Time", "Luminasta"): the range the maker sells it in. */
+  product_line?: string | null;
+  /** What kind of product it is ("Prize Figure", "Plush", "Keychain"). */
+  product_type?: string | null;
+  /** The version its box names ("Flower Dress", "SUMMER ver."). */
+  product_version?: string | null;
   jan_code: string | null;
   compare_at_cents: number | null;
   max_per_customer: number | null;
@@ -185,6 +191,50 @@ export interface InventorySnapshotRow {
   updated_at: string;
 }
 
+/** A product's 3D model as the `storefront_products` view gives it: the file's address, never the file. */
+export interface StorefrontModel {
+  url: string;
+  kind: 'box' | 'scan' | 'ai';
+  /** The sentence shown with the model, saying what it is. */
+  label: string;
+  /** The item's real height; null when not known. */
+  heightMm: number | null;
+  posterUrl: string | null;
+}
+
+/** A product's 3D model, set by staff (`product_models`). */
+export interface ProductModelRow {
+  square_item_id: string;
+  model_url: string;
+  kind: 'box' | 'scan' | 'ai';
+  label: string;
+  height_mm: number | null;
+  poster_url: string | null;
+  hidden: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/** A saved product list (`product_lists`): a catalogue for a consignment partner. */
+export interface ProductListRow {
+  id: string;
+  name: string;
+  /** The partner the list is for ("Oomomo Calgary"); '' when not set. */
+  partner: string;
+  /** The partner's cost as a share of the selling price, in percent (65 = 65%). */
+  share_percent: number;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One variation picked for a saved product list, in list order. */
+export interface ProductListItemRow {
+  list_id: string;
+  variation_id: string;
+  position: number;
+}
+
 /** A row of the `storefront_products` view: what the public shop shows for one catalog item. */
 export interface StorefrontProductRow {
   id: string;
@@ -203,6 +253,14 @@ export interface StorefrontProductRow {
   photo_frames?: Record<string, { x: number; y: number; zoom: number }>;
   /** The maker (brand), for search engines. */
   manufacturer?: string | null;
+  /** The product line ("Relax Time", "Luminasta"). */
+  product_line?: string | null;
+  /** What kind of product it is ("Prize Figure", "Plush", "Keychain"). */
+  product_type?: string | null;
+  /** The version its box names ("Flower Dress", "SUMMER ver."). */
+  product_version?: string | null;
+  /** Its 3D model, when it has one that is not hidden (product_models; built by the view with these camelCase keys). */
+  model?: StorefrontModel | null;
   price_cents: number;
   compare_at_cents: number | null;
   currency: string;
@@ -226,6 +284,15 @@ export interface HeroSlideRow {
   subheading: string | null;
   image_url: string | null;
   link_url: string | null;
+  /** The small tag above the headline ("Pre-orders"). */
+  label: string | null;
+  button_text: string | null;
+  /** The ad shows from here to there; null is "no limit" on that side. */
+  starts_at: string | null;
+  ends_at: string | null;
+  /** What shows behind the words: product photos, the one photo in `image_url`, or the products in `product_ids`. */
+  backdrop: 'products' | 'photo' | 'chosen';
+  product_ids: string[];
   sort_order: number;
   is_visible: boolean;
   created_at: string;

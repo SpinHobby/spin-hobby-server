@@ -3,6 +3,12 @@ import { AppError } from '../../common/errors.js';
 import { likePattern } from '../../common/validation/rules.js';
 import { Db } from '../../database/db.service.js';
 import type { HeroSlideRow, StoreEventRow, StorefrontProductRow } from '../../database/rows.js';
+import {
+  BACKDROP_PHOTOS,
+  MAX_ADS,
+  dealBackdrops,
+  type Backdrop,
+} from '../admin/homepage/banner.js';
 import type { ProductQuery } from './dto/product-query.dto.js';
 import { FRONT_PAGE_SLOTS } from './front-page.js';
 import { publicProduct } from './product.mapper.js';
@@ -45,7 +51,7 @@ export const GROUPS: Record<string, { status?: string[]; sale?: boolean; pattern
 // Everything a shopper might type to find a product, as one text, so a search's words can match across fields.
 // Folded like the search words (lower case, no accents, punctuation as spaces): see foldSearch in search.ts.
 const SEARCH_TEXT =
-  searchableSql(`concat_ws(' ', name, series, character, manufacturer, jan_code, category,
+  searchableSql(`concat_ws(' ', name, series, character, manufacturer, product_line, product_type, product_version, jan_code, category,
   (select path from cat_paths where cat_paths.id = sp.category_id))`);
 /** How many products, and how many series or categories, the search box offers while typing. */
 const SUGGEST_PRODUCTS = 6;
@@ -84,6 +90,63 @@ const POPULARITY_JOINS = `left join interest pi on pi.product_id = sp.id
 const POPULARITY_SCORE =
   'coalesce(pi.points, 0) + coalesce(ps.points, 0) + coalesce(pss.points, 0)';
 
+/**
+ * The weekly ranking. Most of the shop is one of a kind, so a sale usually means that item is gone: what a sale says is that its
+ * series sells. So sales are counted for the series (or, for a product with no series, its character; with neither, it stands alone),
+ * each series takes one place, shown by something a shopper can buy now, and anything that cannot be bought comes after every
+ * product that can. Order: sales of the series in the last 7 days, then in the last RANKING_FALLBACK_DAYS (so a quiet week still
+ * has a list), then the best `sales_stats.rank` of any product in it (the older per-product ranking, where one is set).
+ */
+const RANKING_WEEK_DAYS = 7;
+const RANKING_FALLBACK_DAYS = 60;
+/** How many places /products/ranking can page through. */
+export const RANKING_MAX = 60;
+/** The home page's weekly ranking: how many places it shows. */
+const HOME_RANKING = 5;
+/**
+ * The group a product's sales count for: its series, else its character, else the product alone (never its shop category: unrelated
+ * products in one category would pool their sales).
+ */
+const rankingGroup = (series: string, character: string, id: string) =>
+  `case when nullif(btrim(${series}), '') is not null then 's:' || lower(btrim(${series}))
+        when nullif(btrim(${character}), '') is not null then 'c:' || lower(btrim(${character}))
+        else 'i:' || ${id} end`;
+const RANKING_SQL = `with sold as (
+  select ${rankingGroup('m.series', 'm.character', 'p.square_item_id')} as grp,
+         oi.square_item_id as id,
+         coalesce(sum(oi.quantity) filter (where o.paid_at > now() - interval '${RANKING_WEEK_DAYS} days'), 0)::int as week,
+         sum(oi.quantity)::int as recent
+    from public.order_items oi
+    join public.orders o on o.id = oi.order_id
+    join public.catalog_products p on p.square_item_id = oi.square_item_id
+    left join public.product_metadata m on m.square_item_id = p.square_item_id
+   where o.paid_at > now() - interval '${RANKING_FALLBACK_DAYS} days'
+     and o.status in ('paid', 'preorder_reserved', 'fulfilled', 'shipped')
+   group by 1, 2
+), groups as (
+  select grp, sum(week)::int as week, sum(recent)::int as recent from sold group by grp
+), items as (
+  select sp.*, ${rankingGroup('sp.series', 'sp.character', 'sp.id')} as grp,
+         sp.status in ('in', 'low', 'pre') as buyable,
+         coalesce(s.week, 0) as own_week
+    from public.storefront_products sp
+    left join sold s on s.id = sp.id
+   -- a product without a price is never shown on the shop, here neither
+   where sp.price_cents > 0
+), best as (
+  select grp, min(rank) as best_rank from items where rank is not null group by grp
+), picked as (
+  -- one product per group: one that can be bought, the one that sold this week, the best ranked, the newest
+  select distinct on (i.grp) i.* from items i
+   where exists (select 1 from groups g where g.grp = i.grp) or exists (select 1 from best b where b.grp = i.grp)
+   order by i.grp, i.buyable desc, i.own_week desc, i.rank asc nulls last, i.created_at desc, i.id
+)
+select p.* from picked p
+  left join groups g on g.grp = p.grp
+  left join best b on b.grp = p.grp
+ order by p.buyable desc, coalesce(g.week, 0) desc, coalesce(g.recent, 0) desc, b.best_rank asc nulls last, p.id
+ limit $1`;
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Full "Parent › Child" path for every shop category, so filters can match a whole branch.
@@ -107,6 +170,12 @@ function defaultSlides(freeShippingDollars: number) {
     subheading,
     image_url: null,
     link_url: null,
+    label: null,
+    button_text: null,
+    starts_at: null,
+    ends_at: null,
+    backdrop: 'products' as const,
+    product_ids: [] as string[],
     sort_order: i,
     is_visible: true,
     is_default: true,
@@ -345,7 +414,7 @@ export class CatalogService {
   private async words(): Promise<Set<string>> {
     if (!this.vocab || Date.now() - this.vocab.at > VOCAB_TTL_MS) {
       const rows = await this.db.many<{ text: string }>(
-        `select concat_ws(' ', name, series, character, manufacturer, category) as text from public.storefront_products`,
+        `select concat_ws(' ', name, series, character, manufacturer, product_line, product_type, product_version, category) as text from public.storefront_products`,
       );
       this.vocab = {
         words: vocabulary([...rows.map((r) => r.text), ...(await this.synonyms()).terms.keys()]),
@@ -436,51 +505,179 @@ export class CatalogService {
   }
 
   async homepage() {
-    const [slides, featured, preorders, ranking, newInStock, events, categories, settings, promo] =
-      await Promise.all([
-        this.db.many<HeroSlideRow>(
-          'select * from public.hero_slides where is_visible order by sort_order, created_at',
-        ),
-        this.db.many<StorefrontProductRow>(
-          `select * from public.storefront_products where is_featured order by sort_order, id limit ${FRONT_PAGE_SLOTS}`,
-        ),
-        this.db.many<StorefrontProductRow>(
-          "select * from public.storefront_products where status = 'pre' order by order_by_date asc nulls last, id limit 12",
-        ),
-        this.db.many<StorefrontProductRow>(
-          'select * from public.storefront_products where rank is not null order by rank, id limit 5',
-        ),
-        this.db.many<StorefrontProductRow>(
-          "select * from public.storefront_products where status in ('in','low') order by created_at desc, id limit 5",
-        ),
-        this.db.many<StoreEventRow>(
-          'select * from public.store_events where is_visible order by sort_order, created_at',
-        ),
-        this.categories(),
-        this.db.one<{ free_shipping_threshold_cents: number }>(
-          'select free_shipping_threshold_cents from public.store_settings where id = true',
-        ),
-        this.db.one<{ closing_soon: number; max_discount: number }>(
-          `select count(*) filter (where status = 'pre' and order_by_date between now() - interval '1 day' and now() + interval '30 days')::int as closing_soon,
+    const [
+      slides,
+      featured,
+      preorders,
+      ranking,
+      newInStock,
+      events,
+      categories,
+      settings,
+      promo,
+      sold,
+      series,
+    ] = await Promise.all([
+      this.db.many<HeroSlideRow>(
+        `select * from public.hero_slides
+            where is_visible and (starts_at is null or starts_at <= now()) and (ends_at is null or ends_at > now())
+            order by sort_order, created_at limit ${MAX_ADS}`,
+      ),
+      this.db.many<StorefrontProductRow>(
+        `select * from public.storefront_products where is_featured order by sort_order, id limit ${FRONT_PAGE_SLOTS}`,
+      ),
+      this.db.many<StorefrontProductRow>(
+        "select * from public.storefront_products where status = 'pre' order by order_by_date asc nulls last, id limit 12",
+      ),
+      this.ranking(HOME_RANKING),
+      this.db.many<StorefrontProductRow>(
+        "select * from public.storefront_products where status in ('in','low') order by created_at desc, id limit 5",
+      ),
+      this.db.many<StoreEventRow>(
+        'select * from public.store_events where is_visible order by sort_order, created_at',
+      ),
+      this.categories(),
+      this.db.one<{ free_shipping_threshold_cents: number }>(
+        'select free_shipping_threshold_cents from public.store_settings where id = true',
+      ),
+      this.db.one<{ closing_soon: number; max_discount: number }>(
+        `select count(*) filter (where status = 'pre' and order_by_date between now() - interval '1 day' and now() + interval '30 days')::int as closing_soon,
                 coalesce(max(round((1 - price_cents::numeric / compare_at_cents) * 100)) filter (where compare_at_cents > price_cents), 0)::int as max_discount
            from public.storefront_products`,
-        ),
-      ]);
+      ),
+      // what sold lately, with a photo: proof the shop sells, and where a shopper can ask for another (POST /requests)
+      this.db.many<StorefrontProductRow>(
+        "select * from public.storefront_products where status = 'out' and cardinality(images) > 0 order by updated_at desc, id limit 12",
+      ),
+      this.topSeries(),
+    ]);
     const free = Number(settings?.free_shipping_threshold_cents ?? 7500) / 100;
+    // Until staff add their own, the storefront shows these welcome slides and convention list.
+    const ads: (HeroSlideRow | ReturnType<typeof defaultSlides>[number])[] = slides.length
+      ? slides
+      : defaultSlides(free);
     return {
       success: true as const,
-      // Until staff add their own, the storefront shows these welcome slides and convention list.
-      slides: slides.length ? slides : defaultSlides(free),
+      slides: await this.withBackdrops(ads),
       featuredItems: featured.map(publicProduct),
       preorders: preorders.map(publicProduct),
-      ranking: ranking.map(publicProduct),
+      ranking,
       newInStock: newInStock.map(publicProduct),
+      recentlySold: sold.map(publicProduct),
+      // "Shop by series": the series with the most to buy now, each with a photo of its newest product
+      topSeries: series,
       events: events.length ? events : DEFAULT_EVENTS,
       categories,
       // Numbers for the two promo cards beside the hero.
       promos: { closingSoon: promo?.closing_soon ?? 0, maxDiscountPct: promo?.max_discount ?? 0 },
       freeShippingThresholdCents: Math.round(free * 100),
     };
+  }
+
+  /**
+   * The weekly ranking, best first (see RANKING_SQL): one product per series, buyable ones first. Each product's `rank` is its place
+   * in this list, so the number shown beside it matches the order.
+   */
+  async ranking(limit: number) {
+    const rows = await this.db.many<StorefrontProductRow>(RANKING_SQL, [
+      Math.min(Math.max(limit, 0), RANKING_MAX),
+    ]);
+    return rows.map((row, i) => publicProduct({ ...row, rank: i + 1 }));
+  }
+
+  /**
+   * The series with the most products a shopper can buy now (at least two, with a photo), most first: the name, how many, and the
+   * newest product's first photo with where the face is in it, for the home page's "Shop by series" tiles.
+   */
+  private async topSeries() {
+    const rows = await this.db.many<{
+      series: string;
+      count: number;
+      product_id: string;
+      image: string;
+      cutout: boolean;
+    }>(
+      `select series, count(*)::int as count,
+              (array_agg(id order by created_at desc, id))[1] as product_id,
+              (array_agg(images[1] order by created_at desc, id))[1] as image,
+              (array_agg(coalesce(images[1] = any(cutout_images), false) order by created_at desc, id))[1] as cutout
+         from public.storefront_products
+        where series is not null and btrim(series) <> '' and status in ('in','low','pre') and cardinality(images) > 0
+        group by series having count(*) >= 2
+        order by count(*) desc, series limit 12`,
+    );
+    const points = rows.length
+      ? await this.db.many<{
+          square_item_id: string;
+          image_url: string;
+          x: number;
+          y: number;
+          zoom: number;
+        }>(
+          'select square_item_id, image_url, x, y, zoom from public.photo_focus where square_item_id = any($1::text[])',
+          [rows.map((r) => r.product_id)],
+        )
+      : [];
+    return rows.map((r) => {
+      const point = points.find(
+        (f) => f.square_item_id === r.product_id && f.image_url === r.image,
+      );
+      return {
+        name: r.series,
+        count: r.count,
+        productId: r.product_id,
+        image: r.image,
+        cutout: r.cutout,
+        focus: point ? { x: point.x, y: point.y, zoom: point.zoom } : null,
+      };
+    });
+  }
+
+  /** Adds to each banner ad the products whose photos show behind it (`products`; none for an ad with its own photo). */
+  private async withBackdrops<A extends { backdrop: Backdrop; product_ids: string[] }>(ads: A[]) {
+    const picked = [
+      ...new Set(ads.flatMap((ad) => (ad.backdrop === 'chosen' ? ad.product_ids : []))),
+    ];
+    const wanted = ads.filter((ad) => ad.backdrop !== 'photo').length * BACKDROP_PHOTOS;
+    const [chosen, pool] = await Promise.all([
+      picked.length
+        ? this.db.many<StorefrontProductRow>(
+            'select * from public.storefront_products where id = any($1::text[]) and cardinality(images) > 0',
+            [picked],
+          )
+        : [],
+      wanted
+        ? this.db.many<StorefrontProductRow>(
+            `select * from public.storefront_products where status in ('in','low','pre') and cardinality(images) > 0
+              order by created_at desc, id limit $1`,
+            [wanted],
+          )
+        : [],
+    ]);
+    // a banner picture is framed on the face: each product carries the focus points an admin set for its photos (photo_focus)
+    const shown = [...chosen, ...pool];
+    const points = shown.length
+      ? await this.db.many<{
+          square_item_id: string;
+          image_url: string;
+          x: number;
+          y: number;
+          zoom: number;
+        }>(
+          'select square_item_id, image_url, x, y, zoom from public.photo_focus where square_item_id = any($1::text[])',
+          [shown.map((p) => p.id)],
+        )
+      : [];
+    const focusOf = (id: string) =>
+      Object.fromEntries(
+        points
+          .filter((r) => r.square_item_id === id)
+          .map((r) => [r.image_url, { x: r.x, y: r.y, zoom: r.zoom }]),
+      );
+    const withFocus = (p: StorefrontProductRow) => ({ ...publicProduct(p), focus: focusOf(p.id) });
+    const byId = new Map(chosen.map((p) => [p.id, withFocus(p)]));
+    const dealt = dealBackdrops(ads, byId, pool.map(withFocus));
+    return ads.map((ad, i) => ({ ...ad, products: dealt[i] }));
   }
 
   /** The spellings of a series whose address form is `slug` ("Re:Zero" and "Re: Zero" are both `re-zero`). */

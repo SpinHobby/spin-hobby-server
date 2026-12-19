@@ -5,6 +5,11 @@ export const resendApiKey = () => env('RESEND_API_KEY');
 export const fromEmail = () => env('FROM_EMAIL');
 /** Where shoppers' replies go (and the address in every email's footer): the shop's public support address. */
 export const supportEmail = () => env('SUPPORT_EMAIL') || 'info@spinhobby.com';
+/**
+ * The shop's mailing address, shown at the foot of every email a shopper opted in to (Canada's anti-spam law asks for one). Unset, the
+ * footer says only "Canada": set SHOP_MAILING_ADDRESS before sending marketing email.
+ */
+export const shopMailingAddress = () => env('SHOP_MAILING_ADDRESS');
 
 /**
  * Where email goes:
@@ -39,3 +44,24 @@ export const resendMonthlyLimit = () => Math.max(0, envNumber('RESEND_MONTHLY_LI
 /** How often waiting emails are tried again (minutes; 0 = never, e.g. tests). */
 export const emailQueueIntervalMinutes = () =>
   Math.max(0, envNumber('EMAIL_QUEUE_INTERVAL_MINUTES', 10));
+
+/**
+ * Days after an order ships before its shopper is asked for a review (default 10: long enough to arrive in Canada or the US);
+ * 0 turns the request off. Set with REVIEW_REQUEST_DAYS.
+ */
+export const reviewRequestDays = () => Math.max(0, envNumber('REVIEW_REQUEST_DAYS', 10));
+
+/**
+ * The win-back email ("New since your last order"): a marketing email, so it is off unless WIN_BACK is `on` (or `true`/`1`), and even
+ * then only once SHOP_MAILING_ADDRESS is set.
+ */
+export const winBackOn = () =>
+  ['on', 'true', '1', 'yes'].includes((env('WIN_BACK') ?? '').toLowerCase());
+/**
+ * Days since a shopper's last order before the win-back email (default 90). Never under 30, so a typo cannot write to someone who
+ * ordered last week. Set with WIN_BACK_DAYS.
+ */
+export const winBackDays = () => {
+  const days = envNumber('WIN_BACK_DAYS', 90);
+  return Number.isFinite(days) ? Math.max(30, Math.round(days)) : 90;
+};

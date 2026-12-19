@@ -45,6 +45,25 @@ export class CreateManualProductDto {
   @OptionalText(120)
   series: string | null = null;
 
+  /** The maker (Good Smile Company, Banpresto...). */
+  @OptionalText(120)
+  manufacturer: string | null = null;
+
+  /** The product line ("Relax Time", "Luminasta"). */
+  @OptionalText(120)
+  productLine: string | null = null;
+
+  /** What kind of product it is ("Prize Figure", "Plush", "Keychain"). */
+  @OptionalText(60)
+  productType: string | null = null;
+
+  /** The character's name alone ("Rem"), and the version on the box ("Flower Dress"). */
+  @OptionalText(120)
+  character: string | null = null;
+
+  @OptionalText(80)
+  version: string | null = null;
+
   @OptionalText(20)
   janCode: string | null = null;
 

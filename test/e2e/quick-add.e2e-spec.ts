@@ -14,7 +14,7 @@ const PHOTO = (n: number) =>
 const JAN = '4901234567894';
 
 /** Stands in for Square and our photo storage. `name` is what Square reports back for the new item. */
-const fakes = (copy: { name?: string; images?: string[]; upc?: string } = {}) =>
+const fakes = (copy: { name?: string; images?: string[]; upc?: string; stock?: string } = {}) =>
   mockFetch({
     'https://proj.supabase.co/storage/v1/object/public/product-images/': () =>
       new Response(Buffer.from('not-really-a-photo'), {
@@ -64,7 +64,7 @@ const fakes = (copy: { name?: string; images?: string[]; upc?: string } = {}) =>
       objects: [{ id: 'SQCAT', type: 'CATEGORY', category_data: { name: 'Figures' } }],
     }),
     '/v2/inventory/counts/batch-retrieve': () => ({
-      counts: [{ catalog_object_id: 'SQ_QA_V', quantity: '3' }],
+      counts: [{ catalog_object_id: 'SQ_QA_V', quantity: copy.stock ?? '3' }],
     }),
   });
 
@@ -77,7 +77,7 @@ const spies = () => ({
   photos: vi
     .spyOn(square, 'attachPhotos')
     .mockImplementation((_i, _n, buffers) => Promise.resolve(buffers.length)),
-  stock: vi.spyOn(square, 'setInitialInventoryCount').mockResolvedValue(undefined),
+  stock: vi.spyOn(square, 'setInitialInventoryCount').mockResolvedValue(null),
   remove: vi.spyOn(square, 'deleteItem').mockResolvedValue(undefined),
 });
 const restore = (s: ReturnType<typeof spies>, net: { restore: () => void }) => {
@@ -102,7 +102,19 @@ describe('add a product straight into Square', () => {
     const s = spies();
     const net = fakes();
     try {
-      const res = await http.post('/admin/products/quick-add').set(as).send(body()).expect(200);
+      const res = await http
+        .post('/admin/products/quick-add')
+        .set(as)
+        .send(
+          body({
+            manufacturer: 'Banpresto',
+            productLine: 'Relax Time',
+            productType: 'Prize Figure',
+            character: 'Rem',
+            version: 'Flower Dress',
+          }),
+        )
+        .expect(200);
       expect(res.body).toMatchObject({ success: true, product: { id: 'SQ_QA', photos: 2 } });
       expect(s.create).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -127,9 +139,67 @@ describe('add a product straight into Square', () => {
         janCode: JAN,
         stockCount: 3,
         photoSource: 'square',
+        manufacturer: 'Banpresto',
+        productLine: 'Relax Time',
       });
       const shop = (await http.get('/products?ids=SQ_QA')).body.items;
       expect(shop.map((p: { id: string }) => p.id)).toEqual(['SQ_QA']);
+      // the product's page has them
+      expect((await http.get('/square/catalog/SQ_QA').expect(200)).body.item).toMatchObject({
+        manufacturer: 'Banpresto',
+        productLine: 'Relax Time',
+        productType: 'Prize Figure',
+        character: 'Rem',
+        version: 'Flower Dress',
+      });
+      // collectors search for the line
+      const found = (await http.get('/products?q=relax%20time')).body.items;
+      expect(found.map((p: { id: string }) => p.id)).toContain('SQ_QA');
+      // the product editor changes or clears it
+      await http
+        .patch('/admin/products/SQ_QA')
+        .set(as)
+        .send({ product_line: 'Relax Time Vol. 2' })
+        .expect(200);
+      expect((await http.get('/admin/catalog?q=SQ_QA').set(as)).body.items[0].productLine).toBe(
+        'Relax Time Vol. 2',
+      );
+      // and the product type the same way
+      await http
+        .patch('/admin/products/SQ_QA')
+        .set(as)
+        .send({ product_type: 'Scale Figure' })
+        .expect(200);
+      expect((await http.get('/admin/catalog?q=SQ_QA').set(as)).body.items[0].productType).toBe(
+        'Scale Figure',
+      );
+      await http
+        .patch('/admin/products/SQ_QA')
+        .set(as)
+        .send({ product_type: 'x'.repeat(61) })
+        .expect(400);
+      // and the version its box names, beside the character
+      await http
+        .patch('/admin/products/SQ_QA')
+        .set(as)
+        .send({ product_version: 'SUMMER ver.', character: 'Rem' })
+        .expect(200);
+      expect((await http.get('/admin/catalog?q=SQ_QA').set(as)).body.items[0]).toMatchObject({
+        character: 'Rem',
+        version: 'SUMMER ver.',
+      });
+      expect((await http.get('/square/catalog/SQ_QA').expect(200)).body.item.version).toBe(
+        'SUMMER ver.',
+      );
+      await http
+        .patch('/admin/products/SQ_QA')
+        .set(as)
+        .send({ product_version: 'x'.repeat(81) })
+        .expect(400);
+      await http.patch('/admin/products/SQ_QA').set(as).send({ product_line: '' }).expect(200);
+      expect(
+        (await http.get('/admin/catalog?q=SQ_QA').set(as)).body.items[0].productLine,
+      ).toBeNull();
       // The temporary uploads are removed from our storage; the photos live in Square now.
       const deletes = net.calls.filter((c) => c.url.endsWith('/storage/v1/object/product-images'));
       expect(deletes).toHaveLength(1);
@@ -208,6 +278,33 @@ describe('add a product straight into Square', () => {
       .set(as)
       .send(body({ name: '' }))
       .expect(400);
+  });
+});
+
+describe('the stock of a new product', () => {
+  it('keeps the count Square confirmed when set, though reading it back straight after still shows 0 (the live admin, 2026-11-19)', async () => {
+    const s = spies();
+    s.stock.mockResolvedValue(3);
+    const net = fakes({ stock: '0' });
+    try {
+      await http.post('/admin/products/quick-add').set(as).send(body()).expect(200);
+      const listed = (await http.get('/admin/catalog?q=SQ_QA').set(as).expect(200)).body.items[0];
+      expect(listed).toMatchObject({ id: 'SQ_QA', stockCount: 3 });
+    } finally {
+      restore(s, net);
+    }
+  });
+
+  it('undoes the new item when Square counted a different stock than entered', async () => {
+    const s = spies();
+    s.stock.mockResolvedValue(2);
+    const net = fakes();
+    try {
+      const res = await http.post('/admin/products/quick-add').set(as).send(body()).expect(502);
+      expect(res.body.error).toMatch(/Square counted 2 in stock, not 3\. Nothing was added/);
+    } finally {
+      restore(s, net);
+    }
   });
 });
 
