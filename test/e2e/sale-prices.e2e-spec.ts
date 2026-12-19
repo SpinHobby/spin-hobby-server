@@ -56,6 +56,8 @@ const QUERIES: { query: string; min?: number; max?: number; sale?: boolean }[] =
   { query: 'max=80&sort=price_asc', max: 8000 },
   { query: 'min=20&sort=price_desc', min: 2000 },
   { query: 'q=under%20%2430', max: 3000 },
+  { query: 'q=over%2030%20dollars', min: 3000 },
+  { query: 'q=%2420%20to%20%2460', min: 2000, max: 6000 },
   { query: 'group=sale&sort=price_asc', sale: true },
   { query: 'sort=price_asc' },
   { query: 'sort=price_desc' },
@@ -167,6 +169,17 @@ describe('sale prices: filters, sorts and price ranges', () => {
     expect((await list('sort=price_desc')).items.at(-1)?.id).toBe('BDG1');
     // and cheap enough now to be offered as a cart add-on (at most $30.00)
     expect(await addOns()).toContain('PRZ1');
+    // the shop's away reply (no Gleamshelf computer answering) quotes the price it sells at now
+    const reply = (
+      await http
+        .post('/assistant/ask')
+        .send({ question: 'Do you have the Miku prize figure?' })
+        .expect(200)
+    ).body;
+    expect(reply.by).toBe('shop');
+    expect(reply.answer).toContain('Miku Prize Figure ($23.40, in stock)');
+    expect(reply.answer).not.toContain('$39');
+    expect(reply.products).toEqual([expect.objectContaining({ id: 'PRZ1', price: '$23.40' })]);
   });
 
   it('holds when the exclusions are off and a hand-picked sale overlaps an all-shop one', async () => {
