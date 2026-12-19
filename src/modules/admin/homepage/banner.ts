@@ -1,5 +1,5 @@
 import { AppError } from '../../../common/errors.js';
-import { shopMomentIso } from '../../../common/shop-moment.js';
+import { type MomentEdge, shopMomentIso } from '../../../common/shop-moment.js';
 
 /** The most ads the banner holds. More than this and the late ones are never seen. */
 export const MAX_ADS = 10;
@@ -26,10 +26,14 @@ export function pickedProducts(value: unknown): string[] {
   return ids;
 }
 
-/** A date and time, or null for "no limit". */
-export function optionalMoment(value: unknown, field: string): string | null {
+/** A date and time, or null for "no limit". `edge` 'end': a date alone runs to the end of that day (common/shop-moment.ts). */
+export function optionalMoment(
+  value: unknown,
+  field: string,
+  edge: MomentEdge = 'start',
+): string | null {
   if (value === null || value === undefined || value === '') return null;
-  return shopMomentIso(value, `${field} must be a date.`); // without a zone: shop time (common/shop-moment.ts)
+  return shopMomentIso(value, `${field} must be a date.`, edge); // without a zone: shop time (common/shop-moment.ts)
 }
 
 /** Whether an ad shows at `now`: switched on, and inside its dates. */

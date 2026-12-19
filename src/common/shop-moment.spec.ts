@@ -22,6 +22,20 @@ describe('a moment sent by a client', () => {
     expect(iso('2026-12-26')).toBe('2026-12-26T06:00:00.000Z');
   });
 
+  it('reads a date alone sent as an end as the midnight that ends the day, so the last day is kept', () => {
+    const end = (v: string) => readShopMoment(v, 'end')?.toISOString() ?? null;
+    expect(end('2026-12-24')).toBe('2026-12-25T06:00:00.000Z');
+    expect(end('2026-12-31')).toBe('2027-01-01T06:00:00.000Z'); // into the next month and year
+    expect(end('2026-02-28')).toBe('2026-03-01T07:00:00.000Z'); // UTC-7 before 2026-03-08
+    // a time is a time, start or end; an exact ISO time is kept as sent
+    expect(end('2026-12-24T18:00')).toBe('2026-12-25T00:00:00.000Z');
+    expect(end('2026-12-24T00:00:00Z')).toBe('2026-12-24T00:00:00.000Z');
+    expect(readShopMoment('2026-02-30', 'end')).toBeNull();
+    expect(shopMomentIso('2026-12-24', 'endsAt must be a date.', 'end')).toBe(
+      '2026-12-25T06:00:00.000Z',
+    );
+  });
+
   it('refuses what it cannot read without guessing a zone', () => {
     for (const bad of [
       '',

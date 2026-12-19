@@ -81,7 +81,7 @@ export class ProductRuleDto {
 
   @Rule((v) => {
     if (v == null || v === '') return null;
-    return shopMomentIso(v, 'endsAt must be a date.'); // without a zone: shop time (common/shop-moment.ts)
+    return shopMomentIso(v, 'endsAt must be a date.', 'end'); // without a zone: shop time (common/shop-moment.ts)
   })
   endsAt: string | null = null;
 
