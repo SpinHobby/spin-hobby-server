@@ -55,13 +55,13 @@ const later = <T>(value: T, ms = 30) => new Promise<T>((r) => setTimeout(() => r
 /** Square and Resend: `charge` answers the payment call, `list` the payments listed for the recovery check. */
 const square = (options: {
   charge?: (init: RequestInit | undefined) => unknown;
-  list?: (init: RequestInit | undefined) => unknown;
+  list?: (init: RequestInit | undefined, url: string) => unknown;
 }) =>
   mockFetch({
     '/v2/orders': () => ({ order: { id: `SQ-${unique()}` } }),
-    '/v2/payments': (init) =>
+    '/v2/payments': (init, url) =>
       init?.method === 'GET'
-        ? (options.list?.(init) ?? { payments: [] })
+        ? (options.list?.(init, url) ?? { payments: [] })
         : (options.charge ?? hang)(init),
     'api.resend.com': () => ({ id: `e-${unique()}` }),
   });
@@ -367,6 +367,94 @@ describe('the payment check', () => {
     expect(await warnings(item)).toEqual([expect.objectContaining({ code: 'OUT_OF_STOCK' })]);
   });
 
+  it('finds a payment Square took on an earlier attempt, after a retry moved the charge time', async () => {
+    const item = await oneOff();
+    const orderId = await lostSquareCharge(item);
+    await pglite.query(
+      "update public.orders set created_at = now() - interval '15 minutes' where id = $1",
+      [orderId],
+    );
+    // the first attempt reached Square 14 minutes ago; a retry for the same order started 6 minutes ago and was not answered either
+    await chargedAgo(orderId, 6);
+    const payment = {
+      ...(await squarePayment(orderId)),
+      created_at: new Date(Date.now() - 14 * 60_000).toISOString(),
+    };
+    // Square lists only the payments made inside the window asked for
+    const mock = square({
+      list: (_init, url) => {
+        const q = new URL(url).searchParams;
+        const at = Date.parse(payment.created_at);
+        return at >= Date.parse(q.get('begin_time')!) && at <= Date.parse(q.get('end_time')!)
+          ? { payments: [payment] }
+          : { payments: [] };
+      },
+    });
+    try {
+      expect(await recovery.run()).toEqual({ checked: 1, recovered: 1, released: 0, unknown: 0 });
+      await alertsDone();
+      expect((await order(orderId)).status).toBe('paid');
+      expect(await stockOf(item)).toBe(0);
+      expect((await events(orderId)).map((e) => e.event_type)).not.toContain('payment_failed');
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('leaves the order alone when another attempt to charge it starts while Square is being asked', async () => {
+    const item = await oneOff();
+    const orderId = await lostSquareCharge(item);
+    await chargedAgo(orderId, 6);
+    const mock = square({
+      // Square holds nothing yet, but a retry for the same order begins while the check waits for that answer
+      list: async () => {
+        await chargedAgo(orderId, 0);
+        return { payments: [] };
+      },
+    });
+    try {
+      expect(await recovery.run()).toEqual({ checked: 1, recovered: 0, released: 0, unknown: 1 });
+      expect((await order(orderId)).status).toBe('pending');
+      expect(await warnings(item)).toEqual([expect.objectContaining({ code: 'OUT_OF_STOCK' })]);
+      expect((await events(orderId)).map((e) => e.event_type)).toEqual(['created']);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('lets every waiting order take its turn: one that keeps needing a person is asked about after a newer one', async () => {
+    const stuckId = await lostSquareCharge(await oneOff());
+    const newerId = await lostSquareCharge(await oneOff());
+    await pglite.query(
+      "update public.orders set created_at = now() - interval '20 minutes' where id = $1",
+      [stuckId],
+    );
+    await chargedAgo(stuckId, 6);
+    // Square took a different amount for the older order: it needs a person, and stays due
+    const odd = await squarePayment(stuckId);
+    odd.amount_money.amount += 100;
+    const begins: number[] = [];
+    const mock = square({
+      list: (_init, url) => {
+        begins.push(Date.parse(new URL(url).searchParams.get('begin_time')!));
+        return { payments: [odd] };
+      },
+    });
+    try {
+      expect(await recovery.run()).toEqual({ checked: 1, recovered: 0, released: 0, unknown: 1 });
+      expect((await order(stuckId)).provider_metadata.payment_asked_at).toBeTruthy();
+      // the newer order falls due: it is asked about first, though the older one has the lower id
+      await chargedAgo(newerId, 6);
+      expect(await recovery.run()).toEqual({ checked: 2, recovered: 0, released: 1, unknown: 1 });
+      expect(begins[1]).toBeGreaterThan(Date.now() - 15 * 60_000); // the newer order's window
+      expect(begins[2]).toBeLessThan(Date.now() - 20 * 60_000); // then the older one's
+      expect((await order(stuckId)).status).toBe('pending');
+      expect((await order(newerId)).status).toBe('cancelled');
+    } finally {
+      mock.restore();
+    }
+  });
+
   it('never records a payment for a different amount: the order waits for a person', async () => {
     const orderId = await lostSquareCharge(await oneOff());
     await chargedAgo(orderId, 6);
@@ -498,7 +586,36 @@ describe("the provider's payment webhook", () => {
     }
   });
 
-  it('leaves a charge that is still running to its own answer, and ignores payments that are not complete', async () => {
+  it('records the payment at once while the charge’s own answer is still on its way: one paid order, one receipt', async () => {
+    const item = await oneOff();
+    const { orderId } = (await intent(item)).body;
+    const mock = square({
+      // Square takes the money and sends its webhook before the charge's own answer reaches the shop
+      charge: async () => {
+        const payment = await squarePayment(orderId, 'COMPLETED', `PAY-EARLY-${unique()}`);
+        await squareWebhook(payment);
+        expect((await order(orderId)).status).toBe('paid');
+        return { payment };
+      },
+    });
+    try {
+      const res = await pay(orderId).expect(200);
+      expect(res.body.status).toBe('paid');
+      await alertsDone();
+      const history = await events(orderId);
+      expect(history.filter((e) => e.event_type === 'paid')).toHaveLength(1);
+      expect(history.find((e) => e.event_type === 'payment_recovered')?.data).toMatchObject({
+        via: 'square_webhook',
+      });
+      expect(emails(mock).filter((to) => to === BUYER)).toHaveLength(1);
+      expect(emails(mock).filter((to) => to !== BUYER)).toHaveLength(1);
+      expect(await stockOf(item)).toBe(0);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('ignores payments that are not complete', async () => {
     const mock = square({});
     try {
       const { orderId } = (await intent(await oneOff())).body;
@@ -507,8 +624,8 @@ describe("the provider's payment webhook", () => {
            provider_metadata = provider_metadata || jsonb_build_object('capture_started_at', now()) where id = $1`,
         [orderId],
       );
-      await squareWebhook(await squarePayment(orderId));
       await squareWebhook(await squarePayment(orderId, 'APPROVED'));
+      await squareWebhook(await squarePayment(orderId, 'FAILED'));
       expect((await order(orderId)).status).toBe('pending');
     } finally {
       mock.restore();
@@ -596,6 +713,29 @@ describe('PayPal', () => {
       expect(await warnings(item)).toEqual([]);
     } finally {
       mock.restore();
+    }
+  });
+
+  it('leaves an order PayPal took and then refunded, in full or in part, for a person: never back on sale', async () => {
+    for (const status of ['PARTIALLY_REFUNDED', 'REFUNDED']) {
+      const item = await oneOff();
+      const mock = paypal((id) => ({
+        id,
+        status: 'COMPLETED',
+        purchase_units: [{ payments: { captures: [capture(`CAP-${id}`, 2500, status)] } }],
+      }));
+      try {
+        const { orderId } = await lostCapture(item);
+        expect(await recovery.run()).toEqual({ checked: 1, recovered: 0, released: 0, unknown: 1 });
+        expect((await order(orderId)).status).toBe('pending');
+        expect(await warnings(item)).toEqual([expect.objectContaining({ code: 'OUT_OF_STOCK' })]);
+      } finally {
+        mock.restore();
+      }
+      // the next case starts with no other charge waiting
+      await pglite.query(
+        "update public.orders set status = 'cancelled', provider_metadata = provider_metadata || '{\"payment_checked_at\": \"2026-01-01T00:00:00Z\"}' where status = 'pending'",
+      );
     }
   });
 
