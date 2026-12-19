@@ -67,8 +67,8 @@ const providers = () =>
 let fake = providers();
 afterAll(() => fake.restore());
 
-/** Buys one new product as the signed-in shopper, shipped or picked up, paid through PayPal; the order's number. */
-async function buy(delivery: 'ship' | 'pickup' = 'ship') {
+/** Buys one new product as the signed-in shopper, shipped or picked up, paid through PayPal unless `pay` is false; the order's number. */
+async function buy(delivery: 'ship' | 'pickup' = 'ship', pay = true) {
   const variationId = await product();
   const intent = await http
     .post('/checkout/intent')
@@ -86,7 +86,11 @@ async function buy(delivery: 'ship' | 'pickup' = 'ship') {
       shipping: { ...address, phone: '+1 403-555-0100' },
     })
     .expect(200);
-  await http.post('/paypal/capture').send({ paypalOrderId: intent.body.paypalOrderId }).expect(200);
+  if (pay)
+    await http
+      .post('/paypal/capture')
+      .send({ paypalOrderId: intent.body.paypalOrderId })
+      .expect(200);
   return intent.body.orderId as number;
 }
 
@@ -220,6 +224,25 @@ describe('a cancelled order', () => {
     // and the endpoints agree with the missing buttons
     await post(`/admin/orders/${id}/refund`).expect(400);
     await post(`/admin/orders/${id}/ship`, { trackingNumber: 'X1', carrier: 'UPS' }).expect(400);
+  });
+});
+
+describe('a checkout let go before payment', () => {
+  it('reads Cancelled with nothing refunded, and its slip says it was never paid, not refunded', async () => {
+    const id = await buy('ship', false);
+    expect(await detail(id)).toMatchObject({ status: 'pending', stage: 'pending' });
+    await post(`/admin/orders/${id}/cancel`, { requestKey: `stage-test-letgo-${id}` }).expect(200);
+    // the drawer words its callout from these: status 'cancelled' with nothing refunded is "Cancelled before payment"
+    expect(await detail(id)).toMatchObject({
+      status: 'cancelled',
+      stage: 'cancelled',
+      stage_label: 'Cancelled',
+      refunded_cents: 0,
+      actions: [],
+    });
+    const html = await slip(id);
+    expect(html).toContain('Cancelled before payment: do not pack.');
+    expect(html).not.toContain('refunded');
   });
 });
 
