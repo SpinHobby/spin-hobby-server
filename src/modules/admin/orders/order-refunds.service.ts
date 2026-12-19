@@ -3,7 +3,7 @@ import { inventoryEvents } from '../../../common/inventory-events.js';
 import { AppError, errorText, notFound } from '../../../common/errors.js';
 import { Db, type Queryable } from '../../../database/db.service.js';
 import type { OrderRow } from '../../../database/rows.js';
-import { EmailService } from '../../../integrations/email/email.service.js';
+import { EmailService, type RefundEmailKind } from '../../../integrations/email/email.service.js';
 import { PayPalClient } from '../../../integrations/paypal/paypal.client.js';
 import { SquareCatalogClient } from '../../../integrations/square/square-catalog.client.js';
 import {
@@ -55,7 +55,10 @@ interface RefundRow {
   cancel: boolean;
   request_key: string | null;
 }
-type Order = OrderRow & { restocked_at: string | null; shop_restocked_at: string | null };
+type Order = OrderRow & {
+  restocked_at: string | null;
+  shop_restocked_at: string | null;
+};
 interface SquareLine {
   square_variation_id: string;
   quantity: number;
@@ -174,7 +177,10 @@ export class OrderRefundsService {
           'A payment for this order is in progress. Try again in a few minutes.',
           409,
         );
-      if (first) await this.log.write(adminId, 'order.cancelled', String(orderId), { paid: false });
+      if (first)
+        await this.log.write(adminId, 'order.cancelled', String(orderId), {
+          paid: false,
+        });
       return {
         status: 'cancelled',
         customerEmailed: false,
@@ -203,7 +209,10 @@ export class OrderRefundsService {
     const { first, refundedCents } = await this.complete(adminId, order, refund);
     const { restocked, restockError } = refund.restock
       ? await this.putBack(adminId, order)
-      : { restocked: await this.isRestocked(order.id), restockError: undefined };
+      : {
+          restocked: await this.isRestocked(order.id),
+          restockError: undefined,
+        };
     // the buyer hears about every refund once, an earlier one finished by this request included
     const customerEmailed = first ? await this.emailBuyer(order, refund, refundedCents) : false;
     if (earlier)
@@ -244,7 +253,13 @@ export class OrderRefundsService {
         : undefined;
       if (same?.status === 'failed')
         throw new AppError('The payment provider refused this refund. Nothing was refunded.', 409);
-      if (same) return { order, refund: same, replay: same.status === 'completed', earlier: false };
+      if (same)
+        return {
+          order,
+          refund: same,
+          replay: same.status === 'completed',
+          earlier: false,
+        };
       const pending = refunds.find((r) => r.status === 'pending');
       if (pending) {
         // the same press sent twice without a key (a double click) is this refund; anything else is told about it afterwards
@@ -349,8 +364,14 @@ export class OrderRefundsService {
       );
     if (order.restocked_at) return { status: order.status, restocked: true, replayed: true };
     const { restocked, restockError } = await this.putBack(adminId, order);
-    await this.log.write(adminId, 'order.restocked', String(orderId), { restocked });
-    return { status: order.status, restocked, ...(restockError ? { restockError } : {}) };
+    await this.log.write(adminId, 'order.restocked', String(orderId), {
+      restocked,
+    });
+    return {
+      status: order.status,
+      restocked,
+      ...(restockError ? { restockError } : {}),
+    };
   }
 
   /**
@@ -456,7 +477,10 @@ export class OrderRefundsService {
       tx,
     );
     if (marked) {
-      const items = await this.db.many<{ square_variation_id: string; quantity: number }>(
+      const items = await this.db.many<{
+        square_variation_id: string;
+        quantity: number;
+      }>(
         'select square_variation_id, sum(quantity)::int as quantity from public.order_items where order_id = $1 group by 1 order by 1',
         [orderId],
         tx,
@@ -540,8 +564,8 @@ export class OrderRefundsService {
   }
 
   /**
-   * The existing refund email; a mail problem never undoes the refund. It says "cancelled and refunded in full" when this refund
-   * cancels the order or completes its refund, and "we've refunded $X" for a part.
+   * The existing refund email; a mail problem never undoes the refund. Cancel order's says "cancelled and refunded" (as its dialog
+   * promises), a refund that completes the order's says "refunded in full", and a part "we've refunded $X"; each with the amount.
    */
   private async emailBuyer(
     order: Order,
@@ -549,15 +573,19 @@ export class OrderRefundsService {
     refundedCents: number,
   ): Promise<boolean> {
     if (!order.billing_email || !this.email.configured) return false;
-    const full = refund.cancel || refundedCents >= Number(order.total_cents);
+    const kind: RefundEmailKind = refund.cancel
+      ? 'cancelled'
+      : refundedCents >= Number(order.total_cents)
+        ? 'full'
+        : 'part';
+    const cents = kind === 'part' ? refund.amount_cents : refundedCents;
+    const subject = {
+      cancelled: `Your Spin Hobby order #${order.id} has been cancelled and refunded (${money(cents)})`,
+      full: `Your Spin Hobby order #${order.id} has been refunded (${money(cents)})`,
+      part: `A refund of ${money(cents)} on your Spin Hobby order #${order.id}`,
+    }[kind];
     return this.email
-      .send(
-        order.billing_email,
-        full
-          ? `Your Spin Hobby order #${order.id} has been refunded`
-          : `A refund on your Spin Hobby order #${order.id}`,
-        this.email.refundedHtml(order.id, full ? refundedCents : refund.amount_cents, full),
-      )
+      .send(order.billing_email, subject, this.email.refundedHtml(order.id, cents, kind))
       .catch((e) => {
         this.logger.warn(`Refund email for #${order.id} failed: ${e}`);
         return false;

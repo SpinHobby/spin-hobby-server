@@ -193,8 +193,11 @@ describe('admin', () => {
       });
       const refundMail = paypal.calls.find((c) => c.url.includes('api.resend.com'))!.body;
       expect(refundMail.to).toEqual(['fan@example.com']);
-      expect(refundMail.subject).toBe(`Your Spin Hobby order #${order.id} has been refunded`);
+      expect(refundMail.subject).toBe(
+        `Your Spin Hobby order #${order.id} has been refunded ($${(order.total_cents / 100).toFixed(2)})`,
+      );
       expect(refundMail.html).toContain('refunded in full');
+      expect(refundMail.html).not.toContain('cancelled'); // it had shipped: refunded, not cancelled
       expect(
         paypal.calls.find((c) => c.url.includes('/captures/CAP-1/refund'))!.body.amount.value,
       ).toBe((order.total_cents / 100).toFixed(2));
