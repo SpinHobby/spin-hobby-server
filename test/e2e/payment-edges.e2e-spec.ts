@@ -151,7 +151,7 @@ const unavailable = () => new Response('{}', { status: 503 });
  */
 const square = (
   options: {
-    charge?: () => unknown;
+    charge?: (init: RequestInit | undefined) => unknown;
     list?: () => unknown;
     orderState?: () => unknown;
     cancel?: () => unknown;
@@ -175,7 +175,7 @@ const square = (
     '/v2/payments': (init) =>
       init?.method === 'GET'
         ? (options.list?.() ?? { payments: [] })
-        : (options.charge ?? completed)(),
+        : (options.charge ?? completed)(init),
     'api.resend.com': () => ({ id: `e-${unique()}` }),
   });
   return {
@@ -276,7 +276,7 @@ describe('a retry after a charge that never reached Square', () => {
     await squareCount(item, '0');
     const mock = square({ list: () => new Response('{}', { status: 500 }) });
     try {
-      const res = await pay(id).expect(409);
+      const res = await pay(id).expect(504); // the same status as "couldn't confirm your payment in time"
       expect(res.body.code).toBe('PAYMENT_UNCONFIRMED');
       expect(res.body.error).toContain("Please don't pay again yet");
       expect(mock.charges()).toHaveLength(0);
@@ -284,6 +284,73 @@ describe('a retry after a charge that never reached Square', () => {
       mock.restore();
     }
     expect((await order(id)).status).toBe('pending');
+  });
+
+  it('records that Square answered the failed attempt, so its "no payment" can be trusted at once', async () => {
+    const item = await oneOff();
+    const id = await failedFirstCharge(item);
+    const meta = (await order(id)).provider_metadata;
+    expect(meta.capture_answered_for).toBe(meta.capture_started_at);
+  });
+
+  it('keeps the hold while a timed-out attempt is under a minute old (Square may not list it yet), then lets it go', async () => {
+    const item = await oneOff();
+    // Square never answers within the time limit
+    const hang = square({
+      charge: (init) =>
+        new Promise((_, reject) =>
+          init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason as Error)),
+        ),
+    });
+    let id: number;
+    try {
+      id = (await intent(item)).body.orderId;
+      expect((await pay(id).expect(504)).body.code).toBe('PAYMENT_UNCONFIRMED');
+    } finally {
+      hang.restore();
+    }
+    expect((await order(id)).provider_metadata.capture_answered_for).toBeUndefined();
+    await squareCount(item, '0');
+    const mock = square();
+    try {
+      // Square lists nothing yet, but the attempt timed out moments ago: it may still be landing
+      const early = await pay(id).expect(504);
+      expect(early.body.code).toBe('PAYMENT_UNCONFIRMED');
+      expect((await order(id)).status).toBe('pending');
+      // a minute on, an empty list is certain: the order goes as sold out, still with nothing charged
+      await chargedAgo(id, 2);
+      const late = await pay(id).expect(409);
+      expect(late.body.code).toBe('ORDER_EXPIRED');
+      expect(mock.lists()).toHaveLength(2);
+      expect(mock.charges()).toHaveLength(0);
+    } finally {
+      mock.restore();
+    }
+    expect((await order(id)).status).toBe('cancelled');
+  });
+
+  it('answers a retry that lost a race from where the order is now', async () => {
+    const orders = shop.app.get(OrdersService);
+    const item = await oneOff();
+    const id = await failedFirstCharge(item);
+    await squareCount(item, '0');
+    const row = async () =>
+      (await pglite.query<any>('select * from public.orders where id = $1', [id])).rows[0];
+    // a newer attempt to charge it started while Square was being asked: still checking, the order is not touched
+    await expect(
+      orders.assertCapturable(await row(), async () => {
+        await chargedAgo(id, 1);
+        return 'none';
+      }),
+    ).rejects.toMatchObject({ status: 504, code: 'PAYMENT_UNCONFIRMED' });
+    expect((await order(id)).status).toBe('pending');
+    // the other request cancelled it meanwhile: sold out, with nothing charged
+    await expect(
+      orders.assertCapturable(await row(), async () => {
+        await pglite.query("update public.orders set status = 'cancelled' where id = $1", [id]);
+        return 'none';
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'ORDER_EXPIRED' });
   });
 
   it('cancels a test-payment retry whose item sold in person: no money ever moved', async () => {

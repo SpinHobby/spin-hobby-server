@@ -1,10 +1,14 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { AppUser } from '../auth/auth.service.js';
 import type { QuoteInput } from '../orders/quote.service.js';
-import { AppError } from '../../common/errors.js';
+import { AppError, errorText } from '../../common/errors.js';
 import { Db } from '../../database/db.service.js';
 import type { OrderItemRow, OrderRow } from '../../database/rows.js';
-import { OrdersService, type OrderDetails } from '../orders/orders.service.js';
+import {
+  OrdersService,
+  type ChargeAtProvider,
+  type OrderDetails,
+} from '../orders/orders.service.js';
 import { PayPalClient } from '../../integrations/paypal/paypal.client.js';
 import { paypalCaptureRefused, paypalResultRefused } from './paypal-refusal.js';
 import { PaymentRecoveryService } from './payment-recovery.service.js';
@@ -56,6 +60,9 @@ const unconfirmed = (provider: 'Square' | 'PayPal') =>
     'PAYMENT_UNCONFIRMED',
   );
 
+/** How old an attempt to charge must be before Square's payment list saying "no payment for it" is trusted (askProvider). */
+export const SQUARE_LIST_SETTLED_MS = 60_000;
+
 /** Talks to PayPal and Square on behalf of an order; OrdersService records what happened. */
 @Injectable()
 export class PaymentsService {
@@ -71,9 +78,22 @@ export class PaymentsService {
     private readonly squareOrders: SquareOrderCloser,
   ) {}
 
-  /** For a retry whose stock no longer fits (OrdersService.assertCapturable): does the provider already hold this order's money? */
+  /**
+   * For a retry whose stock no longer fits (OrdersService.assertCapturable): does the provider already hold this order's money?
+   * Square's payment list can lag behind a charge it is still working on (an attempt that timed out moments ago), so its "no payment"
+   * is only taken as certain once the attempt is SQUARE_LIST_SETTLED_MS old, or when Square itself answered that attempt with an
+   * error (noteAnsweredFailure); before that the order keeps its hold. PayPal's answer is a lookup of the order itself, not a list.
+   */
   private askProvider(order: OrderRow) {
-    return () => this.recovery.chargeAtProvider(order);
+    return async (): Promise<ChargeAtProvider> => {
+      const answer = await this.recovery.chargeAtProvider(order);
+      if (answer !== 'none' || order.provider !== 'square') return answer;
+      const meta = order.provider_metadata ?? {};
+      const startedAt = meta.capture_started_at;
+      if (typeof startedAt === 'string' && meta.capture_answered_for === startedAt) return 'none';
+      const age = Date.now() - new Date(String(startedAt)).getTime();
+      return age >= SQUARE_LIST_SETTLED_MS ? 'none' : 'unknown';
+    };
   }
 
   /**
@@ -209,7 +229,7 @@ export class PaymentsService {
       await this.orders.releaseBeforeCapture(order.id, { reason: 'square_order_failed' });
       throw error;
     }
-    await this.orders.beginCapture(order.id);
+    const startedAt = await this.orders.beginCapture(order.id);
     // Double charges are impossible because one order has exactly one payment key, spin-hobby-payment-{orderId}, whatever happens:
     //  - a retry of the same order (a double click, a timeout tried again) returns Square's first answer instead of charging again;
     //  - a declined order is cancelled below, so trying again means a new checkout, a new order and so a new key; the old order can
@@ -234,7 +254,14 @@ export class PaymentsService {
       );
     } catch (error) {
       if (error instanceof ProviderTimeoutError) throw unconfirmed('Square');
-      if (!squareDeclined(error)) throw error;
+      if (!squareDeclined(error)) {
+        // Square answered (a 5xx, a conflict): it is not still working on this attempt. A lost connection is not an answer.
+        if (error instanceof SquareRequestError)
+          await this.orders.noteAnsweredFailure(order.id, startedAt).catch((e: unknown) => {
+            this.logger.warn(`Order #${order.id}: could not note Square's answer: ${errorText(e)}`);
+          });
+        throw error;
+      }
       const declined = error as SquareRequestError;
       if (
         await this.orders.releaseFailedCapture(order.id, {
