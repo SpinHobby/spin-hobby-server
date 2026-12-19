@@ -269,8 +269,10 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
 - **A declined order is closed at Square too** when `SQUARE_CANCEL_DECLINED=true` (off unless set): after the shop
   cancels the checkout for a decline, or the payment check lets one go because Square holds only failed payments,
   `SquareOrderCloser` reads the Square order (RetrieveOrder) and moves it to `CANCELED` with its current version
-  (UpdateOrder), once. Best effort: a failure is logged and changes nothing. It has only run against a stand-in for
-  Square.
+  (UpdateOrder), once. Best effort: a failure is logged and changes nothing. A failed cancel is never retried (the
+  payment check does not look at an order the shop already cancelled), so staff cancel that order in Square's dashboard
+  when the log says "could not cancel its Square order"; on shutdown the server waits up to 10 seconds for cancels
+  still under way. It has only run against a stand-in for Square.
 - **The same signed-in buyer checking out again replaces their earlier unpaid checkout** when it shares an item or
   carries the same code (the browser closed, a 3-D Secure step or the PayPal window abandoned, then the cart changed):
   it is cancelled (`superseded`) inside the new checkout's transaction. Only orders with the same signed-in customer id
