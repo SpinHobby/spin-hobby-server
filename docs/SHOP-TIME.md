@@ -1,0 +1,61 @@
+# Shop time
+
+Every "day" and every printed time in the shop is Calgary's wall clock. One file defines it:
+`src/common/shop-time.ts`. The website has the same rule in its own `src/shopTime.js`.
+
+## The rule
+
+Alberta stopped changing its clocks in 2026 (Bill 31). The clocks went forward on 2026-03-08 and did not go back
+on 2026-11-01, so Calgary is at UTC-6 all year from 2026-03-08 09:00 UTC. The IANA time-zone database has recorded
+this since release 2026c (July 2026).
+
+A runtime's time-zone data is only as new as its release. On the owner's PC, Node 24's bundled data is 2025b and
+still puts Calgary at UTC-7 from 2026-11-01. The live API's `node:22-slim` image, the database, and every shopper's
+browser each have their own copy, and any of them may be just as old. So the rule is written into the code instead
+of read from that data:
+
+- from `SHOP_FIXED_SINCE` (2026-03-08T09:00:00Z) on, the offset is `SHOP_FIXED_OFFSET_MINUTES` (-360);
+- before then, the runtime's own data for `America/Edmonton` is used, since every copy agrees about the past.
+
+The packing slip, the orders export (its rows and its file name), shop days (`src/common/shop-day.ts`), emails
+that print a date, and every SQL day expression use this rule. SQL uses `shopWallSql(instant)` and
+`shopInstantSql(wallTime)`. Each one writes a `case` that applies the fixed offset with `at time zone interval '-06:00'`
+from the change on, and asks the database's zone data only for earlier moments. This needs no migration, and stored
+rows are not touched. `test/e2e/shop-time.e2e-spec.ts` checks that the database gives the same day as the code.
+
+Times are labelled "Calgary time", never with an abbreviation. Old data says MST, current data says MDT, and
+some tools print CST, so an abbreviation would be wrong somewhere.
+
+`GET /health` has a `shopTime` line. It says whether Node's and the database's own data agree with the rule for
+December 2026. The line is for information only and never fails readiness. When it says "out of date", the runtime
+needs newer time-zone data (a newer Node or image, or a database update), but shop time is already correct.
+
+If Alberta changes its clocks again, change `SHOP_FIXED_SINCE` and `SHOP_FIXED_OFFSET_MINUTES` here and in the
+website's `src/shopTime.js` at the same moment. The test on each side (`src/common/shop-time.spec.ts`,
+`scripts/shop-time.test.mjs`) checks that both hold the same value.
+
+## From Toronto days to Calgary days (branch `ops-orders`)
+
+On `staging` before branch `ops-orders`, the API counted shop days in Toronto time (`America/Toronto`). A few places
+used the server's UTC clock instead. `ops-orders` (commit `70fa6a0`, "Admin: count every shop day in Calgary time,
+from one setting") moved all of them to Calgary time, so every shop day now ends two hours later than a Toronto day.
+It changed these screens and reports:
+
+- **Analytics days** (Admin > Analytics: the daily funnel, orders per day, traffic sources). Each visit and order
+  is counted on its Calgary day.
+- **The audit sales report** (Admin > Audit). A period's first and last days are Calgary days, so an order paid
+  at 11 p.m. in Calgary falls in that day, not the next.
+- **"Added between" dates in the product search** (Admin > Products).
+- **A suspension's last day** (Admin > Accounts). A suspension ends at midnight after that day, Calgary time.
+- **The dashboard's Today** (orders and sales since midnight). This counted from midnight on the server's UTC
+  clock, which is 5 p.m. or 6 p.m. in Calgary. It now counts from Calgary midnight.
+- Also the date in a saved product list's default name, and the week in the character-health report.
+
+**Past analytics rows keep their Toronto days.** `analytics_daily` and `analytics_sources_daily` store the day they
+were counted on. Rows written before the change carry a Toronto day, and nothing rewrites them. So the last two
+hours of each evening before the switch are counted on the next day. Orders per day are worked out from `paid_at`
+each time, so they use Calgary days throughout.
+
+**The one place to change it back** is `src/common/shop-time.ts`. Set `SHOP_TIME_ZONE` to `'America/Toronto'` and
+`SHOP_FIXED_SINCE` to `null`, because the fixed-offset rule is Alberta's and Toronto still changes its clocks. Do the
+same in the website's `src/shopTime.js`, so the admin shows the days the server counts.
