@@ -27,6 +27,7 @@ import { PaymentsModule } from './modules/payments/payments.module.js';
 import { RemindersModule } from './modules/reminders/reminders.module.js';
 import { RewardsModule } from './modules/rewards/rewards.module.js';
 import { ReviewsModule } from './modules/reviews/reviews.module.js';
+import { SalesModule } from './modules/sales/sales.module.js';
 import { SampleModule } from './modules/sample/sample.module.js';
 import { SquareSyncModule } from './modules/square-sync/square-sync.module.js';
 import { StoreModule } from './modules/store/store.module.js';
@@ -63,6 +64,7 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module.js';
     PaymentsModule,
     RemindersModule,
     ReviewsModule,
+    SalesModule,
     RewardsModule,
     SampleModule,
     SquareSyncModule,
