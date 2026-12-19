@@ -320,6 +320,26 @@ describe('refunds', () => {
     ).toBeNull();
   });
 
+  it('"Put items back on sale" is neither offered nor done for an order refunded in part before the refund tools and in full after', async () => {
+    const id = await buy();
+    // the part refund from before the refund tools: a 'refunded' event without a refund number, and its copied order_refunds row
+    await pglite.query(
+      "insert into public.order_events (order_id, event_type, data) values ($1, 'refunded', $2)",
+      [id, JSON.stringify({ amount_cents: 500 })],
+    );
+    await pglite.query(
+      "insert into public.order_refunds (order_id, seq, amount_cents, status, completed_at) values ($1, 1, 500, 'completed', now())",
+      [id],
+    );
+    await post(`/admin/orders/${id}/refund`, {
+      restock: false,
+      requestKey: `stage-test-mixed-${id}`,
+    }).expect(200);
+    expect(await detail(id)).toMatchObject({ status: 'refunded', stage: 'refunded', actions: [] });
+    const refused = await post(`/admin/orders/${id}/restock`).expect(409);
+    expect(refused.body.code).toBe('REFUND_TOO_OLD_TO_RESTOCK');
+  });
+
   it('a batch of packing slips prints each order’s stage', async () => {
     const shipped = await buy();
     const pickup = await buy('pickup');
