@@ -59,10 +59,7 @@ interface RefundRow {
   cancel: boolean;
   request_key: string | null;
 }
-type Order = OrderRow & {
-  restocked_at: string | null;
-  shop_restocked_at: string | null;
-};
+type Order = OrderRow & { restocked_at: string | null; shop_restocked_at: string | null };
 interface SquareLine {
   square_variation_id: string;
   quantity: number;
@@ -181,10 +178,7 @@ export class OrderRefundsService {
           'A payment for this order is in progress. Try again in a few minutes.',
           409,
         );
-      if (first)
-        await this.log.write(adminId, 'order.cancelled', String(orderId), {
-          paid: false,
-        });
+      if (first) await this.log.write(adminId, 'order.cancelled', String(orderId), { paid: false });
       return {
         status: 'cancelled',
         customerEmailed: false,
@@ -213,10 +207,7 @@ export class OrderRefundsService {
     const { first, refundedCents } = await this.complete(adminId, order, refund);
     const { restocked, restockError } = refund.restock
       ? await this.putBack(adminId, order)
-      : {
-          restocked: await this.isRestocked(order.id),
-          restockError: undefined,
-        };
+      : { restocked: await this.isRestocked(order.id), restockError: undefined };
     // the buyer hears about every refund once, an earlier one finished by this request included
     const customerEmailed = first ? await this.emailBuyer(order, refund, refundedCents) : false;
     if (earlier)
@@ -257,13 +248,7 @@ export class OrderRefundsService {
         : undefined;
       if (same?.status === 'failed')
         throw new AppError('The payment provider refused this refund. Nothing was refunded.', 409);
-      if (same)
-        return {
-          order,
-          refund: same,
-          replay: same.status === 'completed',
-          earlier: false,
-        };
+      if (same) return { order, refund: same, replay: same.status === 'completed', earlier: false };
       const pending = refunds.find((r) => r.status === 'pending');
       if (pending) {
         // the same press sent twice without a key (a double click) is this refund; anything else is told about it afterwards
@@ -368,14 +353,8 @@ export class OrderRefundsService {
       );
     if (order.restocked_at) return { status: order.status, restocked: true, replayed: true };
     const { restocked, restockError } = await this.putBack(adminId, order);
-    await this.log.write(adminId, 'order.restocked', String(orderId), {
-      restocked,
-    });
-    return {
-      status: order.status,
-      restocked,
-      ...(restockError ? { restockError } : {}),
-    };
+    await this.log.write(adminId, 'order.restocked', String(orderId), { restocked });
+    return { status: order.status, restocked, ...(restockError ? { restockError } : {}) };
   }
 
   /**
@@ -481,10 +460,7 @@ export class OrderRefundsService {
       tx,
     );
     if (marked) {
-      const items = await this.db.many<{
-        square_variation_id: string;
-        quantity: number;
-      }>(
+      const items = await this.db.many<{ square_variation_id: string; quantity: number }>(
         'select square_variation_id, sum(quantity)::int as quantity from public.order_items where order_id = $1 group by 1 order by 1',
         [orderId],
         tx,
