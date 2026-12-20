@@ -483,7 +483,8 @@ describe('the payment check', () => {
     }
   });
 
-  // an unsure charge keeps its hold past the 30 minutes (orders/unsure-charge.ts); only its upper bound, a day, ends it
+  // an unsure charge keeps its hold past the 30 minutes with no time limit (orders/unsure-charge.ts); an order the hold cancelled
+  // before that rule (as here) is still watched, and a payment that lands is recorded on it
   it('records a payment late for an order the hold already cancelled', async () => {
     const item = await oneOff();
     const orderId = await lostSquareCharge(item);
