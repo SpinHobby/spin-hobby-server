@@ -359,4 +359,31 @@ describe('HealthService', () => {
       expect(check.warning).toMatch(/See CONTRIBUTING\.md[^.]*\.$/);
     });
   });
+  describe('discount code check', () => {
+    it('runs its query over the orders once for two polls close together, and shows no code text', async () => {
+      let asked = 0;
+      const codeDb = {
+        many: async () => {
+          asked++;
+          return [{ code: 'PTS-SECRET9', stored: '2', held: '1' }];
+        },
+      } as unknown as Db;
+      const db = fakeDb();
+      const health = new HealthService(
+        db,
+        migrations,
+        new SquareFreshnessService(db),
+        new StuckPaymentsService(db),
+        new CodeUsesCheckService(codeDb),
+      );
+      const [first, second] = [await health.report(), await health.report()];
+      expect(asked).toBe(1);
+      expect(first.body.checks.discountCodes).toMatchObject({ ok: false, differing: 1 });
+      expect(second.body.checks.discountCodes).toEqual(first.body.checks.discountCodes);
+      // /health is public: the whole answer names no code, not even the start of one
+      const text = JSON.stringify(first.body);
+      expect(text).not.toContain('PTS-SECRET9');
+      expect(text).not.toContain('SECRET');
+    });
+  });
 });
