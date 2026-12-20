@@ -169,35 +169,39 @@ const OWN_CHARGING = `select o.id from public.orders o
     order by o.id`;
 
 /**
- * The buyer's latest own checkout (by account $1 or the tab's token hash $2) for these variations ($3) or this code ($4) whose charge
- * was asked for and has been settled in the last $5 minutes (SETTLED_SHOWN_MINUTES):
+ * How the buyer's latest own checkout (by account $1 or the tab's token hash $2) for these variations ($3) or this code ($4) whose
+ * charge was asked for ended, when it was settled in the last $5 minutes (SETTLED_SHOWN_MINUTES). Only that latest one is looked at,
+ * settled or not: an older order must never answer for a payment that is still unknown.
  *  - paid: the money arrived (also late, on a checkout the hold had already cancelled: markPaid records it as paid), and the answer to
  *    the charge itself never told the browser. Proven by the tab's token (the website forgets it once a payment is answered), or, for
  *    a match by account alone, by the payment having been recorded by the payment check or a provider webhook (`recovered_by` in the
  *    'paid' event, PaymentRecoveryService.settle), so an ordinary earlier purchase of the same item is never reported as news.
- *  - not paid: cancelled with a 'payment_failed' event, the provider having taken nothing for it. An order the hold cancelled while
- *    its charge was still unsure ('expired') is neither: nobody knows yet whether it was paid.
+ *  - not paid: cancelled with a 'payment_failed' event, the provider having taken nothing for it.
+ * Anything else is no row: still pending, or cancelled by the hold while its charge was still unsure ('expired': nobody knows yet
+ * whether it was paid), or an ordinary purchase.
  */
-const OWN_SETTLED = `select o.id, o.status, o.paid_at is not null as paid, o.discount_code,
+const OWN_SETTLED = `with latest as (
+  select o.* from public.orders o
+   where o.provider_metadata ->> 'capture_started_at' is not null
+     and (o.user_id = $1::uuid or o.provider_metadata ->> '${HOLD_TOKEN_HASH}' = $2::text)
+     and (o.discount_code = $4::text
+          or exists (select 1 from public.order_items oi
+                      where oi.order_id = o.id and oi.square_variation_id = any($3::text[])))
+   order by o.id desc
+   limit 1)
+select o.id, o.status, o.paid_at is not null as paid, o.discount_code,
        (select coalesce(json_agg(json_build_object('variationId', oi.square_variation_id, 'quantity', oi.quantity) order by oi.id), '[]')
           from public.order_items oi where oi.order_id = o.id) as items
-  from public.orders o
- where o.provider_metadata ->> 'capture_started_at' is not null
-   and (o.user_id = $1::uuid or o.provider_metadata ->> '${HOLD_TOKEN_HASH}' = $2::text)
-   and (o.discount_code = $4::text
-        or exists (select 1 from public.order_items oi
-                    where oi.order_id = o.id and oi.square_variation_id = any($3::text[])))
-   and ((o.paid_at > now() - make_interval(mins => $5::int)
-         and o.status not in ('pending', 'cancelled', 'refunded')
-         and (o.provider_metadata ->> '${HOLD_TOKEN_HASH}' = $2::text
-              or exists (select 1 from public.order_events e
-                          where e.order_id = o.id and e.event_type = 'paid' and e.data ->> 'recovered_by' is not null)))
-     or (o.status = 'cancelled' and o.paid_at is null
-         and exists (select 1 from public.order_events e
-                      where e.order_id = o.id and e.event_type = 'payment_failed'
-                        and e.created_at > now() - make_interval(mins => $5::int))))
- order by o.id desc
- limit 1`;
+  from latest o
+ where (o.paid_at > now() - make_interval(mins => $5::int)
+        and o.status not in ('pending', 'cancelled', 'refunded')
+        and (o.provider_metadata ->> '${HOLD_TOKEN_HASH}' = $2::text
+             or exists (select 1 from public.order_events e
+                         where e.order_id = o.id and e.event_type = 'paid' and e.data ->> 'recovered_by' is not null)))
+    or (o.status = 'cancelled' and o.paid_at is null
+        and exists (select 1 from public.order_events e
+                     where e.order_id = o.id and e.event_type = 'payment_failed'
+                       and e.created_at > now() - make_interval(mins => $5::int)))`;
 
 /**
  * The asker's own order was just paid for these units (ownSettled): a line that can't be had because that order took it says so,

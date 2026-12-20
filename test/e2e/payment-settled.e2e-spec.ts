@@ -327,3 +327,84 @@ describe('orders that are not news', () => {
     expect((await quote(item, { auth: buyer.auth }).expect(200)).body.paymentSettled).toBeNull();
   });
 });
+
+describe('an older settled order never answers for a payment that is still unknown', () => {
+  /** Square, faked: every charge is a certain refusal (402), so the order is cancelled as payment_failed. */
+  const declined = async (orderId: number) => {
+    const mock = mockFetch({
+      '/v2/orders': () => ({ order: { id: `SQ-ORDER-${unique()}`, version: 1 } }),
+      '/v2/payments': () =>
+        new Response(
+          JSON.stringify({
+            errors: [{ category: 'PAYMENT_METHOD_ERROR', code: 'GENERIC_DECLINE', detail: 'No.' }],
+          }),
+          { status: 402, headers: { 'content-type': 'application/json' } },
+        ),
+      'api.resend.com': () => ({ id: `e-${unique()}` }),
+    });
+    try {
+      await pay(orderId).expect(402);
+    } finally {
+      mock.restore();
+    }
+  };
+  /** The hold lets the order go while its charge is still unsure. */
+  const letGoUnsure = async (id: number) => {
+    await chargedAgo(id, 31, true);
+    await shop.app.get(OrdersService).expireStale();
+    expect(await status(id)).toBe('cancelled');
+  };
+
+  it('a card declined earlier is not reported as the outcome of a later unsure charge', async () => {
+    const buyer = await signUp(pglite, `older-declined-${unique()}@example.com`);
+    for (const signedIn of [false, true]) {
+      const { variationId: item } = await oneOff(2);
+      const who: Who = signedIn ? { auth: buyer.auth } : {};
+      const a = (await intent(item, who).expect(200)).body;
+      await declined(a.orderId);
+      expect(await status(a.orderId)).toBe('cancelled');
+      const proofA: Who = signedIn ? who : { holdToken: a.holdToken };
+      // the declined card on its own is news for the tab that waited on it
+      expect((await quote(item, proofA).expect(200)).body.paymentSettled).toMatchObject({
+        orderId: a.orderId,
+        paid: false,
+      });
+      const b = await unsureCharge(item, proofA);
+      const proof: Who = signedIn ? who : { holdToken: b.holdToken };
+      await letGoUnsure(b.orderId);
+      const q = (await quote(item, proof).expect(200)).body;
+      expect(q.paymentChecking).toBeNull();
+      // B's payment is still unknown: nothing is said, rather than A's "didn't go through"
+      expect(q.paymentSettled).toBeNull();
+    }
+  });
+
+  it('an older purchase the payment check recorded is not reported for a later unsure charge with the same code', async () => {
+    const buyer = await signUp(pglite, `older-paid-${unique()}@example.com`);
+    for (const signedIn of [false, true]) {
+      const code = `SETTLED-MANY-${signedIn ? 'S' : 'G'}`;
+      await pglite.query(
+        "insert into public.discount_codes (code, kind, value, max_uses) values ($1, 'amount', 500, 10)",
+        [code],
+      );
+      const { variationId: first } = await oneOff(1);
+      const { variationId: second } = await oneOff(1);
+      const who: Who = signedIn ? { auth: buyer.auth, code } : { code };
+      const a = await unsureCharge(first, who);
+      await chargedAgo(a.orderId, 6);
+      expect((await paymentCheck(a.orderId, true)).recovered).toBe(1);
+      const proofA: Who = signedIn ? who : { code, holdToken: a.holdToken };
+      expect((await quote(second, proofA).expect(200)).body.paymentSettled).toMatchObject({
+        orderId: a.orderId,
+        paid: true,
+      });
+      const b = await unsureCharge(second, proofA);
+      const proof: Who = signedIn ? who : { code, holdToken: b.holdToken };
+      await letGoUnsure(b.orderId);
+      const q = (await quote(second, proof).expect(200)).body;
+      expect(q.paymentChecking).toBeNull();
+      // B's payment is still unknown: A's confirmation is never shown for it
+      expect(q.paymentSettled).toBeNull();
+    }
+  });
+});
