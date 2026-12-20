@@ -192,6 +192,20 @@ beforeEach(async () => {
   );
 });
 
+/**
+ * An order the hold cancelled while its charge was unsure, as the hold did before the unsure-charge rule (orders/unsure-charge.ts):
+ * such orders can still be in the payment check's week when this change ships. The hold itself now leaves the order alone.
+ */
+const cancelledByOldHold = async (orderId: number) => {
+  expect(await shop.app.get(OrdersService).expireStale()).toBe(0);
+  expect((await order(orderId)).status).toBe('pending');
+  await pglite.query("update public.orders set status = 'cancelled' where id = $1", [orderId]);
+  await pglite.query(
+    "insert into public.order_events (order_id, event_type, data) values ($1, 'expired', '{}')",
+    [orderId],
+  );
+};
+
 describe('a time limit on every payment call', () => {
   it('keeps the order and its hold when Square does not answer the charge in time, and says so plainly', async () => {
     const item = await oneOff();
@@ -478,7 +492,7 @@ describe('the payment check', () => {
       [orderId],
     );
     await chargedAgo(orderId, 24 * 60 + 1);
-    expect(await shop.app.get(OrdersService).expireStale()).toBe(1);
+    await cancelledByOldHold(orderId);
     expect((await order(orderId)).status).toBe('cancelled');
     const payment = await squarePayment(orderId);
     const mock = square({ list: () => ({ payments: [payment] }) });
@@ -501,7 +515,7 @@ describe('the payment check', () => {
       [orderId],
     );
     await chargedAgo(orderId, 24 * 60 + 1);
-    await shop.app.get(OrdersService).expireStale();
+    await cancelledByOldHold(orderId);
     const mock = square({ list: () => ({ payments: [] }) });
     try {
       expect((await recovery.run()).released).toBe(1);

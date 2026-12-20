@@ -102,6 +102,43 @@ describe('OrderAlertsService', () => {
     expect(html).not.toContain('ORDER_ALERT_EMAILS');
   });
 
+  it('emails "Payment unanswered" to each alert address with the items held, the last check and what to do; a reminder says so', async () => {
+    const { db } = fakeDb({
+      order: {
+        provider: 'square',
+        provider_metadata: { payment_unknown_reason: 'the Square payment is still in progress' },
+      },
+    });
+    const { email, calls } = fakeEmail(async () => true);
+    const alerts = new OrderAlertsService(db, email);
+    await alerts.notifyUnanswered(42, false);
+    expect(calls.map((c) => [c.to, c.subject, c.kind])).toEqual([
+      ['boss@spinhobby.com', 'Payment unanswered: order #42, items held', 'order'],
+      ['helper@spinhobby.com', 'Payment unanswered: order #42, items held', 'order'],
+    ]);
+    const html = calls[0].html;
+    expect(html).toContain('Rem &lt;Figure&gt;');
+    expect(html).toContain('no answer from Square');
+    expect(html).toContain('stay held and off sale');
+    expect(html).toContain('the Square payment is still in progress');
+    expect(html).toContain('Cancel order');
+    await alerts.notifyUnanswered(42, true);
+    expect(calls[2].subject).toBe('Still unanswered: order #42, items held');
+    expect(calls[2].html).toContain('for a day now');
+  });
+
+  it('never throws when the unanswered-payment email fails', async () => {
+    const { email } = fakeEmail(async () => {
+      throw new Error('resend down');
+    });
+    await expect(
+      new OrderAlertsService(fakeDb().db, email).notifyUnanswered(42, false),
+    ).resolves.toBeUndefined();
+    await expect(
+      new OrderAlertsService(fakeDb({ fail: true }).db, email).notifyUnanswered(42, false),
+    ).resolves.toBeUndefined();
+  });
+
   it('marks a test payment, and any order on the staging server, as not real', async () => {
     const test = fakeEmail(async () => true);
     await new OrderAlertsService(

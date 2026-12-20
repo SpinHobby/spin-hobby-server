@@ -4,17 +4,17 @@ import { STUCK_AFTER_MINUTES, UNSURE_SINCE } from '../orders/unsure-charge.js';
 
 /**
  * Orders (as `o`) whose charge was asked for (capture_started_at) and for which no answer is recorded: no payment id, and either still
- * pending or cancelled unpaid (by the unsure-charge rule's upper bound, by staff once it was stuck, or by the hold before that rule)
- * without the provider having been asked since. A definite "no"
- * (payment_failed) and an order the payment check already settled (payment_checked_at) are not among them. Charges older than a
- * week are left to staff and the provider's dashboard. Every order held by the unsure-charge rule (orders/unsure-charge.ts,
- * CHARGE_UNSURE: pending, a day at most) is among them, so the payment check asks about each one it holds.
+ * pending (however old) or cancelled unpaid (by staff once it was stuck, or by the hold before the unsure-charge rule) within the
+ * last week without the provider having been asked since. A definite "no" (payment_failed) and an order the payment check already
+ * settled (payment_checked_at) are not among them. Every order held by the unsure-charge rule (orders/unsure-charge.ts,
+ * CHARGE_UNSURE: pending, with no time limit) is among them, so the payment check asks about each one it holds and the alert shows
+ * it until the provider or a person settles it.
  */
 export const UNSETTLED_CHARGE = `o.provider_payment_id is null
    and o.provider_metadata ->> 'capture_started_at' is not null
-   and (o.provider_metadata ->> 'capture_started_at')::timestamptz > now() - interval '7 days'
    and (o.status = 'pending'
         or (o.status = 'cancelled'
+            and (o.provider_metadata ->> 'capture_started_at')::timestamptz > now() - interval '7 days'
             and o.provider_metadata ->> 'payment_checked_at' is null
             and not exists (select 1 from public.order_events e where e.order_id = o.id and e.event_type = 'payment_failed')))`;
 

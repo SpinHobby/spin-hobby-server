@@ -8,7 +8,8 @@ import { address, startShop } from '../support/shop.js';
 /*
  * An unsure charge (orders/unsure-charge.ts) stays guarded, and its unit and its claimed code use held for everyone, until the
  * provider answers: past the 30-minute hold too. Only the hold of a checkout whose charge was never asked for still ends with the hold.
- * Past the upper bound (UNSURE_CHARGE_HOLD_HOURS) with no answer, the hold ends and the order stays on the stuck-payment alert.
+ * With no answer, the order goes on the stuck-payment alert and the owner and staff are emailed; its unit stays held until the
+ * provider answers or a person cancels it, however long that takes.
  * Square and Resend are faked; each product is used by one test only.
  */
 process.env.PAYMENT_PROVIDER_TIMEOUT_SECONDS = '0.2';
@@ -420,18 +421,34 @@ describe('the buyer guard and discount codes', () => {
   });
 });
 
-describe('no definite answer past the upper bound', () => {
+describe('no definite answer for a long time', () => {
   /** Square keeps saying the payment is still in progress. */
   const inProgress = async (orderId: number) => {
     const listed = await listedPayment(orderId, 'APPROVED');
     return square({ list: () => listed });
   };
+  const subjects = (mock: { calls: { url: string; body: any }[] }) =>
+    mock.calls.filter((c) => c.url.includes('api.resend.com')).map((c) => String(c.body?.subject));
+  /** The shop's clean-up and its unanswered-payment emails, as the timer runs them; returns the subjects it emailed about the order. */
+  const tick = async (orderId: number) => {
+    const mock = square();
+    try {
+      await orders.expireStale();
+      await orders.flagUnanswered();
+      await alertsDone();
+      return subjects(mock).filter((t) => t.includes(`order #${orderId},`));
+    } finally {
+      mock.restore();
+    }
+  };
 
-  it('holds the unit and tells staff on /health; at the bound the hold ends, and the order stays on the alert and is still asked about', async () => {
+  it('keeps the unit held however long Square says nothing, emails the shop once and a day later, and records the payment once when it lands', async () => {
     await addCode('ONCE-BOUND', 1);
     const item = await oneOff();
     const { orderId, proof } = await lateUnsureCharge(item, { code: 'ONCE-BOUND' });
-    // 20 minutes on: the payment check got no definite answer, the alert shows it, nothing was let go
+    // 3 minutes on: not on the alert yet, nobody emailed
+    expect(await tick(orderId)).toEqual([]);
+    // 20 minutes on: the payment check got no definite answer, the alert shows it, the shop is emailed once, nothing was let go
     await chargedAgo(orderId, 20);
     let mock = await inProgress(orderId);
     try {
@@ -439,28 +456,37 @@ describe('no definite answer past the upper bound', () => {
     } finally {
       mock.restore();
     }
-    await orders.expireStale();
+    expect((await order(orderId)).provider_metadata).toMatchObject({
+      payment_unknown_reason: 'the Square payment is still in progress',
+      payment_in_progress: true,
+    });
+    // one email to each of the shop's alert addresses (the test shop's owner), and only once
+    expect(await tick(orderId)).toEqual([`Payment unanswered: order #${orderId}, items held`]);
+    expect(await tick(orderId)).toEqual([]);
     expect((await order(orderId)).status).toBe('pending');
     const stuck = (await health()).checks.payments;
     expect(stuck).toMatchObject({ ok: false });
     expect(stuck.stuck).toBeGreaterThanOrEqual(1);
     expect(stuck.warning).toContain('Look the order');
-    await othersRefused(item, 'ONCE-BOUND', [{ email: 'rival@example.com' }]);
-    await ownGuarded(item, { ...proof, code: 'ONCE-BOUND' });
 
-    // a day on, still no definite answer: the hold ends, recorded on the order, and the order stays on the alert
+    // more than a day on, still no definite answer: nothing is let go, the shop gets one reminder, the alert still shows it
     await startedAgo(orderId, 25 * 60);
     await chargedAgo(orderId, 24 * 60 + 1);
-    await orders.expireStale();
-    expect((await order(orderId)).status).toBe('cancelled');
-    const expired = (await events(orderId)).find((e) => e.event_type === 'expired');
-    expect(expired?.data).toMatchObject({ charge_unanswered: true });
-    expect(await usesOf('ONCE-BOUND')).toBe(0);
-    expect(
-      warningCodes((await quote(item, { email: 'rival@example.com' }).expect(200)).body),
-    ).toEqual([]);
+    expect(await tick(orderId)).toEqual([`Still unanswered: order #${orderId}, items held`]);
+    expect(await tick(orderId)).toEqual([]);
+    // and more than a week on: still held, still on the alert, still asked about
+    await startedAgo(orderId, 8 * 24 * 60);
+    await chargedAgo(orderId, 8 * 24 * 60);
+    expect(await tick(orderId)).toEqual([]);
+    expect((await order(orderId)).status).toBe('pending');
+    expect(await usesOf('ONCE-BOUND')).toBe(1);
     expect((await health()).checks.payments.stuck).toBeGreaterThanOrEqual(1);
-    // the payment check keeps asking; a payment that still lands is recorded late, never lost
+    const rivalsNow = await rivals();
+    await othersRefused(item, 'ONCE-BOUND', rivalsNow);
+    // the buyer's own guard reads the tab's token itself, so a week-old tab keeps it
+    await ownGuarded(item, { ...proof, code: 'ONCE-BOUND' });
+
+    // the payment finally lands: recorded once, and nobody else ever paid for the unit
     const listed = await listedPayment(orderId);
     mock = square({ list: () => listed });
     try {
@@ -470,8 +496,10 @@ describe('no definite answer past the upper bound', () => {
       mock.restore();
     }
     expect((await order(orderId)).status).toBe('paid');
-    const paid = (await events(orderId)).find((e) => e.event_type === 'paid');
-    expect(paid?.data).toMatchObject({ late: true });
+    expect(await paidFor(item)).toBe(1);
+    expect((await events(orderId)).filter((e) => e.event_type === 'paid')).toHaveLength(1);
+    expect((await events(orderId)).some((e) => e.event_type === 'expired')).toBe(false);
+    expect(await tick(orderId)).toEqual([]);
   });
 
   it('lets staff settle it by hand once it is on the alert, never before', async () => {
@@ -504,5 +532,38 @@ describe('no definite answer past the upper bound', () => {
       mock.restore();
     }
     expect((await order(orderId)).status).toBe('paid');
+  });
+
+  it('refuses staff cancel while Square says the payment is still in progress, and allows it once the check no longer says so', async () => {
+    const item = await oneOff();
+    const { orderId } = await lateUnsureCharge(item, { email: 'inprogress@example.com' });
+    const cancel = () =>
+      http.post(`/admin/orders/${orderId}/cancel`).set('Authorization', staff.auth).send({});
+    await chargedAgo(orderId, 16);
+    let mock = await inProgress(orderId);
+    try {
+      await recovery.run();
+    } finally {
+      mock.restore();
+    }
+    expect((await cancel().expect(409)).body.error).toContain('still in progress');
+    expect((await order(orderId)).status).toBe('pending');
+    expect(
+      warningCodes((await quote(item, { email: 'rival@example.com' }).expect(200)).body),
+    ).toEqual(['OUT_OF_STOCK']);
+    // Square cannot be reached on the next check: a person who looked it up may now settle it
+    mock = square({ list: () => new Response('{}', { status: 500 }) });
+    try {
+      await recovery.run();
+    } finally {
+      mock.restore();
+    }
+    expect((await order(orderId)).provider_metadata).toMatchObject({
+      payment_in_progress: false,
+    });
+    expect((await cancel().expect(200)).body.status).toBe('cancelled');
+    expect(
+      warningCodes((await quote(item, { email: 'rival@example.com' }).expect(200)).body),
+    ).toEqual([]);
   });
 });

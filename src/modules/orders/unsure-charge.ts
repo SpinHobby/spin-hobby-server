@@ -7,10 +7,18 @@
  *  - the payment check asks the provider about it every few minutes (PaymentRecoveryService, through UNSETTLED_CHARGE, which holds
  *    every order this rule holds), and settles it: paid (markPaid), or a certain "no" (releaseFailedCapture).
  *
- * Upper bound: UNSURE_CHARGE_HOLD_HOURS after its earliest unsure attempt. From STUCK_AFTER_MINUTES on, the order is on the stuck-payment
- * alert (GET /health, `checks.payments`) and staff may cancel it by hand (OrdersService.cancelUnpaid). If still nobody (provider or
- * person) has settled it at the bound, the hold's clean-up cancels it, records `charge_unanswered` on it, and the order stays on the
- * alert and in the payment check for up to a week (UNSETTLED_CHARGE): a payment that still lands is recorded late, never lost.
+ * No upper bound on the hold itself: only the provider or a person ends it, because a charge that may still land must never leave its
+ * one-of-a-kind unit on sale. What bounds it is that a person is always told:
+ *  - from STUCK_AFTER_MINUTES after its earliest unsure attempt (UNSURE_SINCE) the order is on the stuck-payment alert (GET /health,
+ *    `checks.payments`), and the owner and staff get one "Payment unanswered: order #N" email (OrderAlertsService.notifyUnanswered);
+ *    a reminder follows after UNANSWERED_REMINDER_HOURS if it is still unsettled. The payment check keeps asking all along.
+ *  - staff may then cancel it by hand (OrdersService.cancelUnpaid, the admin's Cancel order) once they have looked it up in Square or
+ *    PayPal, except while the payment check's last answer says the payment is still in progress at the provider
+ *    (`payment_in_progress`, written with `payment_unknown_reason`): that one may still complete, so it is refused until the
+ *    provider finishes it or a person voids it there (the next check then releases it on its own).
+ *  - staff cancel counts its STUCK_AFTER_MINUTES from the latest attempt (capture_started_at), not the earliest: that attempt's own
+ *    request may still be running. So after a retry the order can be on the alert a few minutes before Cancel is allowed.
+ * A cancelled order stays in the payment check for a week (UNSETTLED_CHARGE): a payment that still lands is recorded late, never lost.
  *
  * Two keys of provider_metadata carry the attempts (OrdersService.beginCapture, noteAnsweredFailure):
  *  - capture_answered_for: the latest attempt (capture_started_at) was refused for certain (squareRefusedForCertain);
@@ -18,8 +26,8 @@
  *    certain refusal of a later attempt then says nothing of it: only the provider's answer for the whole order settles it.
  */
 
-/** How long an unsure charge keeps its hold and its guard with no definite answer: a day for the provider or a person to settle it. */
-export const UNSURE_CHARGE_HOLD_HOURS = 24;
+/** After how long an unsure charge still unsettled gets a second "Payment unanswered" email (its unit is still held). */
+export const UNANSWERED_REMINDER_HOURS = 24;
 
 /** Charges with no answer for longer than this are on the stuck-payment alert: the payment check should have settled them by then. */
 export const STUCK_AFTER_MINUTES = 15;
@@ -32,11 +40,10 @@ export const EVERY_ATTEMPT_REFUSED = `(o.provider_metadata ->> 'capture_answered
 /** When the order's (as `o`) earliest attempt with no definite answer began. */
 export const UNSURE_SINCE = `coalesce(o.provider_metadata ->> 'capture_unsure_since', o.provider_metadata ->> 'capture_started_at')::timestamptz`;
 
-/** The rule, as SQL on an order `o`: pending and unpaid, a charge asked for, not every attempt refused for certain, inside the bound. */
+/** The rule, as SQL on an order `o`: pending and unpaid, a charge asked for, and not every attempt refused for certain. */
 export const CHARGE_UNSURE = `(o.status = 'pending' and o.paid_at is null and o.provider_payment_id is null
    and o.provider_metadata ->> 'capture_started_at' is not null
-   and not ${EVERY_ATTEMPT_REFUSED}
-   and ${UNSURE_SINCE} > now() - make_interval(hours => ${UNSURE_CHARGE_HOLD_HOURS}))`;
+   and not ${EVERY_ATTEMPT_REFUSED})`;
 
 /**
  * provider_metadata after a new attempt to charge begins (SQL for OrdersService.beginCapture's update, reading the row before it): the
@@ -58,3 +65,18 @@ export function everyAttemptRefused(meta: Record<string, unknown> | null | undef
     meta?.capture_unsure_since == null
   );
 }
+
+/**
+ * Records, once per order and stage, that the owner and staff are told about an unsure charge (a `charge_unanswered_alert` event),
+ * and returns the orders to tell: stage 'stuck' once it is on the stuck-payment alert ($1 minutes since UNSURE_SINCE), stage
+ * 'reminder' $2 minutes in if still unsettled. One statement, so a second pass (or a second process) finds the event already there.
+ */
+export const RECORD_UNANSWERED_ALERTS = `insert into public.order_events (order_id, event_type, data)
+  select o.id, 'charge_unanswered_alert', jsonb_build_object('stage', s.stage)
+    from public.orders o
+    cross join (values ('stuck', $1::int), ('reminder', $2::int)) as s(stage, mins)
+   where ${CHARGE_UNSURE}
+     and ${UNSURE_SINCE} < now() - make_interval(mins => s.mins)
+     and not exists (select 1 from public.order_events e
+                      where e.order_id = o.id and e.event_type = 'charge_unanswered_alert' and e.data ->> 'stage' = s.stage)
+  returning order_id, data ->> 'stage' as stage`;
