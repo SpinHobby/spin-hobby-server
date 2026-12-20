@@ -488,7 +488,13 @@ describe('a code with one use', () => {
       lost.restore();
     }
     expect(await usesOf('ONCE-D')).toBe(1); // claimed before the charge
-    await backdate(late, 45);
+    // an unsure charge keeps its hold (orders/unsure-charge.ts) until its upper bound: a day with no answer
+    await backdate(late, 25 * 60);
+    await pglite.query(
+      `update public.orders set provider_metadata = provider_metadata || jsonb_build_object('capture_started_at', now() - interval '25 hours')
+        where id = $1`,
+      [late],
+    );
     await orders.expireStale();
     expect(await usesOf('ONCE-D')).toBe(0); // given back with the expired checkout
 

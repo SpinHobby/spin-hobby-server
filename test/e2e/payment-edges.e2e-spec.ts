@@ -606,14 +606,15 @@ describe('closing a declined order at Square (SQUARE_CANCEL_DECLINED)', () => {
       const { orderId } = (await intent(item)).body;
       await pay(orderId).expect(502);
       squareOrderId = (await order(orderId)).square_order_id;
-      // the hold runs out first (the checkout expires), then the payment check asks Square
+      // the hold runs out first, which leaves the order alone while its charge is unsure (orders/unsure-charge.ts); then the payment
+      // check asks Square
       await pglite.query(
         "update public.orders set created_at = now() - interval '31 minutes' where id = $1",
         [orderId],
       );
       await chargedAgo(orderId, 6);
       await shop.app.get(OrdersService).expireStale();
-      expect((await order(orderId)).status).toBe('cancelled');
+      expect((await order(orderId)).status).toBe('pending');
       expect((await recovery.run()).released).toBe(1);
       expect(mock.orderCalls(squareOrderId).map((c) => c.method)).toEqual(['GET', 'PUT']);
       expect((await recovery.run()).checked).toBe(0);
