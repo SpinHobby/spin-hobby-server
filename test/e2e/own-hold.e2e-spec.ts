@@ -453,6 +453,8 @@ describe('the proof stays with the tab', () => {
         for (const answer of answers) expect(answer).not.toContain(token);
         expect(sent).not.toContain(token);
       }
+      // nor its hash: staff have no use for it
+      for (const answer of answers) expect(answer).not.toContain('hold_token_hash');
     } finally {
       mock.restore();
     }

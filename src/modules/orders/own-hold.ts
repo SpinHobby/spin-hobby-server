@@ -38,3 +38,11 @@ export interface HoldOwner {
   userId: string | null;
   holdToken: string | null;
 }
+
+/** An order row for staff (the admin's order answers): the same row without the token's hash, which is of no use to anyone. */
+export function withoutHoldHash<T extends { provider_metadata?: unknown }>(order: T): T {
+  const meta = order.provider_metadata;
+  if (!meta || typeof meta !== 'object' || !(HOLD_TOKEN_HASH in meta)) return order;
+  const { [HOLD_TOKEN_HASH]: _hash, ...rest } = meta as Record<string, unknown>;
+  return { ...order, provider_metadata: rest };
+}
