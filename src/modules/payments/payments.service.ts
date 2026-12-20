@@ -33,6 +33,8 @@ export interface PaymentStarted {
   amountCents?: number;
   currency?: 'CAD';
   idempotencyKey?: string;
+  /** The proof that this checkout is the tab's own, sent back with the next quote and checkout (orders/own-hold.ts). */
+  holdToken: string;
 }
 export interface PaymentResult {
   orderId: number;
@@ -119,8 +121,9 @@ export class PaymentsService {
     details: OrderDetails,
     user: AppUser | null,
     source: VisitSource | null = null,
+    holdToken: string | null = null,
   ): Promise<PaymentStarted> {
-    const created = await this.orders.createFromQuote(input, details, user);
+    const created = await this.orders.createFromQuote(input, details, user, holdToken);
     if ('changed' in created) {
       throw new AppError(
         'Your cart changed. Review the updated quote before checking out.',
@@ -130,6 +133,7 @@ export class PaymentsService {
       );
     }
     const { order, quote } = created;
+    const proof = { holdToken: created.holdToken };
     // measurement only: a failure to save the source must never stop a shopper paying
     if (source)
       await this.analytics.recordOrderSource(order.id, source).catch((e: Error) => {
@@ -142,15 +146,17 @@ export class PaymentsService {
         provider: 'test',
         amountCents: quote.totalCents,
         currency: 'CAD',
+        ...proof,
       };
     if (order.provider === 'paypal') {
       try {
         const paypalOrderId = await this.paypal.createOrder(order.id, quote.totalCents);
-        await this.db.exec('update public.orders set provider_metadata = $2 where id = $1', [
-          order.id,
-          JSON.stringify({ paypal_order_id: paypalOrderId }),
-        ]);
-        return { orderId: order.id, provider: 'paypal', paypalOrderId };
+        // added to what the order holds already (the hash of its proof), never in place of it
+        await this.db.exec(
+          'update public.orders set provider_metadata = provider_metadata || $2::jsonb where id = $1',
+          [order.id, JSON.stringify({ paypal_order_id: paypalOrderId })],
+        );
+        return { orderId: order.id, provider: 'paypal', paypalOrderId, ...proof };
       } catch (error) {
         await this.db.exec("update public.orders set status = 'cancelled' where id = $1", [
           order.id,
@@ -164,6 +170,7 @@ export class PaymentsService {
       amountCents: quote.totalCents,
       currency: 'CAD',
       idempotencyKey: `spin-hobby-${order.id}`,
+      ...proof,
     };
   }
 
