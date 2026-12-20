@@ -174,7 +174,7 @@ export class AdminOrdersService {
     );
     const missing = ids.filter((id) => !orders.some((o) => o.id === id));
     if (missing.length) throw notFound(`Order #${missing.join(', #')}`);
-    return packingSlipsHtml(orders.map(withStage));
+    return packingSlipsHtml(orders.map((o) => withStage(withoutHoldHash(o))));
   }
 
   /**

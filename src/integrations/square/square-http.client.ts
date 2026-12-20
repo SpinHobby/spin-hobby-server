@@ -5,19 +5,32 @@ import type { ExternalJson } from '../../common/external-json.js';
 import { providerFetch } from '../provider-fetch.js';
 
 /**
- * Square answered with an error. Carries Square's HTTP status and its first error's category and code, so a caller can tell a
+ * Square answered with an error. Carries Square's HTTP status, its first error's category and code, and the code of every error in
+ * the answer (`squareCodes`, empty when the body was not Square's JSON error list: a proxy's page, say), so a caller can tell a
  * refused card (`PAYMENT_METHOD_ERROR`: no money moved) from a request whose outcome is unknown. Shoppers only see the message.
  */
 export class SquareRequestError extends AppError {
+  readonly squareCodes: readonly string[];
+
   constructor(
     message: string,
     readonly httpStatus: number,
     readonly category: string | undefined,
     readonly squareCode: string | undefined,
+    squareCodes?: readonly string[],
   ) {
     super(message, 502);
+    this.squareCodes = squareCodes ?? (squareCode ? [squareCode] : []);
   }
 }
+
+/** The code of each error in a Square error answer (none when it has no `errors` list). */
+const errorCodes = (body: ExternalJson): string[] =>
+  Array.isArray(body?.errors)
+    ? (body.errors as ExternalJson[])
+        .map((e) => e?.code)
+        .filter((c): c is string => typeof c === 'string')
+    : [];
 
 /**
  * Square's REST API over plain `fetch`, for everything checkout needs: payments, orders, refunds and the
@@ -67,6 +80,7 @@ export class SquareHttpClient {
         res.status,
         body.errors?.[0]?.category,
         body.errors?.[0]?.code,
+        errorCodes(body),
       );
     return body;
   }

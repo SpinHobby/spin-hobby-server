@@ -488,9 +488,18 @@ describe('a code with one use', () => {
       lost.restore();
     }
     expect(await usesOf('ONCE-D')).toBe(1); // claimed before the charge
-    await backdate(late, 45);
+    // an unsure charge keeps its hold (orders/unsure-charge.ts) however long: only the provider or a person ends it
+    await backdate(late, 25 * 60);
+    await pglite.query(
+      `update public.orders set provider_metadata = provider_metadata || jsonb_build_object('capture_started_at', now() - interval '25 hours')
+        where id = $1`,
+      [late],
+    );
     await orders.expireStale();
-    expect(await usesOf('ONCE-D')).toBe(0); // given back with the expired checkout
+    expect(await usesOf('ONCE-D')).toBe(1);
+    // staff cancel it by hand once it is on the stuck-payment alert
+    expect(await orders.cancelUnpaid(late, 'staff')).toEqual({ cancelled: true });
+    expect(await usesOf('ONCE-D')).toBe(0); // given back with the cancelled checkout
 
     const ok = square(completed);
     try {
@@ -509,7 +518,7 @@ describe('a code with one use', () => {
       first: true,
     });
     expect(await usesOf('ONCE-D')).toBe(1);
-    expect(await events(late)).toEqual(['created', 'expired', 'code_over_limit', 'paid']);
+    expect(await events(late)).toEqual(['created', 'cancelled', 'code_over_limit', 'paid']);
   });
 });
 
