@@ -309,10 +309,12 @@ describe('the stock check after payment', () => {
       expect((await events(second)).map((e) => e.event_type)).not.toContain('check_stock');
       await shop.app.get(OrdersService).markPaid(first, 'PAY-LATE', null, { late_test: true });
       expect((await events(first)).map((e) => e.event_type)).toContain('check_stock');
+      // a payment after the order was cancelled asks for a decision, with the stock warning, instead of a plain "New order"
       expect(toShop(mail).map((e) => e.subject)).toEqual([
         `New order #${second}, $${((await orderRow(second)).total_cents / 100).toFixed(2)}`,
-        `Check stock: New order #${first}, $${((await orderRow(first)).total_cents / 100).toFixed(2)}`,
+        `Paid after it was cancelled: order #${first} needs a decision`,
       ]);
+      expect(toShop(mail)[1].html).toContain('Check stock first.');
     } finally {
       mail.restore();
     }

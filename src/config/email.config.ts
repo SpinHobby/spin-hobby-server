@@ -65,6 +65,20 @@ export const orderAlertEmails = (): string[] => {
 };
 
 /**
+ * Who is told about money that needs a person (OrderAlertsService): a payment with no answer from the provider ("Payment unanswered"),
+ * and a payment that arrived after its order was cancelled. ORDER_ALERT_EMAILS when it lists addresses, else everyone in OWNER_EMAILS
+ * and STAFF_EMAILS, even when ORDER_ALERT_EMAILS is `off`: that switches off only the "New order" email, never these, whose items
+ * would otherwise stay held (or be sold twice) with nobody told. EMAIL_ALLOWLIST still applies to every address.
+ */
+export const paymentAlertEmails = (): string[] => {
+  const clean = (list: string[]) => [
+    ...new Set(list.map((e) => e.toLowerCase()).filter((e) => e.includes('@'))),
+  ];
+  const chosen = orderAlertsOff() ? [] : clean(envList('ORDER_ALERT_EMAILS'));
+  return chosen.length ? chosen : clean([...ownerEmails(), ...staffEmails()]);
+};
+
+/**
  * Days after an order ships before its shopper is asked for a review (default 10: long enough to arrive in Canada or the US);
  * 0 turns the request off. Set with REVIEW_REQUEST_DAYS.
  */

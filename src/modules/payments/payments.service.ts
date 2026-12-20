@@ -25,7 +25,9 @@ import { AnalyticsService } from '../analytics/analytics.service.js';
 import { ProviderTimeoutError } from '../../integrations/provider-fetch.js';
 import { squareListSettledMs } from '../../config/payments.config.js';
 import { squareRefusedForCertain } from './square-answers.js';
-import { everyAttemptRefused } from '../orders/unsure-charge.js';
+import { CHARGE_UNSURE, UNSURE_SINCE, everyAttemptRefused } from '../orders/unsure-charge.js';
+import { OWN_CHECKING_MESSAGE } from '../orders/own-hold.js';
+import { orderHoldMinutes } from '../../config/orders.config.js';
 import type { VisitSource } from '../analytics/source.js';
 
 export interface PaymentStarted {
@@ -65,6 +67,15 @@ const unconfirmed = (provider: 'Square' | 'PayPal') =>
     'PAYMENT_UNCONFIRMED',
   );
 
+/**
+ * The order's charge has been unsure (CHARGE_UNSURE) for longer than the hold ($2 minutes since its earliest unanswered attempt).
+ * Before the unsure-charge rule the hold cancelled such an order, so no new attempt could reach the provider after it; it now stays
+ * pending, and a new attempt days later would rely on the provider still remembering the payment key. It is refused instead, and
+ * left to the payment check (or a person) to settle.
+ */
+const UNSURE_PAST_THE_HOLD = `select 1 from public.orders o
+  where o.id = $1 and ${CHARGE_UNSURE} and ${UNSURE_SINCE} < now() - make_interval(mins => $2::int)`;
+
 /** Talks to PayPal and Square on behalf of an order; OrdersService records what happened. */
 @Injectable()
 export class PaymentsService {
@@ -97,6 +108,12 @@ export class PaymentsService {
       const age = Date.now() - new Date(String(startedAt)).getTime();
       return age >= squareListSettledMs() ? 'none' : 'unknown';
     };
+  }
+
+  /** Refuses a new attempt to charge an order whose charge has been unsure for longer than the hold (UNSURE_PAST_THE_HOLD). */
+  private async refuseLongUnsure(order: OrderRow) {
+    if (await this.db.one(UNSURE_PAST_THE_HOLD, [order.id, orderHoldMinutes()]))
+      throw new AppError(OWN_CHECKING_MESSAGE, 504, 'PAYMENT_UNCONFIRMED');
   }
 
   /**
@@ -182,6 +199,7 @@ export class PaymentsService {
     );
     if (!order) throw new AppError('Checkout order not found.', 404);
     if (alreadyPaid(order)) return { orderId: order.id, status: order.status };
+    await this.refuseLongUnsure(order);
     await this.orders.assertCapturable(order, this.askProvider(order));
     await this.orders.beginCapture(order.id);
 
@@ -225,6 +243,7 @@ export class PaymentsService {
     );
     if (!order) throw new AppError('Checkout order not found.', 404);
     if (alreadyPaid(order)) return { orderId: order.id, status: order.status };
+    await this.refuseLongUnsure(order);
     await this.orders.assertCapturable(order, this.askProvider(order));
 
     // Square's order comes first, before the charge is marked as started: if this call fails, no payment was asked for by this

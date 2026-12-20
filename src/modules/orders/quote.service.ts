@@ -180,13 +180,13 @@ const OWN_CHARGING = `select o.id from public.orders o
  * How the buyer's latest own checkout (by account $1 or the tab's token hash $2) that this quote is about (OWN_ORDER_ABOUT, the same
  * test as OWN_CHARGING's) whose charge was asked for ended, when it was settled in the last $5 minutes (SETTLED_SHOWN_MINUTES). Only that latest one is looked at,
  * settled or not: an older order must never answer for a payment that is still unknown.
- *  - paid: the money arrived (also late, on a checkout the hold had already cancelled: markPaid records it as paid), and the answer to
+ *  - paid: the money arrived (also late, on a checkout that was already cancelled: markPaid records it as paid), and the answer to
  *    the charge itself never told the browser. Proven by the tab's token (the website forgets it once a payment is answered), or, for
  *    a match by account alone, by the payment having been recorded by the payment check or a provider webhook (`recovered_by` in the
  *    'paid' event, PaymentRecoveryService.settle), so an ordinary earlier purchase of the same item is never reported as news.
  *  - not paid: cancelled with a 'payment_failed' event, the provider having taken nothing for it.
- * Anything else is no row: still pending, or cancelled by the hold while its charge was still unsure ('expired': nobody knows yet
- * whether it was paid), or an ordinary purchase.
+ * Anything else is no row: still pending, or cancelled while its charge was still unsure (by staff, OrdersService.cancelUnpaid, or
+ * by the hold before the unsure-charge rule, 'expired': nobody knows yet whether it was paid), or an ordinary purchase.
  */
 const OWN_SETTLED = `with latest as (
   select o.* from public.orders o
@@ -211,17 +211,22 @@ select o.id, o.status, o.paid_at is not null as paid, o.discount_code,
 
 /**
  * The asker's own order was just paid for these units (ownSettled): a line that can't be had because that order took it says so,
- * instead of "sold out" as if someone else bought it. The warning's code is kept, so the cart is still updated the same way.
+ * instead of "sold out" as if someone else bought it. Only when that order bought at least as many as the cart asks for: a cart that
+ * asks for more keeps its own warning, which says the quantity was cut. The warning's code is kept, so the cart is still updated the
+ * same way.
  */
 function theirOwn(
   warnings: QuoteWarning[],
   settled: SettledPayment,
   byId: Map<string, { product_name: string | null }>,
+  asked: QuoteInput['items'],
 ) {
-  const bought = new Set(settled.items.map((i) => i.variationId));
+  const total = (list: { variationId: string; quantity: number }[], id: string) =>
+    list.filter((i) => i.variationId === id).reduce((n, i) => n + Number(i.quantity), 0);
   for (const w of warnings) {
-    if (!bought.has(w.variationId) || (w.code !== 'OUT_OF_STOCK' && w.code !== 'QTY_REDUCED'))
-      continue;
+    if (w.code !== 'OUT_OF_STOCK' && w.code !== 'QTY_REDUCED') continue;
+    const bought = total(settled.items, w.variationId);
+    if (!bought || total(asked, w.variationId) > bought) continue;
     const name = byId.get(w.variationId)?.product_name ?? 'This item';
     w.message = `You bought ${name}: it's in your order #${settled.orderId}.`;
   }
@@ -478,7 +483,7 @@ export class QuoteService {
       if (priced.line) lines.push(priced.line);
     }
     await this.checkRequirements(lines, warnings, input.userId ?? null, tx);
-    if (settled?.paid) theirOwn(warnings, settled, byId);
+    if (settled?.paid) theirOwn(warnings, settled, byId, input.items);
     if (pickup && lines.some((l) => l.isPreorder))
       throw new AppError(PICKUP_PREORDER_MESSAGE, 400, 'PICKUP_UNAVAILABLE');
     const subtotal = lines.reduce((sum, l) => sum + l.lineCents, 0);

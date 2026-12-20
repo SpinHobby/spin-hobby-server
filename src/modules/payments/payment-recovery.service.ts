@@ -48,11 +48,13 @@ const MARK_CHECKED = `update public.orders
 /**
  * When the provider was last asked about the order, whatever it said (orders the check keeps asking about take turns), and, when it
  * gave no definite answer, why ($2) and whether it said the payment is still in progress ($3: staff cancel waits for it then,
- * OrdersService.cancelUnpaid).
+ * OrdersService.cancelUnpaid). $3 null (the provider could not be asked) keeps what its last real answer said: one failed lookup must
+ * never let staff cancel a payment the provider still has in progress.
  */
 const MARK_ASKED = `update public.orders
     set provider_metadata = provider_metadata
-      || jsonb_build_object('payment_asked_at', now(), 'payment_unknown_reason', $2::text, 'payment_in_progress', $3::boolean)
+      || jsonb_build_object('payment_asked_at', now(), 'payment_unknown_reason', $2::text,
+           'payment_in_progress', coalesce($3::boolean, (provider_metadata ->> 'payment_in_progress')::boolean, false))
   where id = $1`;
 
 /** What the provider says became of an order's charge. */
@@ -145,23 +147,27 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
     const due = await this.db.many<Order>(DUE, [paymentRecoveryAfterMinutes()]);
     const summary: RecoverySummary = { checked: 0, recovered: 0, released: 0, unknown: 0 };
     for (const order of due) {
-      // a local copy with no payment keys has no provider to ask
-      if (testPaymentsActive(order.provider)) continue;
+      // a local copy with no payment keys has no provider to ask; noted as asked, so it takes its turn behind the others
+      if (testPaymentsActive(order.provider)) {
+        await this.db.exec(MARK_ASKED, [order.id, 'a test payment: no provider to ask', null]);
+        continue;
+      }
       summary.checked++;
-      let unknown: { reason: string; inProgress: boolean } | null = null;
+      let unknown: { reason: string; inProgress: boolean | null } | null = null;
       try {
         const outcome = await this.check(order);
         summary[outcome.kind]++;
         if (outcome.kind === 'unknown') unknown = outcome;
       } catch (e) {
         summary.unknown++;
-        unknown = { reason: 'the payment provider could not be asked', inProgress: false };
+        unknown = { reason: 'the payment provider could not be asked', inProgress: null };
         this.logger.warn(`Payment check for order #${order.id} failed: ${errorText(e)}`);
       }
       await this.db.exec(MARK_ASKED, [
         order.id,
         unknown?.reason ?? null,
-        unknown ? unknown.inProgress : null,
+        // a real answer (paid, nothing there, or no definite answer) says whether it is in progress; a failed lookup keeps the last one
+        unknown ? unknown.inProgress : false,
       ]);
     }
     return summary;
