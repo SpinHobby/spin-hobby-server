@@ -670,6 +670,38 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  /**
+   * "Payment unanswered" to the owner and staff (OrderAlertsService.notifyUnanswered): the order's charge has had no definite answer
+   * from the provider, so the shop keeps its items held until the provider or a person settles it (orders/unsure-charge.ts).
+   */
+  unansweredChargeHtml(
+    order: Pick<OrderRow, 'id' | 'total_cents' | 'provider'>,
+    items: Pick<OrderItemRow, 'name' | 'quantity'>[],
+    options: { reminder?: boolean; reason?: string | null } = {},
+  ) {
+    const C = EMAIL_COLORS;
+    const provider = order.provider === 'paypal' ? 'PayPal' : 'Square';
+    const rows = items
+      .map(
+        (i) =>
+          `<tr><td style="padding:4px 12px 4px 0">${escape(i.name)}</td>` +
+          `<td style="padding:4px 0;white-space:nowrap">× ${escape(i.quantity)}</td></tr>`,
+      )
+      .join('');
+    return (
+      `<p>The charge for web order <strong>#${escape(order.id)}</strong> (<strong>${money(order.total_cents)} CAD</strong>) has had no answer from ${provider} ` +
+      `${options.reminder ? 'for a day now' : 'for more than 15 minutes'}. The buyer may or may not have paid, so these items stay held and off sale:</p>` +
+      `<table style="border-collapse:collapse">${rows}</table>` +
+      (options.reason
+        ? `<p><strong>Last payment check:</strong> ${escape(options.reason)}.</p>`
+        : '') +
+      `<p><strong>What to do:</strong> look the order up in ${provider}. If the payment went through, the shop records it on its own within minutes once ${provider} answers. ` +
+      `If ${provider} holds no payment for it, press Cancel order in the admin to put the items back on sale (or void a payment still in progress in ${provider} first).</p>` +
+      emailButton(`${site()}/admin#Orders/${order.id}`, `Open order #${order.id} in Admin`) +
+      `<p style="font-size:12px;color:${C.muted}">You get this once when a payment goes unanswered, and once more if it is still unanswered a day later.</p>`
+    );
+  }
+
   /** Receipt sent once an order is paid. `order`/`items` are rows from orders / order_items. */
   confirmationHtml(
     order: OrderRow & OrderDeliveryColumns,
