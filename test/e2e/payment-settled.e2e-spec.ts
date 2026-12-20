@@ -213,7 +213,7 @@ describe('a buyer whose unsure first payment the payment check records as paid',
     }
   });
 
-  it('is told the same when the payment is recorded late, on a checkout the hold had already cancelled', async () => {
+  it('is told the same when the payment is recorded late, on a checkout staff had already cancelled', async () => {
     const buyer = await signUp(pglite, `late-${unique()}@example.com`);
     const rival = await signUp(pglite, `late-rival-${unique()}@example.com`);
     for (const [i, who] of ([{}, { auth: buyer.auth }] as Who[]).entries()) {
@@ -223,9 +223,14 @@ describe('a buyer whose unsure first payment the payment check records as paid',
       const first = await unsureCharge(item, { ...who, code });
       const proof: Who = who.auth ? { auth: who.auth, code } : { code, holdToken: first.holdToken };
       await chargedAgo(first.orderId, 31, true);
-      expect(await shop.app.get(OrdersService).expireStale()).toBe(1);
+      // the hold keeps an unsure charge (orders/unsure-charge.ts); staff cancel it by hand once it is on the stuck-payment alert
+      await shop.app.get(OrdersService).expireStale();
+      expect(await status(first.orderId)).toBe('pending');
+      expect(await shop.app.get(OrdersService).cancelUnpaid(first.orderId, 'staff')).toEqual({
+        cancelled: true,
+      });
       expect(await status(first.orderId)).toBe('cancelled');
-      // cancelled by the hold while its charge was unsure: nobody knows yet, so nothing is said either way
+      // cancelled while its charge was unsure: nobody knows yet, so nothing is said either way
       expect((await quote(item, proof).expect(200)).body.paymentSettled).toBeNull();
       const before = await strangers(item, code, rival);
 
@@ -348,10 +353,17 @@ describe('an older settled order never answers for a payment that is still unkno
       mock.restore();
     }
   };
-  /** The hold lets the order go while its charge is still unsure. */
+  /**
+   * The order is let go while its charge is still unsure: the hold keeps it (orders/unsure-charge.ts), so staff cancel it by hand
+   * once it is on the stuck-payment alert.
+   */
   const letGoUnsure = async (id: number) => {
     await chargedAgo(id, 31, true);
     await shop.app.get(OrdersService).expireStale();
+    expect(await status(id)).toBe('pending');
+    expect(await shop.app.get(OrdersService).cancelUnpaid(id, 'staff')).toEqual({
+      cancelled: true,
+    });
     expect(await status(id)).toBe('cancelled');
   };
 
