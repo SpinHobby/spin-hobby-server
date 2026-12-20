@@ -289,7 +289,8 @@ export class HealthService {
 
   /**
    * Discount codes whose stored count of uses differs from the orders holding them (a count left one too high by an order that crossed
-   * a deploy or rollback). How many only: the codes are named in the server log, since this page is public. Never fails readiness.
+   * a deploy or rollback). How many only: the codes are hinted at in the server log, since this page is public. The answer is at most
+   * a few minutes old (CodeUsesCheckService.report), so a monitor polling this page never runs the query each time. Never fails readiness.
    */
   private async discountCodes(): Promise<Check> {
     try {

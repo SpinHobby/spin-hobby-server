@@ -4,7 +4,10 @@ import { OrderAlertsService } from '../../src/modules/orders/order-alerts.servic
 import { OrdersService } from '../../src/modules/orders/orders.service.js';
 import { PaymentRecoveryService } from '../../src/modules/payments/payment-recovery.service.js';
 import { SquareOrderCloser } from '../../src/modules/payments/square-order-closer.service.js';
-import { CodeUsesCheckService } from '../../src/modules/discounts/code-uses-check.service.js';
+import {
+  CodeUsesCheckService,
+  driftLine,
+} from '../../src/modules/discounts/code-uses-check.service.js';
 import { mockFetch, seedProduct } from '../support/harness.js';
 import { address, startShop } from '../support/shop.js';
 
@@ -144,6 +147,16 @@ const completed = () => ({
   payment: { id: `SQ-PAY-${unique()}`, status: 'COMPLETED', receipt_url: 'https://sq/r' },
 });
 const unavailable = () => new Response('{}', { status: 503 });
+/** Square refused the request itself (a final 4xx that is not a decline): no payment was made by it. */
+const invalidRequest = () =>
+  new Response(
+    JSON.stringify({
+      errors: [
+        { category: 'INVALID_REQUEST_ERROR', code: 'INVALID_VALUE', detail: 'Invalid value.' },
+      ],
+    }),
+    { status: 400, headers: { 'content-type': 'application/json' } },
+  );
 
 /**
  * Square, faked. `charge` answers each payment (POST /v2/payments), `list` the payments the payment check lists, `orderState` the
@@ -221,9 +234,9 @@ beforeEach(async () => {
 });
 
 describe('a retry after a charge that never reached Square', () => {
-  /** A checkout whose first charge failed with an unknown outcome (Square answered 503): it keeps its hold. */
+  /** A checkout whose first charge Square refused as a request (a 400, not a decline): it keeps its hold. */
   const failedFirstCharge = async (item: string) => {
-    const mock = square({ charge: unavailable });
+    const mock = square({ charge: invalidRequest });
     try {
       const { orderId } = (await intent(item)).body;
       await pay(orderId).expect(502);
@@ -286,7 +299,7 @@ describe('a retry after a charge that never reached Square', () => {
     expect((await order(id)).status).toBe('pending');
   });
 
-  it('records that Square answered the failed attempt, so its "no payment" can be trusted at once', async () => {
+  it('records that Square refused the failed attempt for certain, so its "no payment" can be trusted at once', async () => {
     const item = await oneOff();
     const id = await failedFirstCharge(item);
     const meta = (await order(id)).provider_metadata;
@@ -377,6 +390,64 @@ describe('a retry after a charge that never reached Square', () => {
       Object.assign(process.env, saved);
       if (!('DEV_TEST_PAYMENTS' in saved)) delete process.env.DEV_TEST_PAYMENTS;
     }
+  });
+});
+
+describe("which of Square's error answers prove that no payment was made", () => {
+  /** Square answers the charge with an error of this HTTP status (its category as Square gives it for that status). */
+  const answer =
+    (status: number, code = 'BAD_REQUEST', category = 'INVALID_REQUEST_ERROR') =>
+    () =>
+      new Response(JSON.stringify({ errors: [{ category, code, detail: 'Refused.' }] }), {
+        status,
+        headers: { 'content-type': 'application/json' },
+      });
+  /** A checkout whose first charge Square answered with `charge`, then the item sold at the booth: the buyer presses Pay again. */
+  const retryAfter = async (charge: () => Response) => {
+    const item = await oneOff();
+    const first = square({ charge });
+    let id: number;
+    try {
+      id = (await intent(item)).body.orderId;
+      await pay(id).expect(502);
+    } finally {
+      first.restore();
+    }
+    await squareCount(item, '0');
+    const mock = square(); // Square lists no payment for the order (yet)
+    try {
+      return { id, res: await pay(id), charges: mock.charges().length };
+    } finally {
+      mock.restore();
+    }
+  };
+
+  const unsure: [string, () => Response][] = [
+    ['a 409 (a request with the same key still running)', answer(409, 'CONFLICT')],
+    ['a 429 (too many requests)', answer(429, 'RATE_LIMITED', 'RATE_LIMIT_ERROR')],
+    ['a 502 from a gateway', answer(502, 'BAD_GATEWAY', 'API_ERROR')],
+    ['a 504 from a gateway', answer(504, 'GATEWAY_TIMEOUT', 'API_ERROR')],
+    ['a 503 with an empty body (Square unavailable)', unavailable],
+    ['a 400 saying the key was used for another request', answer(400, 'IDEMPOTENCY_KEY_REUSED')],
+  ];
+  for (const [what, charge] of unsure)
+    it(`after ${what}, a retry inside the wait keeps the hold and says the payment is still being checked`, async () => {
+      const { id, res, charges } = await retryAfter(charge);
+      expect(res.status).toBe(504);
+      expect(res.body.code).toBe('PAYMENT_UNCONFIRMED');
+      expect(res.body.error).toContain("Please don't pay again yet"); // the buyer is told it is still being checked
+      expect(charges).toBe(0);
+      const row = await order(id);
+      expect(row.status).toBe('pending');
+      expect(row.provider_metadata.capture_answered_for).toBeUndefined();
+    });
+
+  it('after a final 400 (Square refused the request itself), an empty payment list is trusted at once', async () => {
+    const { id, res, charges } = await retryAfter(answer(400, 'INVALID_VALUE'));
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('ORDER_EXPIRED');
+    expect(charges).toBe(0);
+    expect((await order(id)).status).toBe('cancelled');
   });
 });
 
@@ -723,7 +794,12 @@ describe('the discount code count check', () => {
 
     // the old code counted the use again when it recorded the payment (a rollback across the change)
     await pglite.query("update public.discount_codes set uses = 2 where code = 'DRIFT-EDGE'");
-    expect(await check.logDrift()).toEqual([{ code: 'DRIFT-EDGE', stored: 2, held: 1 }]);
+    const drift = await check.logDrift();
+    expect(drift).toEqual([{ id: expect.any(String), code: 'DRIFT-EDGE', stored: 2, held: 1 }]);
+    expect(driftLine(drift)).toContain(
+      `code ${drift[0].id} (DR…, 10 characters) counts 2, orders hold 1`,
+    );
+    expect(driftLine(drift)).not.toContain('DRIFT-EDGE');
     const report = (await health()).checks.discountCodes;
     expect(report).toMatchObject({ ok: false, differing: 1 });
     expect(report.warning).toContain('1 discount code count');
