@@ -239,9 +239,11 @@ export class QuoteService {
       openCodeUses?: number;
       /**
        * POST /cart/quote: who is asking. Their own releasable checkouts (ownReleasable) don't hold stock against them, as
-       * POST /checkout/intent will cancel them; nothing is changed by asking. (Inside createFromQuote they are cancelled first.)
+       * POST /checkout/intent will cancel them; nothing is changed by asking.
        */
       owner?: HoldOwner;
+      /** POST /checkout/intent: the buyer's own checkouts it locked and will cancel (OrdersService.createFromQuote), left out. */
+      releasing?: number[];
     } = {},
   ): Promise<Quote> {
     const { pickupInstructions, ...normalized } = forDelivery(input);
@@ -270,16 +272,18 @@ export class QuoteService {
       throw new AppError('One or more products are no longer available.');
     // a live sale event lowers a line's price by the same rule the catalog shows (Admin > Sales); the order keeps that price
     const rows = await this.sales.priceCartRows(listed, tx);
-    const own = options.owner
-      ? await this.ownReleasable(
-          options.owner,
-          {
-            variationIds: ids,
-            code: input.discountCode?.trim() ? normalizeCode(input.discountCode) : null,
-          },
-          tx,
-        )
-      : [];
+    const own = options.releasing
+      ? options.releasing
+      : options.owner
+        ? await this.ownReleasable(
+            options.owner,
+            {
+              variationIds: ids,
+              code: input.discountCode?.trim() ? normalizeCode(input.discountCode) : null,
+            },
+            tx,
+          )
+        : [];
     const held = await this.held(ids, tx, options.excludeOrderId, own);
     const [settings, tax] = await Promise.all([
       this.store.settings(tx),
