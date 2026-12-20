@@ -427,6 +427,7 @@ describe("which of Square's error answers prove that no payment was made", () =>
     ['a 429 (too many requests)', answer(429, 'RATE_LIMITED', 'RATE_LIMIT_ERROR')],
     ['a 502 from a gateway', answer(502, 'BAD_GATEWAY', 'API_ERROR')],
     ['a 504 from a gateway', answer(504, 'GATEWAY_TIMEOUT', 'API_ERROR')],
+    ['a 503 with an empty body (Square unavailable)', unavailable],
     ['a 400 saying the key was used for another request', answer(400, 'IDEMPOTENCY_KEY_REUSED')],
   ];
   for (const [what, charge] of unsure)
@@ -434,6 +435,7 @@ describe("which of Square's error answers prove that no payment was made", () =>
       const { id, res, charges } = await retryAfter(charge);
       expect(res.status).toBe(504);
       expect(res.body.code).toBe('PAYMENT_UNCONFIRMED');
+      expect(res.body.error).toContain("Please don't pay again yet"); // the buyer is told it is still being checked
       expect(charges).toBe(0);
       const row = await order(id);
       expect(row.status).toBe('pending');
