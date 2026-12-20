@@ -291,7 +291,11 @@ describe('orders that are never let go', () => {
       const first = (await intent(item, who).expect(200)).body;
       await chargeStarted(first.orderId);
       const proof = { ...who, holdToken: first.holdToken };
-      expect(warningCodes((await quote(item, proof).expect(200)).body)).toEqual(['OUT_OF_STOCK']);
+      // its unit is still held, for everyone: the buyer's own quote says it is being checked instead of sold
+      const mine = (await quote(item, proof).expect(200)).body;
+      expect(warningCodes(mine)).toEqual([]);
+      expect(mine.paymentChecking).toContain("Please don't pay again yet");
+      expect(warningCodes((await quote(item).expect(200)).body)).toEqual(['OUT_OF_STOCK']);
       // its money may still arrive: a second checkout for it is refused as still being checked (see the next describe)
       expect((await intent(item, proof).expect(504)).body.code).toBe('PAYMENT_UNCONFIRMED');
       expect((await order(first.orderId)).status).toBe('pending');
@@ -474,6 +478,51 @@ describe('a payment whose outcome Square left unsure', () => {
         await intent(item, { ...who, holdToken: first.holdToken }).expect(200);
       }
     });
+
+  it("after a 503 on the last unit with a single-use code, the buyer's own quote says it is being checked, never sold or used up", async () => {
+    const buyer = await signUp(pglite, `last-unit-${unique()}@example.com`);
+    const rival = await signUp(pglite, `last-rival-${unique()}@example.com`);
+    for (const [i, who] of ([{}, { auth: buyer.auth }] as Who[]).entries()) {
+      const code = `ONCE-LAST-${i}`;
+      await addCode(code, 1);
+      const item = await oneOff(1);
+      const first = (await intent(item, { ...who, code }).expect(200)).body;
+      const mock = squareAnswering(answer(503, 'SERVICE_UNAVAILABLE', 'API_ERROR'));
+      try {
+        await pay(first.orderId).expect(502);
+        expect((await order(first.orderId)).provider_metadata.code_claimed).toBe(true);
+        expect(await usesOf(code)).toBe(1);
+        const proof = { ...who, code, holdToken: first.holdToken };
+        // Pay again on the website: the quote first, then (were it to go ahead) the new checkout
+        const mine = (await quote(item, proof).expect(200)).body;
+        expect(mine.paymentChecking).toContain("Please don't pay again yet");
+        expect(warningCodes(mine)).toEqual([]);
+        expect(mine.discount).toMatchObject({ code });
+        expect(mine.discountMessage).toBeNull();
+        expect((await intent(item, proof).expect(504)).body.code).toBe('PAYMENT_UNCONFIRMED');
+        expect(mock.charges()).toBe(1);
+        // everyone else is still refused the unit and the code, and is told nothing about another's payment
+        for (const other of [
+          { code },
+          { code, holdToken: strangerToken() },
+          { code, auth: rival.auth },
+        ] as Who[]) {
+          const theirs = (await quote(item, other).expect(200)).body;
+          expect(theirs.paymentChecking).toBeNull();
+          expect(warningCodes(theirs)).toEqual(['OUT_OF_STOCK']);
+          expect(theirs.discountMessage).toBe('That code has been used up.');
+          const refused = await intent(item, { ...other, email: 'rival@example.com' }).expect(409);
+          expect(warningCodes(refused.body)).toEqual(['OUT_OF_STOCK']);
+          expect(refused.body.quote.discountMessage).toBe('That code has been used up.');
+        }
+      } finally {
+        mock.restore();
+      }
+      expect((await order(first.orderId)).status).toBe('pending');
+      expect(await events(first.orderId)).toEqual(['created']);
+      expect(await usesOf(code)).toBe(1);
+    }
+  });
 
   it('after a final 400 (no payment for certain), a new checkout is not held up', async () => {
     const item = await oneOff(2);
