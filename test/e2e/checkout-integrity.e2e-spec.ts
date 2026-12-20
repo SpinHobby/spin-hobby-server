@@ -518,7 +518,14 @@ describe('a code with one use', () => {
       first: true,
     });
     expect(await usesOf('ONCE-D')).toBe(1);
-    expect(await events(late)).toEqual(['created', 'cancelled', 'code_over_limit', 'paid']);
+    // paid after staff cancelled it: marked for a decision (OrdersService.notePaidAfterCancel)
+    expect(await events(late)).toEqual([
+      'created',
+      'cancelled',
+      'code_over_limit',
+      'paid',
+      'paid_after_cancel',
+    ]);
   });
 });
 

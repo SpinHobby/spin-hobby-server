@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Db } from '../../database/db.service.js';
 import { EmailService } from '../../integrations/email/email.service.js';
-import { orderAlertEmails } from '../../config/email.config.js';
+import { orderAlertEmails, paymentAlertEmails } from '../../config/email.config.js';
 import { OrderAlertsService } from './order-alerts.service.js';
 
 const saved = { ...process.env };
@@ -68,6 +68,21 @@ function fakeEmail(send: (to: string, subject: string, html: string) => Promise<
   return { email, calls };
 }
 
+describe('paymentAlertEmails', () => {
+  it('is the owner and staff by default, and still when ORDER_ALERT_EMAILS is off', () => {
+    expect(paymentAlertEmails()).toEqual(['boss@spinhobby.com', 'helper@spinhobby.com']);
+    process.env.ORDER_ALERT_EMAILS = 'off';
+    expect(orderAlertEmails()).toEqual([]);
+    expect(paymentAlertEmails()).toEqual(['boss@spinhobby.com', 'helper@spinhobby.com']);
+  });
+  it('is only the named addresses when ORDER_ALERT_EMAILS lists some', () => {
+    process.env.ORDER_ALERT_EMAILS = 'Packer@spinhobby.com, not-an-address';
+    expect(paymentAlertEmails()).toEqual(['packer@spinhobby.com']);
+    process.env.ORDER_ALERT_EMAILS = 'not-an-address';
+    expect(paymentAlertEmails()).toEqual(['boss@spinhobby.com', 'helper@spinhobby.com']);
+  });
+});
+
 describe('orderAlertEmails', () => {
   it('is the owner and staff by default, without duplicates', () => {
     expect(orderAlertEmails()).toEqual(['boss@spinhobby.com', 'helper@spinhobby.com']);
@@ -102,41 +117,54 @@ describe('OrderAlertsService', () => {
     expect(html).not.toContain('ORDER_ALERT_EMAILS');
   });
 
-  it('emails "Payment unanswered" to each alert address with the items held, the last check and what to do; a reminder says so', async () => {
+  it('words "Payment unanswered" with the items held, the last check and what to do; a reminder says so', async () => {
     const { db } = fakeDb({
       order: {
         provider: 'square',
         provider_metadata: { payment_unknown_reason: 'the Square payment is still in progress' },
       },
     });
-    const { email, calls } = fakeEmail(async () => true);
+    const { email } = fakeEmail(async () => true);
     const alerts = new OrderAlertsService(db, email);
-    await alerts.notifyUnanswered(42, false);
-    expect(calls.map((c) => [c.to, c.subject, c.kind])).toEqual([
-      ['boss@spinhobby.com', 'Payment unanswered: order #42, items held', 'order'],
-      ['helper@spinhobby.com', 'Payment unanswered: order #42, items held', 'order'],
-    ]);
-    const html = calls[0].html;
-    expect(html).toContain('Rem &lt;Figure&gt;');
-    expect(html).toContain('no answer from Square');
-    expect(html).toContain('stay held and off sale');
-    expect(html).toContain('the Square payment is still in progress');
-    expect(html).toContain('Cancel order');
-    await alerts.notifyUnanswered(42, true);
-    expect(calls[2].subject).toBe('Still unanswered: order #42, items held');
-    expect(calls[2].html).toContain('for a day now');
+    const first = await alerts.compose({
+      order_id: 42,
+      event_type: 'charge_unanswered_alert',
+      data: { stage: 'stuck' },
+    });
+    expect(first?.subject).toBe('Payment unanswered: order #42, items held');
+    expect(first?.html).toContain('Rem &lt;Figure&gt;');
+    expect(first?.html).toContain('no answer from Square');
+    expect(first?.html).toContain('stay held and off sale');
+    expect(first?.html).toContain('the Square payment is still in progress');
+    expect(first?.html).toContain('Cancel order');
+    const reminder = await alerts.compose({
+      order_id: 42,
+      event_type: 'charge_unanswered_alert',
+      data: { stage: 'reminder' },
+    });
+    expect(reminder?.subject).toBe('Still unanswered: order #42, items held');
+    expect(reminder?.html).toContain('for a day now');
   });
 
-  it('never throws when the unanswered-payment email fails', async () => {
-    const { email } = fakeEmail(async () => {
-      throw new Error('resend down');
+  it('words "Paid after it was cancelled" as a decision, with the stock warning and an earlier order of the same buyer', async () => {
+    const db = {
+      one: async (sql: string) =>
+        sql.includes(' as ids ') ? { ids: [43] } : { ...ORDER, provider: 'square' },
+      many: async (sql: string) =>
+        sql.includes('check_stock') ? [{ items: [{ name: 'Rem <Figure>' }] }] : ITEMS,
+      exec: async () => undefined,
+    } as unknown as Db;
+    const { email } = fakeEmail(async () => true);
+    const late = await new OrderAlertsService(db, email).compose({
+      order_id: 42,
+      event_type: 'paid_after_cancel',
+      data: { cancelled_by: 'staff', charge_unanswered: true },
     });
-    await expect(
-      new OrderAlertsService(fakeDb().db, email).notifyUnanswered(42, false),
-    ).resolves.toBeUndefined();
-    await expect(
-      new OrderAlertsService(fakeDb({ fail: true }).db, email).notifyUnanswered(42, false),
-    ).resolves.toBeUndefined();
+    expect(late?.subject).toBe('Paid after it was cancelled: order #42 needs a decision');
+    expect(late?.html).toContain('Check stock first.');
+    expect(late?.html).toContain('by staff while its payment had no answer');
+    expect(late?.html).toContain('The same buyer also paid</strong> order #43');
+    expect(late?.html).toContain('refund it in the admin');
   });
 
   it('marks a test payment, and any order on the staging server, as not real', async () => {

@@ -671,7 +671,60 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * "Payment unanswered" to the owner and staff (OrderAlertsService.notifyUnanswered): the order's charge has had no definite answer
+   * "Paid after it was cancelled" to the owner and staff (OrderAlertsService): a payment arrived for an order that was already
+   * cancelled, so its units may have been sold again (`short`: the lines the stock check flagged) or its buyer may have paid again
+   * (`alsoPaid`). It needs a decision: ship it if the units are there, else refund it.
+   */
+  paidAfterCancelHtml(
+    order: Pick<OrderRow, 'id' | 'total_cents' | 'provider'>,
+    items: Pick<OrderItemRow, 'name' | 'quantity'>[],
+    options: {
+      short: string[];
+      alsoPaid: number[];
+      cancelledBy: 'staff' | 'hold' | 'other';
+      chargeUnanswered: boolean;
+    },
+  ) {
+    const C = EMAIL_COLORS;
+    const provider = order.provider === 'paypal' ? 'PayPal' : 'Square';
+    const rows = items
+      .map(
+        (i) =>
+          `<tr><td style="padding:4px 12px 4px 0">${escape(i.name)}</td>` +
+          `<td style="padding:4px 0;white-space:nowrap">× ${escape(i.quantity)}</td></tr>`,
+      )
+      .join('');
+    const how =
+      options.cancelledBy === 'staff'
+        ? options.chargeUnanswered
+          ? 'by staff while its payment had no answer'
+          : 'by staff'
+        : options.cancelledBy === 'hold'
+          ? 'when its checkout ran out of time'
+          : 'before this payment reached us';
+    const short = options.short.length
+      ? `<div style="margin:0 0 18px;padding:14px 16px;border-radius:12px;border:2px solid ${C.gold};background:${C.bg}">` +
+        `<p style="margin:0"><strong>Check stock first.</strong> The shop's count says these may already be gone: ` +
+        `${options.short.map((n) => escape(n)).join(', ')}.</p></div>`
+      : '';
+    const also = options.alsoPaid.length
+      ? `<p><strong>The same buyer also paid</strong> ${options.alsoPaid.map((id) => `order #${escape(id)}`).join(', ')} for these items: they may have paid twice.</p>`
+      : '';
+    return (
+      short +
+      `<p>${provider} took <strong>${money(order.total_cents)} CAD</strong> for web order <strong>#${escape(order.id)}</strong>, ` +
+      `which had already been cancelled ${how}. Its items were back on sale in between, so they may have been sold again.</p>` +
+      `<table style="border-collapse:collapse">${rows}</table>` +
+      also +
+      `<p><strong>It needs a decision today:</strong> if the units are still here, ship it as usual. If they are not, or the buyer ` +
+      `paid twice, refund it in the admin. The buyer's receipt says we are checking the items and will email either tracking or a refund.</p>` +
+      emailButton(`${site()}/admin#Orders/${order.id}`, `Open order #${order.id} in Admin`) +
+      `<p style="font-size:12px;color:${C.muted}">You get this once for each payment that arrives after its order was cancelled.</p>`
+    );
+  }
+
+  /**
+   * "Payment unanswered" to the owner and staff (OrderAlertsService.deliverAlerts): the order's charge has had no definite answer
    * from the provider, so the shop keeps its items held until the provider or a person settles it (orders/unsure-charge.ts).
    */
   unansweredChargeHtml(
@@ -709,6 +762,11 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     handling: { days_min: number; days_max: number },
     /** The owner's pickup instructions, repeated on a pickup order's receipt. */
     pickupInstructions: string | null = null,
+    /**
+     * `late`: the payment arrived after the order had been cancelled, so its units may be gone: the receipt promises no packing date,
+     * only an email either way (tracking, or a refund), which is what staff then do (OrderAlertsService's "Paid after it was cancelled").
+     */
+    options: { late?: boolean } = {},
   ) {
     const site = storefrontUrl();
     const pickup = isPickup(order);
@@ -745,13 +803,20 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
         `<p>Thanks for your order! We've received your payment for order <strong>#${escape(order.id)}</strong>.</p>` +
         `<table style="border-collapse:collapse">${rows}${total('Subtotal', order.subtotal_cents)}${Number(order.discount_cents) ? total(`Discount${order.discount_code ? ` (${escape(order.discount_code)})` : ''}`, -Number(order.discount_cents)) : ''}${pickup ? total('Pickup in Calgary', 0) : total(`Shipping (${order.shipping_carrier ? escape(`${order.shipping_carrier} ${order.shipping_service ?? ''}`.trim()) : order.shipping_method === 'express' ? 'express' : 'standard'})`, order.shipping_cents)}` +
         `${total('Tax', order.tax_cents)}${total('Total (CAD)', order.total_cents, true)}</table>` +
+        (options.late
+          ? `<p><strong>Your payment reached us after this order had been cancelled</strong>, so we're checking that we still have ` +
+            `everything for you. We'll email you either way: ${pickup ? 'when it is ready to collect' : 'your tracking once it ships'}, ` +
+            `or a full refund if something is no longer available.</p>`
+          : '') +
         (pickup
-          ? `<p>${doodle('heart-red', 16)}&nbsp; <strong>You're picking this up in Calgary.</strong> We'll email you as soon as it's ready to collect.</p>` +
+          ? `<p>${doodle('heart-red', 16)}&nbsp; <strong>You're picking this up in Calgary.</strong>${options.late ? '' : " We'll email you as soon as it's ready to collect."}</p>` +
             pickupBox(pickupInstructions)
           : (address
               ? `<p>${doodle('heart-red', 16)}&nbsp; <strong>Shipping to</strong><br>${address}</p>`
               : '') +
-            `<p>We'll pack your order within ${handling_} business days and email you tracking once it ships.</p>`) +
+            (options.late
+              ? ''
+              : `<p>We'll pack your order within ${handling_} business days and email you tracking once it ships.</p>`)) +
         (order.gift_message
           ? `<p><strong>Your gift note</strong><br>${multiline(order.gift_message)}</p>`
           : '') +
