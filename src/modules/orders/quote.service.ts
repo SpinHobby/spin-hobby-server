@@ -120,6 +120,24 @@ const OWN_RELEASABLE = `select o.id from public.orders o
                        where oi.order_id = o.id and oi.square_variation_id = any($3::text[])))
     order by o.id`;
 
+/**
+ * The buyer's own checkouts (by account $1 or the tab's token hash $2) whose charge was asked for and whose outcome nobody knows
+ * yet: pending and unpaid, with no certain refusal recorded for the latest attempt (capture_answered_for), still inside the hold
+ * ($5 minutes, as QuoteService.held counts it), holding one of these variations ($3) or this code ($4). Their money may still
+ * arrive (a Square 5xx, 409 or 429, a timeout): payment recovery settles them, and the buyer must not be charged a second time
+ * meanwhile (OrdersService.createFromQuote refuses a new checkout for them).
+ */
+const OWN_CHARGING = `select o.id from public.orders o
+    where o.status = 'pending' and o.paid_at is null
+      and o.provider_metadata ->> 'capture_started_at' is not null
+      and o.provider_metadata ->> 'capture_answered_for' is distinct from o.provider_metadata ->> 'capture_started_at'
+      and o.created_at > now() - make_interval(mins => $5::int)
+      and (o.user_id = $1::uuid or o.provider_metadata ->> '${HOLD_TOKEN_HASH}' = $2::text)
+      and (o.discount_code = $4::text
+           or exists (select 1 from public.order_items oi
+                       where oi.order_id = o.id and oi.square_variation_id = any($3::text[])))
+    order by o.id`;
+
 /** Server-side price/stock/tax check. Never trusts prices from the browser. The rules live in quote-math.ts. */
 @Injectable()
 export class QuoteService {
@@ -185,6 +203,30 @@ export class QuoteService {
         owner.holdToken ? holdTokenHash(owner.holdToken) : null,
         only.variationIds,
         only.code,
+      ],
+      tx,
+    );
+    return rows.map((r) => Number(r.id));
+  }
+
+  /**
+   * The ids of the buyer's own pending checkouts for these variations or this code whose charge was asked for and may still go
+   * through (OWN_CHARGING). A buyer who proves nothing has none.
+   */
+  async ownCharging(
+    owner: HoldOwner,
+    only: { variationIds: string[]; code: string | null },
+    tx?: Queryable,
+  ): Promise<number[]> {
+    if (!owner.userId && !owner.holdToken) return [];
+    const rows = await this.db.many<{ id: number }>(
+      OWN_CHARGING,
+      [
+        owner.userId,
+        owner.holdToken ? holdTokenHash(owner.holdToken) : null,
+        only.variationIds,
+        only.code,
+        orderHoldMinutes(),
       ],
       tx,
     );
