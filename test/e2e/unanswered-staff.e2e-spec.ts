@@ -657,7 +657,11 @@ describe('a new attempt to charge an order unsure for longer than the hold', () 
     await chargedAgo(orderId, 31);
     let m = square({ charge: completed });
     try {
-      expect((await pay(orderId).expect(504)).body.code).toBe('PAYMENT_UNCONFIRMED');
+      const refused = (await pay(orderId).expect(504)).body;
+      expect(refused.code).toBe('PAYMENT_UNCONFIRMED');
+      expect(refused.error).toMatch(
+        /^We're still checking whether your earlier payment for this order went through/,
+      );
       expect(m.charges()).toBe(0);
     } finally {
       m.restore();
