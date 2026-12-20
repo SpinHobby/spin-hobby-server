@@ -12,7 +12,12 @@ import { normalizePostal, pickOption, type ShippingOption } from '../shipping/sh
 import { ShippingRatesService } from '../shipping/shipping-rates.service.js';
 import { SalesService } from '../sales/sales.service.js';
 import { localPickupOffered } from '../../config/pickup.config.js';
-import { HOLD_TOKEN_HASH, holdTokenHash, type HoldOwner } from './own-hold.js';
+import {
+  HOLD_TOKEN_HASH,
+  OWN_CHECKING_MESSAGE,
+  holdTokenHash,
+  type HoldOwner,
+} from './own-hold.js';
 import {
   PICKUP_OFF_MESSAGE,
   PICKUP_PLACE,
@@ -84,6 +89,13 @@ export interface Quote {
   delivery: DeliveryMethod;
   /** The owner's pickup instructions, on a pickup quote only (else null). */
   pickupInstructions: string | null;
+  /**
+   * POST /cart/quote for a proven buyer whose own earlier checkout for these items or this code has a charge that may still go
+   * through (ownCharging): what to tell them ("Please don't pay again yet"), and POST /checkout/intent refuses a new checkout
+   * meanwhile. That order's units and its claimed use of the code are the buyer's own, so they are not reported sold or used up.
+   * Null otherwise.
+   */
+  paymentChecking: string | null;
 }
 
 /**
@@ -314,19 +326,20 @@ export class QuoteService {
       throw new AppError('One or more products are no longer available.');
     // a live sale event lowers a line's price by the same rule the catalog shows (Admin > Sales); the order keeps that price
     const rows = await this.sales.priceCartRows(listed, tx);
+    const typedCode = input.discountCode?.trim() ? normalizeCode(input.discountCode) : null;
     const own = options.releasing
       ? options.releasing
       : options.owner
-        ? await this.ownReleasable(
-            options.owner,
-            {
-              variationIds: ids,
-              code: input.discountCode?.trim() ? normalizeCode(input.discountCode) : null,
-            },
-            tx,
-          )
+        ? await this.ownReleasable(options.owner, { variationIds: ids, code: typedCode }, tx)
         : [];
-    const held = await this.held(ids, tx, options.excludeOrderId, own);
+    // The asker's own checkout whose charge may still go through (a Square 5xx, 409 or 429): its unit and its claimed use of the code
+    // are theirs, so they are not told it sold or was used up, but that it is still being checked (`paymentChecking`). Nothing is
+    // freed by this: the order keeps its hold for everyone else, and a new checkout is refused until payment recovery settles it.
+    const charging =
+      options.owner && !options.releasing
+        ? await this.ownCharging(options.owner, { variationIds: ids, code: typedCode }, tx)
+        : [];
+    const held = await this.held(ids, tx, options.excludeOrderId, [...own, ...charging]);
     const [settings, tax] = await Promise.all([
       this.store.settings(tx),
       this.db.one<{ rate: number }>(
@@ -350,8 +363,24 @@ export class QuoteService {
     const subtotal = lines.reduce((sum, l) => sum + l.lineCents, 0);
     const typed = input.discountCode?.trim();
     const rule = typed ? await this.discounts.find(typed, tx) : null;
+    // a use the asker's own charging checkout claimed is in `uses` already (OrdersService.beginCapture): not counted against them
+    const ownClaims =
+      rule && charging.length
+        ? Number(
+            (
+              await this.db.one<{ n: number }>(
+                `select count(*)::int as n from public.orders
+                  where id = any($1::bigint[]) and discount_code = $2
+                    and coalesce((provider_metadata ->> 'code_claimed')::boolean, false)`,
+                [charging, rule.code],
+                tx,
+              )
+            )?.n ?? 0,
+          )
+        : 0;
+    const extraUses = (options.openCodeUses ?? 0) - ownClaims;
     const counted =
-      rule && options.openCodeUses ? { ...rule, uses: rule.uses + options.openCodeUses } : rule;
+      rule && extraUses ? { ...rule, uses: Math.max(0, Number(rule.uses) + extraUses) } : rule;
     const applied = typed ? applyDiscount(counted, subtotal) : null;
     const discount =
       rule && applied && !applied.message ? { code: rule.code, label: discountLabel(rule) } : null;
@@ -392,6 +421,7 @@ export class QuoteService {
       ),
       delivery: pickup ? 'pickup' : 'ship',
       pickupInstructions,
+      paymentChecking: charging.length ? OWN_CHECKING_MESSAGE : null,
     };
   }
 }

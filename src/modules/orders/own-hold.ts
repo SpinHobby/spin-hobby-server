@@ -12,6 +12,13 @@ import { createHash, randomBytes } from 'node:crypto';
  * order, or one whose charge may be moving, is never touched. A missing, malformed or wrong token simply proves nothing.
  */
 
+/**
+ * What the buyer is told while their own earlier checkout for these items or this code has a charge that may still go through
+ * (QuoteService.ownCharging): by POST /checkout/intent's 504 PAYMENT_UNCONFIRMED, and by POST /cart/quote's `paymentChecking`.
+ */
+export const OWN_CHECKING_MESSAGE =
+  "We're still checking whether your earlier payment for this order went through. Please don't pay again yet: if it did, we'll email your receipt; if it didn't, you won't be charged and you can check out again in a few minutes.";
+
 /** The provider_metadata key holding the token's hash. */
 export const HOLD_TOKEN_HASH = 'hold_token_hash';
 

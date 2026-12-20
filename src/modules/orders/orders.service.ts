@@ -12,7 +12,7 @@ import { normalizeCode } from '../discounts/discount-math.js';
 import { OrderAlertsService } from './order-alerts.service.js';
 import { pickupContact, type OrderDeliveryColumns } from './delivery.js';
 import { localPickupInstructions } from '../../config/pickup.config.js';
-import { HOLD_TOKEN_HASH, holdTokenHash, newHoldToken } from './own-hold.js';
+import { HOLD_TOKEN_HASH, OWN_CHECKING_MESSAGE, holdTokenHash, newHoldToken } from './own-hold.js';
 
 export interface OrderDetails {
   email: string;
@@ -37,8 +37,6 @@ const CHECKING_MESSAGE =
   "An item in your order may have just sold, and we're still checking whether your earlier payment attempt went through. Please don't pay again yet: if it did, we'll email your receipt; if it didn't, you won't be charged and the order is cancelled within a few minutes.";
 /** The same status as PaymentsService's "couldn't confirm your payment in time": the outcome of an earlier attempt is not known yet. */
 const stillChecking = () => new AppError(CHECKING_MESSAGE, 504, 'PAYMENT_UNCONFIRMED');
-const OWN_CHECKING_MESSAGE =
-  "We're still checking whether your earlier payment for this order went through. Please don't pay again yet: if it did, we'll email your receipt; if it didn't, you won't be charged and you can check out again in a few minutes.";
 /** A new checkout while the buyer's own earlier one is still being charged (QuoteService.ownCharging): the same status as above. */
 const ownStillChecking = () => new AppError(OWN_CHECKING_MESSAGE, 504, 'PAYMENT_UNCONFIRMED');
 const usedUpMessage = (code: string) =>
