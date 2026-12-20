@@ -40,14 +40,21 @@ export interface CodeUsesReport {
 
 /** How long /health reuses the check's last answer: polled every few seconds, it must not run a query over every order each time. */
 const REPORT_FRESH_MS = 5 * 60_000;
+/** How long the check's query may take for /health (under the health check's own 12 seconds); one that hangs is given up and forgotten. */
+export const REPORT_DEADLINE_MS = 10_000;
+
+/** Codes shorter than this are named by their id alone: two characters of a 3- or 4-character code give most of it away. */
+const HINT_MIN_LENGTH = 8;
 
 /**
- * A code as the log names it: its row id, which tells codes apart and cannot be spent, with its first two characters and its length as
- * a hint (code 3f2a… (PT…, 14 characters)). Never the code itself: a drifting code can be a customer's single-use points code that
- * still works, and every points code starts PTS- and has 14 characters, so the hint alone could not tell two of them apart.
+ * A code as the log names it: its row id, which tells codes apart and cannot be spent, and for a long code its first two characters
+ * and its length as a hint (code 3f2a… (PT…, 14 characters)). Never the code itself: a drifting code can be a customer's single-use
+ * points code that still works, and every points code starts PTS- and has 14 characters, so the hint alone could not tell two apart.
  */
 const codeHint = (d: CodeUseDrift) =>
-  `code ${d.id} (${d.code.slice(0, 2)}…, ${d.code.length} characters)`;
+  d.code.length >= HINT_MIN_LENGTH
+    ? `code ${d.id} (${d.code.slice(0, 2)}…, ${d.code.length} characters)`
+    : `code ${d.id}`;
 
 /** The start-up warning's text, naming no code in full. */
 export function driftLine(drift: CodeUseDrift[]): string {
@@ -97,12 +104,25 @@ export class CodeUsesCheckService implements OnApplicationBootstrap {
     }));
   }
 
-  /** For /health: how many codes differ, asked of the database at most once every REPORT_FRESH_MS (a failure is not remembered). */
+  /**
+   * For /health: how many codes differ, asked of the database at most once every REPORT_FRESH_MS. A failure is not remembered, nor
+   * is a query that hangs: past REPORT_DEADLINE_MS it is given up, so the next call asks again instead of waiting on it for 5 minutes.
+   */
   report(): Promise<CodeUsesReport> {
     const now = Date.now();
     if (this.remembered && now - this.remembered.at < REPORT_FRESH_MS)
       return this.remembered.report;
-    const report = this.differing().then(toReport);
+    let timer: NodeJS.Timeout | undefined;
+    const report = Promise.race([
+      this.differing().then(toReport),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })),
+          REPORT_DEADLINE_MS,
+        );
+        timer.unref?.();
+      }),
+    ]).finally(() => clearTimeout(timer));
     const entry = { at: now, report };
     this.remembered = entry;
     report.catch(() => {

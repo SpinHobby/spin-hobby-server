@@ -638,16 +638,17 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
           [current.discount_code],
           tx,
         );
-        const exists =
-          counted ||
-          (await this.db.one(
-            'select 1 from public.discount_codes where code = $1',
-            [current.discount_code],
-            tx,
-          ));
-        if (!counted && exists) {
+        const overLimit = counted
+          ? null
+          : await this.db.one<{ id: string }>(
+              'select id from public.discount_codes where code = $1',
+              [current.discount_code],
+              tx,
+            );
+        if (overLimit) {
+          // the code by its row id, never in full: a points code can belong to a customer (CodeUsesCheckService names codes the same way)
           this.logger.warn(
-            `Order #${orderId} was paid with code ${current.discount_code} after its last use was taken.`,
+            `Order #${orderId} was paid with discount code ${overLimit.id} after its last use was taken.`,
           );
           await this.db.exec(
             "insert into public.order_events (order_id, event_type, data) values ($1, 'code_over_limit', $2)",
