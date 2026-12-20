@@ -143,8 +143,8 @@ describe('a guest with a last-unit item', () => {
     expect(await events(first.orderId)).toEqual(['created']);
 
     const second = (await intent(item, { holdToken: first.holdToken }).expect(200)).body;
-    expect(second.holdToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(second.holdToken).not.toBe(first.holdToken);
+    // the tab keeps its one token: the new checkout is proven by the token it already holds
+    expect(second.holdToken).toBe(first.holdToken);
     expect((await order(first.orderId)).status).toBe('cancelled');
     expect(await events(first.orderId)).toEqual(['created', 'superseded']);
 
@@ -176,6 +176,48 @@ describe('a guest with a last-unit item', () => {
     await intent(item, { email: 'other@example.com', holdToken: theirs.holdToken }).expect(409);
     expect((await order(first.orderId)).status).toBe('pending');
     expect(await events(first.orderId)).toEqual(['created']);
+  });
+});
+
+describe('a checkout refused because the cart changed', () => {
+  it('leaves the earlier checkout pending and holding its unit', async () => {
+    const item = await oneOff();
+    const code = `GONE-${unique().toUpperCase()}`;
+    await addCode(code, 5);
+    const first = (await intent(item, { code }).expect(200)).body;
+    // the code stops working, so the next checkout is refused with the new totals
+    await pglite.query('update public.discount_codes set max_uses = 1, uses = 1 where code = $1', [
+      code,
+    ]);
+    const refused = await intent(item, { code, holdToken: first.holdToken }).expect(409);
+    expect(refused.body.code).toBe('CART_CHANGED');
+    expect((await order(first.orderId)).status).toBe('pending');
+    expect(await events(first.orderId)).toEqual(['created']);
+    // nobody else can take the unit meanwhile, and the buyer still can
+    expect(warningCodes((await quote(item).expect(200)).body)).toEqual(['OUT_OF_STOCK']);
+    await intent(item, { email: 'other@example.com' }).expect(409);
+    const again = (await intent(item, { holdToken: first.holdToken }).expect(200)).body;
+    expect(await events(first.orderId)).toEqual(['created', 'superseded']);
+    expect((await order(again.orderId)).status).toBe('pending');
+  });
+});
+
+describe('an answer that never reached the tab', () => {
+  it('still lets the tab retry with the token it holds', async () => {
+    const item = await oneOff();
+    const first = (await intent(item).expect(200)).body;
+    // the second checkout is made, but its answer is lost: the tab still holds only the first token
+    const lost = (await intent(item, { holdToken: first.holdToken }).expect(200)).body;
+    expect(warningCodes((await quote(item, { holdToken: first.holdToken })).body)).toEqual([]);
+    const third = (await intent(item, { holdToken: first.holdToken }).expect(200)).body;
+    expect(await events(lost.orderId)).toEqual(['created', 'superseded']);
+    expect(third.holdToken).toBe(first.holdToken);
+  });
+
+  it('never adopts a token the server did not hand out', async () => {
+    const made = (await intent(await oneOff(), { holdToken: strangerToken() }).expect(200)).body;
+    expect(made.holdToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(made.holdToken).not.toBe(strangerToken());
   });
 });
 
