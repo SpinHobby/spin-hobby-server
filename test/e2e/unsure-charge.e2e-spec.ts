@@ -429,6 +429,14 @@ describe('no definite answer for a long time', () => {
   };
   const subjects = (mock: { calls: { url: string; body: any }[] }) =>
     mock.calls.filter((c) => c.url.includes('api.resend.com')).map((c) => String(c.body?.subject));
+  /** The first "Payment unanswered" email went `minutes` ago. */
+  const firstAlertAgo = (orderId: number, minutes: number) =>
+    pglite.query(
+      `update public.order_events set created_at = now() - make_interval(mins => $2::int),
+              data = data || jsonb_build_object('first_sent_at', now() - make_interval(mins => $2::int))
+        where order_id = $1 and event_type = 'charge_unanswered_alert' and data ->> 'stage' = 'stuck'`,
+      [orderId, minutes],
+    );
   /** The shop's clean-up and its unanswered-payment emails, as the timer runs them; returns the subjects it emailed about the order. */
   const tick = async (orderId: number) => {
     const mock = square();
@@ -469,9 +477,12 @@ describe('no definite answer for a long time', () => {
     expect(stuck.stuck).toBeGreaterThanOrEqual(1);
     expect(stuck.warning).toContain('Look the order');
 
-    // more than a day on, still no definite answer: nothing is let go, the shop gets one reminder, the alert still shows it
+    // more than a day on, still no definite answer: nothing is let go, the shop gets one reminder a day after the first email,
+    // the alert still shows it
     await startedAgo(orderId, 25 * 60);
     await chargedAgo(orderId, 24 * 60 + 1);
+    expect(await tick(orderId)).toEqual([]); // the first email went only minutes ago on this test's clock
+    await firstAlertAgo(orderId, 24 * 60 + 1);
     expect(await tick(orderId)).toEqual([`Still unanswered: order #${orderId}, items held`]);
     expect(await tick(orderId)).toEqual([]);
     // and more than a week on: still held, still on the alert, still asked about
@@ -513,6 +524,7 @@ describe('no definite answer for a long time', () => {
     );
     expect((await order(orderId)).status).toBe('pending');
     await chargedAgo(orderId, 16);
+    const stuckBefore = (await health()).checks.payments.stuck;
     expect((await cancel().expect(200)).body.status).toBe('cancelled');
     expect((await order(orderId)).status).toBe('cancelled');
     const byStaff = (await events(orderId)).find((e) => e.event_type === 'cancelled');
@@ -521,8 +533,9 @@ describe('no definite answer for a long time', () => {
     expect(
       warningCodes((await quote(item, { email: 'rival@example.com' }).expect(200)).body),
     ).toEqual([]);
-    // still on the alert, and still asked about: a late payment is recorded, never lost
-    expect((await health()).checks.payments.stuck).toBeGreaterThanOrEqual(1);
+    // off the stuck-payment alert, since a person has settled it (audit F4), but still asked about: a late payment is recorded,
+    // never lost
+    expect((await health()).checks.payments.stuck).toBe(stuckBefore - 1);
     const listed = await listedPayment(orderId);
     const mock = square({ list: () => listed });
     try {
@@ -551,7 +564,8 @@ describe('no definite answer for a long time', () => {
     expect(
       warningCodes((await quote(item, { email: 'rival@example.com' }).expect(200)).body),
     ).toEqual(['OUT_OF_STOCK']);
-    // Square cannot be reached on the next check: a person who looked it up may now settle it
+    // Square cannot be reached on the next check: that says nothing new, so the payment is still in progress and Cancel still waits
+    // (audit F1: one failed lookup used to let staff cancel a payment Square still had in progress)
     mock = square({ list: () => new Response('{}', { status: 500 }) });
     try {
       await recovery.run();
@@ -559,9 +573,20 @@ describe('no definite answer for a long time', () => {
       mock.restore();
     }
     expect((await order(orderId)).provider_metadata).toMatchObject({
-      payment_in_progress: false,
+      payment_unknown_reason: 'the payment provider could not be asked',
+      payment_in_progress: true,
     });
-    expect((await cancel().expect(200)).body.status).toBe('cancelled');
+    expect((await cancel().expect(409)).body.error).toContain('still in progress');
+    expect((await order(orderId)).status).toBe('pending');
+    // Square then answers with the payment no longer in progress (voided there, so it lists it as CANCELED): the check lets it go
+    const voided = await listedPayment(orderId, 'CANCELED');
+    mock = square({ list: () => voided });
+    try {
+      await recovery.run();
+    } finally {
+      mock.restore();
+    }
+    expect((await order(orderId)).status).toBe('cancelled');
     expect(
       warningCodes((await quote(item, { email: 'rival@example.com' }).expect(200)).body),
     ).toEqual([]);

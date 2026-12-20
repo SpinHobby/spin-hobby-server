@@ -19,6 +19,7 @@ const lateOverLimit = () => {
       if (sql.includes('select id from public.discount_codes')) return { id: 'code-row-42' };
       return null; // not a pre-order; the code's last use is gone
     },
+    many: async () => [], // no hand-entered unit is short
     exec: async (sql: string, params: unknown[]) => {
       writes.push({ sql, params });
     },
@@ -38,7 +39,7 @@ describe('OrdersService.markPaid, a late payment past its code limit', () => {
       {} as never,
       { configured: false } as never,
       { earnForOrder: async () => undefined } as never,
-      { notifyPaid: async () => undefined } as never,
+      { notifyPaid: async () => undefined, notifyPaidAfterCancel: async () => undefined } as never,
     );
     expect(await orders.markPaid(7, 'SQ-LATE', null, {})).toEqual({ status: 'paid', first: true });
     const lines = warn.mock.calls.map((c) => String(c[0]));

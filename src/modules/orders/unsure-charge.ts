@@ -10,15 +10,19 @@
  * No upper bound on the hold itself: only the provider or a person ends it, because a charge that may still land must never leave its
  * one-of-a-kind unit on sale. What bounds it is that a person is always told:
  *  - from STUCK_AFTER_MINUTES after its earliest unsure attempt (UNSURE_SINCE) the order is on the stuck-payment alert (GET /health,
- *    `checks.payments`), and the owner and staff get one "Payment unanswered: order #N" email (OrderAlertsService.notifyUnanswered);
- *    a reminder follows after UNANSWERED_REMINDER_HOURS if it is still unsettled. The payment check keeps asking all along.
+ *    `checks.payments`), and the owner and staff get one "Payment unanswered: order #N" email (OrderAlertsService, on its own timer,
+ *    PAYMENT_ALERT_INTERVAL_MINUTES; an email that reached nobody is tried again); a reminder follows UNANSWERED_REMINDER_HOURS after
+ *    that first email if it is still unsettled. The payment check keeps asking all along. The admin's order answers say all of it
+ *    (admin/orders/payment-facts.ts, built on this rule).
  *  - staff may then cancel it by hand (OrdersService.cancelUnpaid, the admin's Cancel order) once they have looked it up in Square or
  *    PayPal, except while the payment check's last answer says the payment is still in progress at the provider
  *    (`payment_in_progress`, written with `payment_unknown_reason`): that one may still complete, so it is refused until the
  *    provider finishes it or a person voids it there (the next check then releases it on its own).
  *  - staff cancel counts its STUCK_AFTER_MINUTES from the latest attempt (capture_started_at), not the earliest: that attempt's own
  *    request may still be running. So after a retry the order can be on the alert a few minutes before Cancel is allowed.
- * A cancelled order stays in the payment check for a week (UNSETTLED_CHARGE): a payment that still lands is recorded late, never lost.
+ * A cancelled order stays in the payment check for a week from its cancel (UNSETTLED_CHARGE, `cancelled_at`): a payment that still lands
+ * then is recorded late, never lost, and the owner and staff are emailed that it was paid after it was cancelled and needs a decision
+ * (OrderAlertsService, "Paid after it was cancelled"). A staff-cancelled order leaves the stuck-payment count at once (STUCK).
  *
  * Two keys of provider_metadata carry the attempts (OrdersService.beginCapture, noteAnsweredFailure):
  *  - capture_answered_for: the latest attempt (capture_started_at) was refused for certain (squareRefusedForCertain);
@@ -26,7 +30,7 @@
  *    certain refusal of a later attempt then says nothing of it: only the provider's answer for the whole order settles it.
  */
 
-/** After how long an unsure charge still unsettled gets a second "Payment unanswered" email (its unit is still held). */
+/** How long after its first "Payment unanswered" email an unsure charge still unsettled gets a second one (its unit is still held). */
 export const UNANSWERED_REMINDER_HOURS = 24;
 
 /** Charges with no answer for longer than this are on the stuck-payment alert: the payment check should have settled them by then. */
@@ -67,16 +71,31 @@ export function everyAttemptRefused(meta: Record<string, unknown> | null | undef
 }
 
 /**
- * Records, once per order and stage, that the owner and staff are told about an unsure charge (a `charge_unanswered_alert` event),
- * and returns the orders to tell: stage 'stuck' once it is on the stuck-payment alert ($1 minutes since UNSURE_SINCE), stage
- * 'reminder' $2 minutes in if still unsettled. One statement, so a second pass (or a second process) finds the event already there.
+ * Records, once per order and stage, that the owner and staff are to be told about an unsure charge (a `charge_unanswered_alert` event,
+ * `delivered: false` until its email reached every address, OrderAlertsService.deliverAlerts), and returns the orders to tell: stage
+ * 'stuck' once it is on the stuck-payment alert ($1 minutes since UNSURE_SINCE), stage 'reminder' $2 minutes after the 'stuck' email
+ * first reached someone (its `first_sent_at`; an event from before delivery was recorded counts from when it was written) if still
+ * unsettled. So an order first seen late gets one email and the reminder a day after it, and a first email held up by a mail outage
+ * or by nobody being named is never followed at once by the reminder. One statement, so a second pass (or a second process) finds
+ * the event already there.
  */
 export const RECORD_UNANSWERED_ALERTS = `insert into public.order_events (order_id, event_type, data)
-  select o.id, 'charge_unanswered_alert', jsonb_build_object('stage', s.stage)
+  select o.id, 'charge_unanswered_alert', jsonb_build_object('stage', s.stage, 'delivered', false)
     from public.orders o
-    cross join (values ('stuck', $1::int), ('reminder', $2::int)) as s(stage, mins)
+    cross join lateral (
+      select 'stuck' as stage
+       where ${UNSURE_SINCE} < now() - make_interval(mins => $1::int)
+         and not exists (select 1 from public.order_events e
+                          where e.order_id = o.id and e.event_type = 'charge_unanswered_alert' and e.data ->> 'stage' = 'stuck')
+      union all
+      select 'reminder'
+       where exists (select 1 from public.order_events e
+                      where e.order_id = o.id and e.event_type = 'charge_unanswered_alert' and e.data ->> 'stage' = 'stuck'
+                        and coalesce((e.data ->> 'first_sent_at')::timestamptz,
+                                     case when e.data ->> 'delivered' is null then e.created_at end)
+                            < now() - make_interval(mins => $2::int))
+         and not exists (select 1 from public.order_events e
+                          where e.order_id = o.id and e.event_type = 'charge_unanswered_alert' and e.data ->> 'stage' = 'reminder')
+    ) s
    where ${CHARGE_UNSURE}
-     and ${UNSURE_SINCE} < now() - make_interval(mins => s.mins)
-     and not exists (select 1 from public.order_events e
-                      where e.order_id = o.id and e.event_type = 'charge_unanswered_alert' and e.data ->> 'stage' = s.stage)
-  returning order_id, data ->> 'stage' as stage`;
+  returning id, order_id, data ->> 'stage' as stage`;

@@ -12,6 +12,8 @@ import {
 } from '../../../integrations/square/square-http.client.js';
 import { isManualId } from '../../catalog/manual-id.js';
 import { OrdersService } from '../../orders/orders.service.js';
+import { STUCK_AFTER_MINUTES } from '../../orders/unsure-charge.js';
+import { formatShopTime } from '../../../common/shop-time.js';
 import { RewardsService } from '../../rewards/rewards.service.js';
 import { testPaymentsActive } from '../../payments/test-payments.js';
 import { SAMPLE_PREFIX } from '../../sample/catalog.js';
@@ -64,6 +66,28 @@ const RESTOCK_SHOP_ITEMS = `update public.inventory_snapshots s
    ) back
   where s.square_variation_id = back.square_variation_id and s.quantity is not null
   returning s.square_variation_id as variation_id, back.qty as quantity`;
+
+/**
+ * Staff pressed Cancel order on a checkout whose latest charge attempt is younger than STUCK_AFTER_MINUTES: that request may still be
+ * answered, so the cancel is refused, with why and when (on the shop's clock) it can be pressed again (OrdersService.cancelUnpaid).
+ * `order` is read after the refusal, so a retry that started meanwhile is counted from its own start.
+ */
+function tooSoonToCancel(order: Pick<OrderRow, 'provider'> & { started_at: string | null }) {
+  const provider = order.provider === 'paypal' ? 'PayPal' : 'Square';
+  const started = order.started_at ? Date.parse(order.started_at) : Date.now();
+  const ago = Math.max(0, Math.floor((Date.now() - started) / 60_000));
+  const from = started + STUCK_AFTER_MINUTES * 60_000;
+  const left = Math.max(1, Math.ceil((from - Date.now()) / 60_000));
+  const at = formatShopTime(Math.max(from, Date.now() + 60_000), {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+  return new AppError(
+    `A payment for this order is in progress: its charge was asked for ${ago < 1 ? 'less than a minute' : `${ago} minute${ago === 1 ? '' : 's'}`} ago and ${provider} may still answer it, so the order can't be cancelled yet. Try again at ${at} (in ${left} minute${left === 1 ? '' : 's'}), after looking the order up in ${provider}: if the money is there, don't cancel.`,
+    409,
+    'PAYMENT_IN_PROGRESS',
+  );
+}
 
 interface RefundRow {
   id: number;
@@ -180,10 +204,15 @@ export class OrderRefundsService {
     orderId: number,
     dto: CancelOrderDto,
   ): Promise<RefundResult> {
-    const order = await this.db.one<Pick<OrderRow, 'status' | 'total_cents'>>(
-      'select status, total_cents from public.orders where id = $1',
-      [orderId],
-    );
+    const read = () =>
+      this.db.one<
+        Pick<OrderRow, 'status' | 'total_cents' | 'provider'> & { started_at: string | null }
+      >(
+        `select status, total_cents, provider, provider_metadata ->> 'capture_started_at' as started_at
+           from public.orders where id = $1`,
+        [orderId],
+      );
+    const order = await read();
     if (!order) throw notFound('Order');
     if (order.status === 'pending' || order.status === 'cancelled') {
       const unpaid =
@@ -194,10 +223,14 @@ export class OrderRefundsService {
           'The payment provider says the payment for this order is still in progress, so it may still go through. Let it finish, or void it in Square or PayPal; the shop then lets the order go on its own.',
           409,
         );
-      if (unpaid && !first)
+      // refused: word it from the order as it is now, not as it was before cancelUnpaid locked it
+      const now = unpaid && !first ? await read() : null;
+      if (now && now.status === 'pending') throw tooSoonToCancel(now);
+      if (now && now.status !== 'cancelled')
         throw new AppError(
-          'A payment for this order is in progress. Try again in a few minutes.',
+          'This order was paid a moment ago, so it was not cancelled. Open it again: cancelling a paid order refunds it.',
           409,
+          'ORDER_PAID',
         );
       if (first) await this.log.write(adminId, 'order.cancelled', String(orderId), { paid: false });
       return {
