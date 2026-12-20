@@ -152,25 +152,33 @@ const OWN_RELEASABLE = `select o.id from public.orders o
     order by o.id`;
 
 /**
+ * Which of the buyer's own orders (as `o`) a quote of these variations ($3) and this code ($4) is about, for both the "still being
+ * checked" answer (OWN_CHARGING) and the "it went through / it didn't" one (OWN_SETTLED), so the two can never disagree: the order holds
+ * one of these variations, or used this code when the code is limited in uses (its one use is what the order took or gave back). A
+ * reusable public code is no reason to tie a different cart to the order: the buyer may check that cart out meanwhile, and is never told
+ * that it was paid. (While an order's charge is unsure, beginCapture has claimed the use of any code it has, so no `code_claimed` test is
+ * needed here; a cancelled order no longer carries one.)
+ */
+const OWN_ORDER_ABOUT = `(exists (select 1 from public.order_items oi
+                  where oi.order_id = o.id and oi.square_variation_id = any($3::text[]))
+       or (o.discount_code = $4::text
+           and exists (select 1 from public.discount_codes d where d.code = o.discount_code and d.max_uses is not null)))`;
+
+/**
  * The buyer's own checkouts (by account $1 or the tab's token hash $2) whose charge is unsure (CHARGE_UNSURE, unsure-charge.ts: asked
- * for, with no definite answer yet, however long ago the checkout began), holding one of these variations ($3), or this code ($4) when
- * the code is limited in uses and the order claimed one (a reusable public code is no reason to stop a different cart). Their money may
+ * for, with no definite answer yet, however long ago the checkout began) that this quote is about (OWN_ORDER_ABOUT). Their money may
  * still arrive (a Square 5xx, 409 or 429, a timeout): payment recovery settles them, and the buyer must not be charged a second time
  * meanwhile (OrdersService.createFromQuote refuses a new checkout for them).
  */
 const OWN_CHARGING = `select o.id from public.orders o
     where ${CHARGE_UNSURE}
       and (o.user_id = $1::uuid or o.provider_metadata ->> '${HOLD_TOKEN_HASH}' = $2::text)
-      and ((o.discount_code = $4::text
-            and coalesce((o.provider_metadata ->> 'code_claimed')::boolean, false)
-            and exists (select 1 from public.discount_codes d where d.code = o.discount_code and d.max_uses is not null))
-           or exists (select 1 from public.order_items oi
-                       where oi.order_id = o.id and oi.square_variation_id = any($3::text[])))
+      and ${OWN_ORDER_ABOUT}
     order by o.id`;
 
 /**
- * How the buyer's latest own checkout (by account $1 or the tab's token hash $2) for these variations ($3) or this code ($4) whose
- * charge was asked for ended, when it was settled in the last $5 minutes (SETTLED_SHOWN_MINUTES). Only that latest one is looked at,
+ * How the buyer's latest own checkout (by account $1 or the tab's token hash $2) that this quote is about (OWN_ORDER_ABOUT, the same
+ * test as OWN_CHARGING's) whose charge was asked for ended, when it was settled in the last $5 minutes (SETTLED_SHOWN_MINUTES). Only that latest one is looked at,
  * settled or not: an older order must never answer for a payment that is still unknown.
  *  - paid: the money arrived (also late, on a checkout the hold had already cancelled: markPaid records it as paid), and the answer to
  *    the charge itself never told the browser. Proven by the tab's token (the website forgets it once a payment is answered), or, for
@@ -184,9 +192,7 @@ const OWN_SETTLED = `with latest as (
   select o.* from public.orders o
    where o.provider_metadata ->> 'capture_started_at' is not null
      and (o.user_id = $1::uuid or o.provider_metadata ->> '${HOLD_TOKEN_HASH}' = $2::text)
-     and (o.discount_code = $4::text
-          or exists (select 1 from public.order_items oi
-                      where oi.order_id = o.id and oi.square_variation_id = any($3::text[])))
+     and ${OWN_ORDER_ABOUT}
    order by o.id desc
    limit 1)
 select o.id, o.status, o.paid_at is not null as paid, o.discount_code,
