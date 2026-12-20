@@ -259,6 +259,11 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   `OrdersService.beginCapture` checks the order is still pending and stamps `capture_started_at` in its
   `provider_metadata`. From then on the order is only cancelled by a definite "no" from the provider or by the hold
   running out (a payment that still lands is recorded late, as before).
+- **The buyer's open checkout learns how an unsure payment ended.** For a buyer who proves the order is theirs (the
+  tab's `holdToken` or their account), `POST /cart/quote` carries `paymentChecking` while their charge is unsure, then
+  `paymentSettled` (`QuoteService.ownSettled`) for a day once it is settled: which order, paid or not, and what it
+  bought. A paid one names the unit and the code it took as theirs instead of "sold out" or "used up", and the website
+  ends on the order's confirmation. Without proof the answer is unchanged.
 - **A declined card frees the item.** When Square refuses the card (error category `PAYMENT_METHOD_ERROR`, or a payment
   answered `FAILED`/`CANCELED`), the order is cancelled (`payment_failed`) and its hold and code use are released, so
   the buyer's next Pay press (a new checkout) gets the item. When the outcome is unknown (a timeout, a 5xx), the order
