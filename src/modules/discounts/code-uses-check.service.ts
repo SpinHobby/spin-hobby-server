@@ -7,7 +7,7 @@ import { Db } from '../../database/db.service.js';
  * (paid_at: also when later refunded or cancelled by staff, which never give a use back), or while it is an open checkout whose charge
  * claimed one (code_claimed). A late payment recorded past the code's limit (code_over_limit) was never counted, so it holds none.
  */
-const DIFFERING = `select c.code, c.uses::int as stored, coalesce(h.n, 0)::int as held
+const DIFFERING = `select c.id, c.code, c.uses::int as stored, coalesce(h.n, 0)::int as held
    from public.discount_codes c
    left join (
      select o.discount_code, count(*)::int as n
@@ -23,6 +23,8 @@ const DIFFERING = `select c.code, c.uses::int as stored, coalesce(h.n, 0)::int a
   limit 50`;
 
 export interface CodeUseDrift {
+  /** The code's row id: the log names a code by it, since it cannot be spent. */
+  id: string;
   code: string;
   stored: number;
   held: number;
@@ -40,15 +42,17 @@ export interface CodeUsesReport {
 const REPORT_FRESH_MS = 5 * 60_000;
 
 /**
- * A code as the log names it: its first two characters and its length (PT… (10 characters)), which is enough for staff to find it in
- * Admin > Discounts and never enough to spend it. A drifting code can be a customer's single-use points code that still works.
+ * A code as the log names it: its row id, which tells codes apart and cannot be spent, with its first two characters and its length as
+ * a hint (code 3f2a… (PT…, 14 characters)). Never the code itself: a drifting code can be a customer's single-use points code that
+ * still works, and every points code starts PTS- and has 14 characters, so the hint alone could not tell two of them apart.
  */
-const codeHint = (code: string) => `${code.slice(0, 2)}… (${code.length} characters)`;
+const codeHint = (d: CodeUseDrift) =>
+  `code ${d.id} (${d.code.slice(0, 2)}…, ${d.code.length} characters)`;
 
 /** The start-up warning's text, naming no code in full. */
 export function driftLine(drift: CodeUseDrift[]): string {
   return `Discount code uses differ from the orders that hold them (nothing was changed; check each in Admin > Discounts): ${drift
-    .map((d) => `${codeHint(d.code)} counts ${d.stored}, orders hold ${d.held}`)
+    .map((d) => `${codeHint(d)} counts ${d.stored}, orders hold ${d.held}`)
     .join('; ')}.`;
 }
 
@@ -57,7 +61,7 @@ const toReport = (drift: CodeUseDrift[]): CodeUsesReport => ({
   differing: drift.length,
   ...(drift.length
     ? {
-        warning: `${drift.length} discount code${drift.length === 1 ? '' : 's'} count a different number of uses than the orders that hold them. The server log names them (search for "Discount code uses"). Nothing was changed.`,
+        warning: `${drift.length} discount code${drift.length === 1 ? '' : 's'} count a different number of uses than the orders that hold them. The server log lists each by its id and first characters (search for "Discount code uses"). Nothing was changed.`,
       }
     : {}),
 });
@@ -85,7 +89,12 @@ export class CodeUsesCheckService implements OnApplicationBootstrap {
 
   async differing(): Promise<CodeUseDrift[]> {
     const rows = await this.db.many<CodeUseDrift>(DIFFERING);
-    return rows.map((r) => ({ code: r.code, stored: Number(r.stored), held: Number(r.held) }));
+    return rows.map((r) => ({
+      id: String(r.id),
+      code: r.code,
+      stored: Number(r.stored),
+      held: Number(r.held),
+    }));
   }
 
   /** For /health: how many codes differ, asked of the database at most once every REPORT_FRESH_MS (a failure is not remembered). */

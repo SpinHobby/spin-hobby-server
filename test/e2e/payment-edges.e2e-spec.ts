@@ -4,7 +4,10 @@ import { OrderAlertsService } from '../../src/modules/orders/order-alerts.servic
 import { OrdersService } from '../../src/modules/orders/orders.service.js';
 import { PaymentRecoveryService } from '../../src/modules/payments/payment-recovery.service.js';
 import { SquareOrderCloser } from '../../src/modules/payments/square-order-closer.service.js';
-import { CodeUsesCheckService } from '../../src/modules/discounts/code-uses-check.service.js';
+import {
+  CodeUsesCheckService,
+  driftLine,
+} from '../../src/modules/discounts/code-uses-check.service.js';
 import { mockFetch, seedProduct } from '../support/harness.js';
 import { address, startShop } from '../support/shop.js';
 
@@ -789,7 +792,12 @@ describe('the discount code count check', () => {
 
     // the old code counted the use again when it recorded the payment (a rollback across the change)
     await pglite.query("update public.discount_codes set uses = 2 where code = 'DRIFT-EDGE'");
-    expect(await check.logDrift()).toEqual([{ code: 'DRIFT-EDGE', stored: 2, held: 1 }]);
+    const drift = await check.logDrift();
+    expect(drift).toEqual([{ id: expect.any(String), code: 'DRIFT-EDGE', stored: 2, held: 1 }]);
+    expect(driftLine(drift)).toContain(
+      `code ${drift[0].id} (DR…, 10 characters) counts 2, orders hold 1`,
+    );
+    expect(driftLine(drift)).not.toContain('DRIFT-EDGE');
     const report = (await health()).checks.discountCodes;
     expect(report).toMatchObject({ ok: false, differing: 1 });
     expect(report.warning).toContain('1 discount code count');
