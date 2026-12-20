@@ -37,6 +37,10 @@ const CHECKING_MESSAGE =
   "An item in your order may have just sold, and we're still checking whether your earlier payment attempt went through. Please don't pay again yet: if it did, we'll email your receipt; if it didn't, you won't be charged and the order is cancelled within a few minutes.";
 /** The same status as PaymentsService's "couldn't confirm your payment in time": the outcome of an earlier attempt is not known yet. */
 const stillChecking = () => new AppError(CHECKING_MESSAGE, 504, 'PAYMENT_UNCONFIRMED');
+const OWN_CHECKING_MESSAGE =
+  "We're still checking whether your earlier payment for this order went through. Please don't pay again yet: if it did, we'll email your receipt; if it didn't, you won't be charged and you can check out again in a few minutes.";
+/** A new checkout while the buyer's own earlier one is still being charged (QuoteService.ownCharging): the same status as above. */
+const ownStillChecking = () => new AppError(OWN_CHECKING_MESSAGE, 504, 'PAYMENT_UNCONFIRMED');
 const usedUpMessage = (code: string) =>
   `The code ${code} has just been used up, so this order can't be paid at the price you saw. You have not been charged. Please check out again.`;
 
@@ -173,6 +177,13 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
             (r) => Number(r.id),
           )
         : [];
+      // Their checkout whose charge was asked for and may still go through (a Square 5xx, 409 or 429, a timeout) is never replaced
+      // and keeps its hold: a second checkout now would be a second charge for the same cart if the first one lands. The buyer is
+      // told it is still being checked, as on a retry of that order (assertCapturable); payment recovery settles it. Asked after the
+      // lock above, so a charge that started meanwhile is seen too.
+      const owner = { userId: user?.id ?? null, holdToken };
+      if ((await this.quotes.ownCharging(owner, { variationIds, code }, tx)).length)
+        throw ownStillChecking();
       // Open checkouts holding the code count toward its limit (the ones that claimed a use are in `uses` already), except the
       // buyer's own that this checkout replaces.
       const openCodeUses = code

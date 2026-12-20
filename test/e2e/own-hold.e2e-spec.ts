@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { PaymentRecoveryService } from '../../src/modules/payments/payment-recovery.service.js';
 import { mockFetch, seedProduct, signUp } from '../support/harness.js';
 import { address, startShop } from '../support/shop.js';
 
@@ -291,7 +292,8 @@ describe('orders that are never let go', () => {
       await chargeStarted(first.orderId);
       const proof = { ...who, holdToken: first.holdToken };
       expect(warningCodes((await quote(item, proof).expect(200)).body)).toEqual(['OUT_OF_STOCK']);
-      await intent(item, proof).expect(409);
+      // its money may still arrive: a second checkout for it is refused as still being checked (see the next describe)
+      expect((await intent(item, proof).expect(504)).body.code).toBe('PAYMENT_UNCONFIRMED');
       expect((await order(first.orderId)).status).toBe('pending');
       expect(await events(first.orderId)).toEqual(['created']);
     }
@@ -374,6 +376,115 @@ describe('orders that are never let go', () => {
     } finally {
       paypal.restore();
     }
+  });
+});
+
+describe('a payment whose outcome Square left unsure', () => {
+  /** Square answers the charge with an error of this status: the charge may still have gone through. */
+  const answer = (status: number, code: string, category: string) => () =>
+    new Response(JSON.stringify({ errors: [{ category, code, detail: 'Refused.' }] }), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    });
+  /** Square, faked: `charge` answers each payment, `list` the payments the payment check lists. */
+  const squareAnswering = (
+    charge: () => unknown,
+    list: () => unknown = () => ({ payments: [] }),
+  ) => {
+    const mock = mockFetch({
+      '/v2/orders': () => ({ order: { id: `SQ-ORDER-${unique()}`, version: 1 } }),
+      '/v2/payments': (init) => (init?.method === 'GET' ? list() : charge()),
+      'api.resend.com': () => ({ id: `e-${unique()}` }),
+    });
+    return { ...mock, charges: () => charges(mock).length };
+  };
+  const ordersFor = async (variationId: string) =>
+    Number(
+      (
+        await pglite.query<any>(
+          'select count(distinct order_id)::int as n from public.order_items where square_variation_id = $1',
+          [variationId],
+        )
+      ).rows[0].n,
+    );
+  const recovery = shop.app.get(PaymentRecoveryService);
+
+  const unsure: [string, () => Response][] = [
+    ['a 503', answer(503, 'SERVICE_UNAVAILABLE', 'API_ERROR')],
+    ['a 409', answer(409, 'CONFLICT', 'INVALID_REQUEST_ERROR')],
+    ['a 429', answer(429, 'RATE_LIMITED', 'RATE_LIMIT_ERROR')],
+  ];
+  for (const [what, charge] of unsure)
+    it(`after ${what}, Pay again is told the payment is still being checked, never charges twice, and the check settles it`, async () => {
+      const buyer = await signUp(pglite, `unsure-${unique()}@example.com`);
+      for (const who of [{}, { auth: buyer.auth }] as Who[]) {
+        const item = await oneOff(2); // a second unit, so only the earlier charge can stop a second checkout
+        const first = (await intent(item, who).expect(200)).body;
+        const mock = squareAnswering(charge);
+        try {
+          await pay(first.orderId).expect(502);
+          const proof = { ...who, holdToken: first.holdToken };
+          // Pay again on the website: a fresh quote, then a new checkout with the tab's proof
+          await quote(item, proof).expect(200);
+          const again = await intent(item, proof).expect(504);
+          expect(again.body.code).toBe('PAYMENT_UNCONFIRMED');
+          expect(again.body.error).toContain("Please don't pay again yet");
+          expect(await ordersFor(item)).toBe(1); // no second order, so no second charge
+          expect(mock.charges()).toBe(1);
+        } finally {
+          mock.restore();
+        }
+        // never superseded, still pending and holding its unit, with no answer recorded
+        const row = await order(first.orderId);
+        expect(row.status).toBe('pending');
+        expect(row.provider_metadata.capture_started_at).toBeTruthy();
+        expect(row.provider_metadata.capture_answered_for).toBeUndefined();
+        expect(await events(first.orderId)).toEqual(['created']);
+
+        // the payment check finds the charge went through, and records the order paid once
+        const { total_cents, square_order_id } = (
+          await pglite.query<any>(
+            'select total_cents, square_order_id from public.orders where id = $1',
+            [first.orderId],
+          )
+        ).rows[0];
+        await pglite.query(
+          `update public.orders set provider_metadata = jsonb_set(provider_metadata, '{capture_started_at}',
+             to_jsonb(now() - interval '6 minutes')) where id = $1`,
+          [first.orderId],
+        );
+        const settle = squareAnswering(charge, () => ({
+          payments: [
+            {
+              id: `SQ-PAY-${unique()}`,
+              status: 'COMPLETED',
+              order_id: square_order_id,
+              amount_money: { amount: Number(total_cents), currency: 'CAD' },
+            },
+          ],
+        }));
+        try {
+          expect((await recovery.run()).recovered).toBe(1);
+        } finally {
+          settle.restore();
+        }
+        expect((await order(first.orderId)).status).toBe('paid');
+        expect(await paidFor(item)).toBe(1);
+        // settled: the buyer may buy the other unit as a new order
+        await intent(item, { ...who, holdToken: first.holdToken }).expect(200);
+      }
+    });
+
+  it('after a final 400 (no payment for certain), a new checkout is not held up', async () => {
+    const item = await oneOff(2);
+    const first = (await intent(item).expect(200)).body;
+    const mock = squareAnswering(answer(400, 'INVALID_VALUE', 'INVALID_REQUEST_ERROR'));
+    try {
+      await pay(first.orderId).expect(502);
+    } finally {
+      mock.restore();
+    }
+    await intent(item, { holdToken: first.holdToken }).expect(200);
   });
 });
 
