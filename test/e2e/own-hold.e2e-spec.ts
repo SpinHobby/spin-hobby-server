@@ -488,6 +488,37 @@ describe('a payment whose outcome Square left unsure', () => {
   });
 });
 
+describe('other buyers while one checkout is live and unpaid', () => {
+  it('a different guest and a different signed-in buyer are refused the last unit and the single-use code', async () => {
+    await addCode('ONCE-OTHERS', 1);
+    const holder = await signUp(pglite, `holder-${unique()}@example.com`);
+    const otherBuyer = await signUp(pglite, `rival-${unique()}@example.com`);
+    const item = await oneOff();
+    const coded = await oneOff(5);
+    const unit = (await intent(item, { auth: holder.auth }).expect(200)).body;
+    await intent(coded, { auth: holder.auth, code: 'ONCE-OTHERS' }).expect(200);
+    // another guest's own valid proof, from a checkout of their own
+    const theirs = (await intent(await oneOff(), { email: 'rival@example.com' }).expect(200)).body;
+    const others: Who[] = [
+      { email: 'rival@example.com' },
+      { email: 'rival@example.com', holdToken: theirs.holdToken },
+      { auth: otherBuyer.auth, email: 'rival2@example.com' },
+      { auth: otherBuyer.auth, email: 'rival2@example.com', holdToken: theirs.holdToken },
+    ];
+    for (const who of others) {
+      expect(warningCodes((await quote(item, who).expect(200)).body)).toEqual(['OUT_OF_STOCK']);
+      const stock = await intent(item, who).expect(409);
+      expect(stock.body.code).toBe('CART_CHANGED');
+      expect(warningCodes(stock.body)).toEqual(['OUT_OF_STOCK']);
+      const code = await intent(coded, { ...who, code: 'ONCE-OTHERS' }).expect(409);
+      expect(code.body.quote.discount).toBeNull();
+      expect(code.body.quote.discountMessage).toBe('That code has been used up.');
+    }
+    expect((await order(unit.orderId)).status).toBe('pending');
+    expect(await events(unit.orderId)).toEqual(['created']);
+  });
+});
+
 describe('two tabs of one guest racing to pay', () => {
   /** Tab A's checkout is unpaid; tab B (a copy of it, with its token) checks out again while tab A pays. */
   const race = async (item: string, code?: string) => {
