@@ -237,11 +237,13 @@ describe('a buyer whose unsure first payment the payment check records as paid',
       expect((await paymentCheck(first.orderId, true)).recovered).toBe(1);
       expect(await status(first.orderId)).toBe('paid');
       const mine = (await quote(item, proof).expect(200)).body;
+      // paid after the cancel: the shop checks its units before it ships (the receipt says so), and the open checkout is told so
       expect(mine.paymentSettled).toEqual({
         orderId: first.orderId,
         paid: true,
         status: 'paid',
         items: [{ variationId: item, quantity: 1 }],
+        afterCancel: true,
       });
       expect(mine.warnings.map((w: any) => w.message)).toEqual([
         `You bought ${name}: it's in your order #${first.orderId}.`,

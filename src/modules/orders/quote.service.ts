@@ -115,6 +115,12 @@ export interface SettledPayment {
   status: string;
   /** What the order holds, so the website can take exactly that out of the cart once it is paid. */
   items: { variationId: string; quantity: number }[];
+  /**
+   * Only on a paid one whose money arrived after the order had been cancelled (a `paid_after_cancel` event, orders/paid-after-cancel.ts):
+   * its units may be gone, so the shop checks them before it ships or refunds it, and the buyer's receipt promises no packing. The
+   * open checkout says the same instead of "we're packing it up now". Left out otherwise, so an ordinary answer is as it was.
+   */
+  afterCancel?: true;
 }
 
 /**
@@ -196,6 +202,7 @@ const OWN_SETTLED = `with latest as (
    order by o.id desc
    limit 1)
 select o.id, o.status, o.paid_at is not null as paid, o.discount_code,
+       exists (select 1 from public.order_events e where e.order_id = o.id and e.event_type = 'paid_after_cancel') as after_cancel,
        (select coalesce(json_agg(json_build_object('variationId', oi.square_variation_id, 'quantity', oi.quantity) order by oi.id), '[]')
           from public.order_items oi where oi.order_id = o.id) as items
   from latest o
@@ -342,6 +349,7 @@ export class QuoteService {
       status: string;
       paid: boolean;
       discount_code: string | null;
+      after_cancel: boolean;
       items: { variationId: string; quantity: number }[];
     }>(
       OWN_SETTLED,
@@ -360,6 +368,7 @@ export class QuoteService {
       paid: row.paid,
       status: row.status,
       items: row.items.map((i) => ({ variationId: i.variationId, quantity: Number(i.quantity) })),
+      ...(row.paid && row.after_cancel ? { afterCancel: true as const } : {}),
       discountCode: row.discount_code,
     };
   }
@@ -559,6 +568,7 @@ export class QuoteService {
             paid: settled.paid,
             status: settled.status,
             items: settled.items,
+            ...(settled.afterCancel ? { afterCancel: true as const } : {}),
           }
         : null,
     };
