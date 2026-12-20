@@ -177,12 +177,13 @@ describe('weekly ranking', () => {
       priceCents: 0,
       ...goods,
     });
-    // the one that sold, and its order window has closed
+    // the one that sold, and its order window has closed (three days back: a pre-order stays open to the end of its order-by day
+    // in Calgary, so a timestamp one day back is still today there every evening from 5 p.m.)
     await seedProduct(pglite, {
       id: 'OSHC',
       name: 'Oshi no Ko Figure',
       availability: 'preorder',
-      orderBy: past(1),
+      orderBy: past(3),
       priceCents: 9000,
       ...goods,
     });
