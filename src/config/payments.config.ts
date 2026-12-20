@@ -9,6 +9,17 @@ export const paymentProviderTimeoutMs = () => {
   return Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 1000) : 20_000;
 };
 
+/** How much longer than the time limit above Square may take to list a charge it was still working on when we gave up. */
+const SQUARE_LIST_MARGIN_MS = 15_000;
+
+/**
+ * How old an attempt to charge must be before Square's payment list saying "no payment for it" is trusted (PaymentsService.askProvider):
+ * at least a minute, and always past the time limit above plus a margin, so a charge still running when the limit was raised is
+ * never taken for one that never happened.
+ */
+export const squareListSettledMs = () =>
+  Math.max(60_000, paymentProviderTimeoutMs() + SQUARE_LIST_MARGIN_MS);
+
 /** How often (minutes) the payment check runs (0 = never). */
 export const paymentRecoveryIntervalMinutes = () => {
   const minutes = envNumber('PAYMENT_RECOVERY_INTERVAL_MINUTES', 2);

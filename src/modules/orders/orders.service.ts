@@ -390,9 +390,9 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * The provider answered this attempt with an error of its own (a 5xx, an error it returned rather than a timeout or a lost
-   * connection): it was not still working on the charge, so a "no payment" from its payment list a moment later can be trusted at
-   * once (PaymentsService.askProvider). Only the attempt that started at `startedAt` is marked, never a newer one.
+   * The provider refused this attempt for certain (a final 4xx, squareRefusedForCertain; never a 5xx, a 409, a 429, a timeout or a lost
+   * connection): no payment was made by it, so a "no payment" from its payment list a moment later can be trusted at once
+   * (PaymentsService.askProvider). Only the attempt that started at `startedAt` is marked, never a newer one.
    */
   async noteAnsweredFailure(orderId: number, startedAt: string): Promise<void> {
     await this.db.exec(
