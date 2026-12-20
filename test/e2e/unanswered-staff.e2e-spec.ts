@@ -270,13 +270,13 @@ describe("the admin's order answers say what is known of an unanswered payment",
     const early = (await cancel(orderId).expect(409)).body;
     expect(early.code).toBe('PAYMENT_IN_PROGRESS');
     expect(early.error).toMatch(
-      /^A payment for this order is in progress: its charge was asked for less than a minute ago and Square may still answer it, so the order can't be cancelled yet\. Try again in 15 minutes/,
+      /^A payment for this order is in progress: its charge was asked for less than a minute ago and Square may still answer it, so the order can't be cancelled yet\. Try again at \d{1,2}:\d\d [ap]\.m\. \(in 15 minutes\), after looking the order up in Square: if the money is there, don't cancel\.$/,
     );
     await chargedAgo(orderId, 6);
     expect((await cancel(orderId).expect(409)).body.error).toContain(
       'asked for 6 minutes ago and Square may still answer it',
     );
-    expect((await cancel(orderId).expect(409)).body.error).toContain('Try again in 9 minutes');
+    expect((await cancel(orderId).expect(409)).body.error).toContain('(in 9 minutes)');
 
     // the payment check says Square still has it in progress: the answers say so, with its reason
     await chargedAgo(orderId, 16);
@@ -676,6 +676,40 @@ describe('who is told, and when', () => {
     await firstSentAgo(orderId, 24 * 60 + 1);
     expect(mine(await alertPass())).toEqual([`Still unanswered: order #${orderId}, items held`]);
     expect(mine(await alertPass())).toEqual([]);
+  });
+});
+
+describe('a refused cancel is worded from the order as it is after the refusal', () => {
+  it('counts the wait from a retry that started meanwhile, and says so when the order was paid meanwhile', async () => {
+    const { orderId } = await unsure((await product()).variationId);
+    await chargedAgo(orderId, 20);
+    const real = OrdersService.prototype.cancelUnpaid;
+    // the buyer's retry starts between the admin's read and cancelUnpaid's lock
+    const spy = vi
+      .spyOn(OrdersService.prototype, 'cancelUnpaid')
+      .mockImplementationOnce(async function (this: OrdersService, id: number, adminId: string) {
+        await chargedAgo(id, 0);
+        return real.call(this, id, adminId);
+      });
+    const raced = (await cancel(orderId).expect(409)).body;
+    expect(raced.code).toBe('PAYMENT_IN_PROGRESS');
+    expect(raced.error).toContain('asked for less than a minute ago');
+    expect(raced.error).toContain('(in 15 minutes)');
+    // the order is paid between the read and the lock: never "try again"
+    await chargedAgo(orderId, 20);
+    spy.mockImplementationOnce(async (id: number) => {
+      await pglite.query(
+        "update public.orders set status = 'paid', paid_at = now() where id = $1",
+        [id],
+      );
+      return { cancelled: false };
+    });
+    const paid = (await cancel(orderId).expect(409)).body;
+    expect(paid.code).toBe('ORDER_PAID');
+    expect(paid.error).toBe(
+      'This order was paid a moment ago, so it was not cancelled. Open it again: cancelling a paid order refunds it.',
+    );
+    expect((await row(orderId)).status).toBe('paid');
   });
 });
 
