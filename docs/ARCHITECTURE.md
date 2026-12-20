@@ -257,11 +257,15 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   charged; with no certain answer the order keeps its hold (`PAYMENT_UNCONFIRMED`) and the payment check settles it.
 - **A charge in progress is marked.** Right before asking Square, PayPal or the test payment for money,
   `OrdersService.beginCapture` checks the order is still pending and stamps `capture_started_at` in its
-  `provider_metadata`. From then on the order is only cancelled by a definite "no" from the provider or by the hold
-  running out (a payment that still lands is recorded late, as before).
+  `provider_metadata`. From then on the order is only cancelled by a definite "no" from the provider, or by staff once
+  its charge has had no answer for 15 minutes (`OrdersService.cancelUnpaid`); the hold running out never cancels it
+  (`orders/unsure-charge.ts`). A cancelled order stays in the payment check for a week from its cancel, and a payment
+  that still lands is recorded late, marked in the admin and emailed to the owner and staff as "Paid after it was
+  cancelled" for a decision (`orders/paid-after-cancel.ts`).
 - **The buyer's open checkout learns how an unsure payment ended.** For a buyer who proves the order is theirs (the
   tab's `holdToken` or their account), `POST /cart/quote` carries `paymentChecking` while their charge is unsure, then
-  `paymentSettled` (`QuoteService.ownSettled`) for a day once it is settled: which order, paid or not, and what it
+  `paymentSettled` (`QuoteService.ownSettled`, about the latest of their orders this quote is about, and only that
+  one) for a day once it is settled: which order, paid or not, and what it
   bought. A paid one names the unit and the code it took as theirs instead of "sold out" or "used up", and the website
   ends on the order's confirmation. Without proof the answer is unchanged.
 - **A declined card frees the item.** When Square refuses the card (error category `PAYMENT_METHOD_ERROR`, or a payment
