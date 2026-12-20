@@ -17,7 +17,15 @@ import { createHash, randomBytes } from 'node:crypto';
  * (QuoteService.ownCharging): by POST /checkout/intent's 504 PAYMENT_UNCONFIRMED, and by POST /cart/quote's `paymentChecking`.
  */
 export const OWN_CHECKING_MESSAGE =
-  "We're still checking whether your earlier payment for this order went through. Please don't pay again yet: if it did, we'll email your receipt; if it didn't, you won't be charged and you can check out again in a few minutes.";
+  "We're still checking whether your earlier payment for this order went through. Please don't pay again yet. The check usually takes 5 to 10 minutes, sometimes a little longer: if it went through, we'll email your receipt; if it didn't, you haven't been charged and can pay again.";
+
+/**
+ * How long POST /cart/quote keeps telling a proven buyer how their own unsure payment ended (QuoteService.ownSettled), counted from
+ * when it was settled. The payment check usually settles a charge 5 to 7 minutes after it was asked for, a provider that reports a
+ * payment as in progress can take longer, and a buyer often leaves the tab and comes back much later (that evening, the next
+ * morning): a day covers that. After it the receipt email has told them, and an old outcome must not read as news about a new cart.
+ */
+export const SETTLED_SHOWN_MINUTES = 24 * 60;
 
 /** The provider_metadata key holding the token's hash. */
 export const HOLD_TOKEN_HASH = 'hold_token_hash';
