@@ -118,7 +118,9 @@ export class CheckoutIntentDto {
 
   /**
    * The `holdToken` this tab's earlier `POST /checkout/intent` returned (optional). That checkout, if still unpaid and no charge was
-   * asked for, is cancelled (`superseded`) so it doesn't block this one. Anything else is ignored. A new token comes back each time.
+   * asked for, is cancelled (`superseded`) so it doesn't block this one. Anything else is ignored. The answer carries the token
+   * that proves the new checkout: the same one when the server handed it out before, so a tab that missed an answer keeps its proof;
+   * a new one when none was sent or the server does not know it.
    */
   @Rule(holdToken)
   holdToken: string | null = null;

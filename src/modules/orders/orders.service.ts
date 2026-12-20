@@ -64,6 +64,19 @@ export type ChargeAtProvider = 'paid' | 'none' | 'unknown';
  *    markPaid counts the use only for an order that didn't claim it.
  */
 
+/**
+ * A token's hash ($1) on one of the newest orders (the last $2 order numbers, created in the last $3 days): the primary key bounds the
+ * read, so it never scans the whole table while the stock locks are held. See knownHoldToken for why that loses no proof that matters.
+ */
+export const KNOWN_HOLD_TOKEN = `select id from public.orders
+    where id > (select coalesce(max(id), 0) from public.orders) - $2::bigint
+      and created_at > now() - make_interval(days => $3::int)
+      and provider_metadata ->> '${HOLD_TOKEN_HASH}' = $1
+    limit 1`;
+/** How far back knownHoldToken looks: the newest orders of the last week. */
+const KNOWN_TOKEN_ORDERS = 5000;
+const KNOWN_TOKEN_DAYS = 7;
+
 /** The pending orders among $1 that may be cancelled, locked; with $2 false, only those no charge was asked for yet. */
 const LOCK_CANCELLABLE = `select id, discount_code, coalesce((provider_metadata ->> 'code_claimed')::boolean, false) as claimed
      from public.orders
@@ -490,8 +503,11 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * The tab's token as { token, hash } when the server handed it out before (some order carries its hash), else null: a token the
-   * browser made up is never adopted, a new one is minted instead.
+   * The tab's token as { token, hash } when the server handed it out before (one of the newest orders carries its hash, KNOWN_HOLD_TOKEN),
+   * else null: a token the browser made up is never adopted, a new one is minted instead. Looking only at the last week's orders loses
+   * no proof that matters: a token proves only pending orders (an unpaid checkout lives 30 minutes, an unsure charge a day at most,
+   * unsure-charge.ts), the website forgets it once the order is paid, and an older token missed here is simply replaced by a new one,
+   * which never releases or charges anything.
    */
   private async knownHoldToken(
     token: string,
@@ -499,8 +515,8 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
   ): Promise<{ token: string; hash: string } | null> {
     const hash = holdTokenHash(token);
     const known = await this.db.one<{ id: number }>(
-      `select id from public.orders where provider_metadata ->> '${HOLD_TOKEN_HASH}' = $1 limit 1`,
-      [hash],
+      KNOWN_HOLD_TOKEN,
+      [hash, KNOWN_TOKEN_ORDERS, KNOWN_TOKEN_DAYS],
       tx,
     );
     return known ? { token, hash } : null;

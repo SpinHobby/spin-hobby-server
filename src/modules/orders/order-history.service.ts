@@ -4,6 +4,7 @@ import { Db } from '../../database/db.service.js';
 import type { AppUser } from '../auth/auth.service.js';
 import { localPickupInstructions } from '../../config/pickup.config.js';
 import { isPickup, type OrderDeliveryColumns } from './delivery.js';
+import { withoutHoldHash } from './own-hold.js';
 import type { OrderRow, OrderWithDetails } from '../../database/rows.js';
 import {
   BUYER_ORDER_COLUMNS,
@@ -149,7 +150,8 @@ export class OrderHistoryService {
 
   /**
    * One order with its items and history. Customers only see their own, and only what buyer-view.ts lists (no payment ids, no
-   * internal columns, only the steps meant for them); staff and owners see any, whole, with its whole history.
+   * internal columns, only the steps meant for them); staff and owners see any, whole (but for the checkout proof's hash, own-hold.ts),
+   * with its whole history.
    */
   async findFor(user: AppUser, orderId: number) {
     const order = await this.db.one<OrderWithDetails>(
@@ -160,6 +162,6 @@ export class OrderHistoryService {
     );
     if (!order) throw notFound('Order');
     if (user.role === 'customer') return buyerOrder(order);
-    return order;
+    return withoutHoldHash(order);
   }
 }
