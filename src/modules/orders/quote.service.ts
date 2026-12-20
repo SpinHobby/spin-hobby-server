@@ -3,7 +3,7 @@ import { AppError } from '../../common/errors.js';
 import { orderHoldMinutes } from '../../config/orders.config.js';
 import { Db, type Queryable } from '../../database/db.service.js';
 import { StoreService } from '../store/store.service.js';
-import { applyDiscount, discountLabel } from '../discounts/discount-math.js';
+import { applyDiscount, discountLabel, normalizeCode } from '../discounts/discount-math.js';
 import { DiscountsService } from '../discounts/discounts.service.js';
 import { RewardsService } from '../rewards/rewards.service.js';
 import { requirementProblem } from '../rewards/rewards-math.js';
@@ -12,6 +12,7 @@ import { normalizePostal, pickOption, type ShippingOption } from '../shipping/sh
 import { ShippingRatesService } from '../shipping/shipping-rates.service.js';
 import { SalesService } from '../sales/sales.service.js';
 import { localPickupOffered } from '../../config/pickup.config.js';
+import { HOLD_TOKEN_HASH, holdTokenHash, type HoldOwner } from './own-hold.js';
 import {
   PICKUP_OFF_MESSAGE,
   PICKUP_PLACE,
@@ -105,6 +106,20 @@ export function forDelivery(input: QuoteInput): QuoteInput & { pickupInstruction
   };
 }
 
+/**
+ * The buyer's own pending checkouts that may be let go (see own-hold.ts): theirs by account ($1) or by the tab's token ($2, its
+ * hash), no charge asked for yet, and holding one of these variations ($3) or this code ($4). Never a paid order, never one whose
+ * charge was asked for (that is payment recovery's to settle).
+ */
+const OWN_RELEASABLE = `select o.id from public.orders o
+    where o.status = 'pending' and o.paid_at is null
+      and o.provider_metadata ->> 'capture_started_at' is null
+      and (o.user_id = $1::uuid or o.provider_metadata ->> '${HOLD_TOKEN_HASH}' = $2::text)
+      and (o.discount_code = $4::text
+           or exists (select 1 from public.order_items oi
+                       where oi.order_id = o.id and oi.square_variation_id = any($3::text[])))
+    order by o.id`;
+
 /** Server-side price/stock/tax check. Never trusts prices from the browser. The rules live in quote-math.ts. */
 @Injectable()
 export class QuoteService {
@@ -128,6 +143,8 @@ export class QuoteService {
     variationIds: string[],
     tx?: Queryable,
     excludeOrderId?: number,
+    /** The buyer's own releasable checkouts (ownReleasable), left out the way the next checkout will cancel them. */
+    alsoExclude: number[] = [],
   ): Promise<Map<string, number>> {
     if (!variationIds.length) return new Map();
     const rows = await this.db.many<{ variation_id: string; held: number }>(
@@ -138,16 +155,40 @@ export class QuoteService {
          left join public.catalog_products p on p.square_item_id = oi.square_item_id
         where oi.square_variation_id = any($1::text[])
           and ($2::bigint is null or o.id <> $2::bigint)
+          and o.id <> all($4::bigint[])
           and (
             (o.status = 'pending' and o.created_at > now() - make_interval(mins => $3::int))
             or (o.paid_at is not null and o.status not in ('pending', 'cancelled', 'refunded')
                 and coalesce(p.source, 'square') = 'square' and i.synced_at is not null and o.paid_at > i.synced_at)
           )
         group by 1`,
-      [variationIds, excludeOrderId ?? null, orderHoldMinutes()],
+      [variationIds, excludeOrderId ?? null, orderHoldMinutes(), alsoExclude],
       tx,
     );
     return new Map(rows.map((r) => [r.variation_id, Number(r.held)]));
+  }
+
+  /**
+   * The ids of the buyer's own pending checkouts for these variations or this code that no charge was asked for yet (OWN_RELEASABLE).
+   * A buyer who proves nothing (a guest without a valid token) has none.
+   */
+  async ownReleasable(
+    owner: HoldOwner,
+    only: { variationIds: string[]; code: string | null },
+    tx?: Queryable,
+  ): Promise<number[]> {
+    if (!owner.userId && !owner.holdToken) return [];
+    const rows = await this.db.many<{ id: number }>(
+      OWN_RELEASABLE,
+      [
+        owner.userId,
+        owner.holdToken ? holdTokenHash(owner.holdToken) : null,
+        only.variationIds,
+        only.code,
+      ],
+      tx,
+    );
+    return rows.map((r) => Number(r.id));
   }
 
   /**
@@ -196,6 +237,13 @@ export class QuoteService {
       excludeOrderId?: number;
       /** Open checkouts already holding a use of the typed code (see OrdersService.createFromQuote); they count toward its limit. */
       openCodeUses?: number;
+      /**
+       * POST /cart/quote: who is asking. Their own releasable checkouts (ownReleasable) don't hold stock against them, as
+       * POST /checkout/intent will cancel them; nothing is changed by asking.
+       */
+      owner?: HoldOwner;
+      /** POST /checkout/intent: the buyer's own checkouts it locked and will cancel (OrdersService.createFromQuote), left out. */
+      releasing?: number[];
     } = {},
   ): Promise<Quote> {
     const { pickupInstructions, ...normalized } = forDelivery(input);
@@ -224,7 +272,19 @@ export class QuoteService {
       throw new AppError('One or more products are no longer available.');
     // a live sale event lowers a line's price by the same rule the catalog shows (Admin > Sales); the order keeps that price
     const rows = await this.sales.priceCartRows(listed, tx);
-    const held = await this.held(ids, tx, options.excludeOrderId);
+    const own = options.releasing
+      ? options.releasing
+      : options.owner
+        ? await this.ownReleasable(
+            options.owner,
+            {
+              variationIds: ids,
+              code: input.discountCode?.trim() ? normalizeCode(input.discountCode) : null,
+            },
+            tx,
+          )
+        : [];
+    const held = await this.held(ids, tx, options.excludeOrderId, own);
     const [settings, tax] = await Promise.all([
       this.store.settings(tx),
       this.db.one<{ rate: number }>(

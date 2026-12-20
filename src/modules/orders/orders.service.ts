@@ -12,6 +12,7 @@ import { normalizeCode } from '../discounts/discount-math.js';
 import { OrderAlertsService } from './order-alerts.service.js';
 import { pickupContact, type OrderDeliveryColumns } from './delivery.js';
 import { localPickupInstructions } from '../../config/pickup.config.js';
+import { HOLD_TOKEN_HASH, holdTokenHash, newHoldToken } from './own-hold.js';
 
 export interface OrderDetails {
   email: string;
@@ -22,7 +23,12 @@ export interface OrderDetails {
 }
 export type CreatedOrder =
   | { changed: Quote }
-  | { order: { id: number; total_cents: number; provider: 'paypal' | 'square' }; quote: Quote };
+  | {
+      order: { id: number; total_cents: number; provider: 'paypal' | 'square' };
+      quote: Quote;
+      /** The proof that this checkout is the buyer's own (own-hold.ts): handed to the browser once, only its hash is kept. */
+      holdToken: string;
+    };
 
 const EXPIRED_MESSAGE = 'This checkout expired. Please check out again.';
 const SOLD_OUT_MESSAGE =
@@ -99,6 +105,8 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     input: QuoteInput,
     details: OrderDetails,
     user: AppUser | null,
+    /** The tab's proof of its own earlier checkout (own-hold.ts), if the browser sent a well-formed one. */
+    holdToken: string | null = null,
   ): Promise<CreatedOrder> {
     // a pickup order is handed over in Calgary: only who collects it is kept, never a street (the quote prices it in Alberta)
     const pickup = input.delivery === 'pickup';
@@ -149,42 +157,39 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       const code = input.discountCode?.trim() ? normalizeCode(input.discountCode) : null;
       if (code)
         await this.db.exec('select pg_advisory_xact_lock(hashtext($1))', [`code:${code}`], tx);
-      // The same signed-in buyer checking out again: their earlier unpaid checkouts for these items, or carrying the same code (a
-      // single-use points code they then changed their cart around), were left behind (the browser closed, a 3-D Secure step or the
-      // PayPal window abandoned) and must not block them. One whose charge was already asked for is never touched.
-      if (user) {
-        const mine = await this.db.many<Pick<OrderRow, 'id'>>(
-          `select o.id from public.orders o
-            where o.user_id = $1 and o.status = 'pending'
-              and o.provider_metadata ->> 'capture_started_at' is null
-              and (o.discount_code = $3
-                   or exists (select 1 from public.order_items oi
-                               where oi.order_id = o.id and oi.square_variation_id = any($2::text[])))`,
-          [user.id, variationIds, code],
-          tx,
-        );
-        await this.cancelPending(
-          tx,
-          mine.map((o) => o.id),
-          'superseded',
-          {},
-        );
-      }
-      // Open checkouts holding the code count toward its limit (the ones that claimed a use are in `uses` already).
+      // The same buyer checking out again (signed in, or a guest whose tab proves it with its token): their earlier unpaid
+      // checkouts for these items, or carrying the same code (a single-use points code they then changed their cart around), were
+      // left behind (the browser closed, a 3-D Secure step or the PayPal window abandoned) and must not block them. One whose charge
+      // was already asked for is never touched (QuoteService.ownReleasable, and LOCK_CANCELLABLE checks it again). They are locked
+      // now, so no charge for them can start meanwhile, priced as if gone, and cancelled only once this checkout is certain to be
+      // made: a checkout refused below (the cart changed) leaves them as they were, still holding the buyer's unit.
+      const found = await this.quotes.ownReleasable(
+        { userId: user?.id ?? null, holdToken },
+        { variationIds, code },
+        tx,
+      );
+      const mine = found.length
+        ? (await this.db.many<{ id: number }>(LOCK_CANCELLABLE, [found, false, null], tx)).map(
+            (r) => Number(r.id),
+          )
+        : [];
+      // Open checkouts holding the code count toward its limit (the ones that claimed a use are in `uses` already), except the
+      // buyer's own that this checkout replaces.
       const openCodeUses = code
         ? Number(
             (
               await this.db.one<{ n: number }>(
                 `select count(*)::int as n from public.orders
                   where status = 'pending' and discount_code = $1 and created_at > now() - make_interval(mins => $2::int)
-                    and not coalesce((provider_metadata ->> 'code_claimed')::boolean, false)`,
-                [code, orderHoldMinutes()],
+                    and not coalesce((provider_metadata ->> 'code_claimed')::boolean, false)
+                    and id <> all($3::bigint[])`,
+                [code, orderHoldMinutes(), mine],
                 tx,
               )
             )?.n ?? 0,
           )
         : 0;
-      const quote = await this.quotes.quote(input, tx, { openCodeUses });
+      const quote = await this.quotes.quote(input, tx, { openCodeUses, releasing: mine });
       // A code that stopped working since the shopper saw it (expired, used up) changes the price: show them first.
       const lostCode = !!input.discountCode?.trim() && !quote.discount;
       // the courier option the shopper picked isn't offered any more (rates changed): show them the new choices first
@@ -192,11 +197,16 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         !pickup && !!input.shippingOption && quote.shippingOption?.id !== input.shippingOption;
       if (!quote.lines.length || quote.warnings.length || lostCode || lostOption || elsewhere)
         return { changed: quote };
+      await this.cancelPending(tx, mine, 'superseded', {});
       const settings = await this.store.settings(tx);
+      // The tab keeps one token for all its checkouts: a token the server handed out before is kept for this order too, so a tab
+      // that never received this answer (a dropped connection) still proves this checkout with the token it already holds.
+      const proof = (holdToken && (await this.knownHoldToken(holdToken, tx))) || newHoldToken();
       const order = await this.db.one<Pick<OrderRow, 'id' | 'total_cents' | 'provider'>>(
         `insert into public.orders (user_id, provider, subtotal_cents, shipping_cents, tax_cents, total_cents, shipping_method, billing_email, billing_address, shipping_address, discount_code, discount_cents,
-           shipping_carrier, shipping_service, shipping_days, delivery_method, gift_message, gift_hide_prices)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) returning id, total_cents, provider`,
+           shipping_carrier, shipping_service, shipping_days, delivery_method, gift_message, gift_hide_prices, provider_metadata)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, jsonb_build_object($19::text, $20::text))
+         returning id, total_cents, provider`,
         [
           user?.id ?? null,
           settings.payment_provider,
@@ -219,6 +229,8 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
           quote.delivery,
           details.gift?.message ?? null,
           details.gift?.hidePrices ?? false,
+          HOLD_TOKEN_HASH,
+          proof.hash,
         ],
         tx,
       );
@@ -247,6 +259,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       return {
         order: order!,
         quote,
+        holdToken: proof.token,
       };
     });
   }
@@ -441,6 +454,23 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       this.cancelPending(tx, [orderId], 'cancelled', { by: adminId }),
     );
     return cancelled.length > 0;
+  }
+
+  /**
+   * The tab's token as { token, hash } when the server handed it out before (some order carries its hash), else null: a token the
+   * browser made up is never adopted, a new one is minted instead.
+   */
+  private async knownHoldToken(
+    token: string,
+    tx: Queryable,
+  ): Promise<{ token: string; hash: string } | null> {
+    const hash = holdTokenHash(token);
+    const known = await this.db.one<{ id: number }>(
+      `select id from public.orders where provider_metadata ->> '${HOLD_TOKEN_HASH}' = $1 limit 1`,
+      [hash],
+      tx,
+    );
+    return known ? { token, hash } : null;
   }
 
   /**
