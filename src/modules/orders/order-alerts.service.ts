@@ -70,9 +70,13 @@ const CLAIM_ALERT = `update public.order_events
   where id = $1 and data ->> 'delivered' = 'false'
     and (data ->> 'sending_at' is null or (data ->> 'sending_at')::timestamptz < now() - interval '5 minutes')
   returning id, order_id, event_type, data`;
-/** One address the alert reached, recorded at once, so nobody ever gets the same alert twice. */
+/**
+ * One address the alert reached, recorded at once, so nobody ever gets the same alert twice; the first one also records when the
+ * alert first reached anyone (`first_sent_at`, from which RECORD_UNANSWERED_ALERTS counts the reminder's day).
+ */
 const MARK_SENT = `update public.order_events
     set data = jsonb_set(data, '{sent_to}', coalesce(data -> 'sent_to', '[]'::jsonb) || to_jsonb($2::text))
+      || case when data ->> 'first_sent_at' is null then jsonb_build_object('first_sent_at', now()) else '{}'::jsonb end
   where id = $1`;
 /** The alert's pass is over: whether it reached every address, whether its failure was logged (once), and when it was tried. */
 const SETTLE_ALERT = `update public.order_events

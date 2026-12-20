@@ -432,7 +432,8 @@ describe('no definite answer for a long time', () => {
   /** The first "Payment unanswered" email went `minutes` ago. */
   const firstAlertAgo = (orderId: number, minutes: number) =>
     pglite.query(
-      `update public.order_events set created_at = now() - make_interval(mins => $2::int)
+      `update public.order_events set created_at = now() - make_interval(mins => $2::int),
+              data = data || jsonb_build_object('first_sent_at', now() - make_interval(mins => $2::int))
         where order_id = $1 and event_type = 'charge_unanswered_alert' and data ->> 'stage' = 'stuck'`,
       [orderId, minutes],
     );
