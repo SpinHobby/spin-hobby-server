@@ -333,8 +333,10 @@ describe("the same buyer's abandoned checkout", () => {
     } finally {
       lost.restore();
     }
-    const blocked = await intent('FLIGHT_V', { auth: aki.auth }).expect(409);
-    expect(blocked.body.code).toBe('CART_CHANGED');
+    // blocked, and told the earlier payment is still being checked (not that the item sold): a second order could be a second charge
+    const blocked = await intent('FLIGHT_V', { auth: aki.auth }).expect(504);
+    expect(blocked.body.code).toBe('PAYMENT_UNCONFIRMED');
+    expect(blocked.body.error).toContain("Please don't pay again yet");
     expect((await order(inFlight)).status).toBe('pending');
     expect(await events(inFlight)).toEqual(['created']);
 
