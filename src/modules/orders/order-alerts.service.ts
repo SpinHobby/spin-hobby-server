@@ -3,8 +3,10 @@ import { errorText } from '../../common/errors.js';
 import { Db } from '../../database/db.service.js';
 import type { OrderItemRow, OrderRow } from '../../database/rows.js';
 import { EmailService } from '../../integrations/email/email.service.js';
-import { orderAlertEmails, orderAlertsOff } from '../../config/email.config.js';
+import { orderAlertEmails, orderAlertsOff, paymentAlertEmails } from '../../config/email.config.js';
 import { isStaging } from '../../config/app.config.js';
+import { CHARGE_UNSURE } from './unsure-charge.js';
+import { ALSO_PAID_IDS, AWAITING_DECISION } from './paid-after-cancel.js';
 
 /**
  * How long a payment (or a Square webhook) waits for the shop's alert before answering. It normally takes a database query and one
@@ -39,6 +41,62 @@ const OFF_SQUARE_VARIATIONS = `select distinct oi.square_variation_id
   join public.order_items oi on oi.order_id = o.id
  where oi.square_variation_id = any($1::text[]) and not oi.is_preorder
    and o.square_order_id is null and o.status = 'paid' and o.paid_at > now() - interval '30 days'`;
+
+/**
+ * The money alerts (a `charge_unanswered_alert` or `paid_after_cancel` event, written `delivered: false`) whose email has not reached
+ * every address yet, of the last week, while they still need a person: a charge still unsure, a late payment not yet refunded or
+ * shipped. Events from before delivery was recorded (no `delivered` key) count as delivered. One that was tried and failed waits
+ * longer each time (10 minutes after the first try, then 20, 40... at most 4 hours), so a mail service that stays down neither
+ * floods it nor the log.
+ */
+const UNDELIVERED_ALERTS = `select e.id
+  from public.order_events e
+  join public.orders o on o.id = e.order_id
+ where e.event_type in ('charge_unanswered_alert', 'paid_after_cancel')
+   and e.data ->> 'delivered' = 'false'
+   and e.created_at > now() - interval '7 days'
+   and (e.data ->> 'tried_at' is null
+        or (e.data ->> 'tried_at')::timestamptz
+           < now() - make_interval(mins => least(5 * power(2, coalesce((e.data ->> 'tries')::int, 0)), 240)::int))
+   and case e.event_type when 'charge_unanswered_alert' then ${CHARGE_UNSURE}
+                         else o.status::text = any($1::text[]) end
+ order by e.id
+ limit 50`;
+/**
+ * Takes one alert for this process to send (another pass or process that took it in the last five minutes keeps it), and returns it.
+ */
+const CLAIM_ALERT = `update public.order_events
+    set data = data || jsonb_build_object('sending_at', now())
+  where id = $1 and data ->> 'delivered' = 'false'
+    and (data ->> 'sending_at' is null or (data ->> 'sending_at')::timestamptz < now() - interval '5 minutes')
+  returning id, order_id, event_type, data`;
+/** One address the alert reached, recorded at once, so nobody ever gets the same alert twice. */
+const MARK_SENT = `update public.order_events
+    set data = jsonb_set(data, '{sent_to}', coalesce(data -> 'sent_to', '[]'::jsonb) || to_jsonb($2::text))
+  where id = $1`;
+/** The alert's pass is over: whether it reached every address, whether its failure was logged (once), and when it was tried. */
+const SETTLE_ALERT = `update public.order_events
+    set data = (data - 'sending_at') || jsonb_build_object('delivered', $2::boolean, 'warned', $3::boolean)
+      || case when $2::boolean then '{}'::jsonb
+              else jsonb_build_object('tried_at', now(), 'tries', coalesce((data ->> 'tries')::int, 0) + 1) end
+  where id = $1`;
+/** The order's "paid after it was cancelled" alert, still to be delivered. */
+const LATE_ALERT_OF = `select id from public.order_events
+  where order_id = $1 and event_type = 'paid_after_cancel' and data ->> 'delivered' = 'false'
+  order by id desc limit 1`;
+
+interface AlertEvent {
+  id: number;
+  order_id: number;
+  event_type: 'charge_unanswered_alert' | 'paid_after_cancel';
+  data: {
+    stage?: 'stuck' | 'reminder';
+    sent_to?: string[];
+    warned?: boolean;
+    cancelled_by?: 'staff' | 'hold' | 'other';
+    charge_unanswered?: boolean;
+  };
+}
 
 /** Logged once per process: alerts are on but nobody is named to get them. */
 let warnedNoRecipients = false;
@@ -107,15 +165,21 @@ export class OrderAlertsService implements OnModuleDestroy {
   }
 
   /**
-   * OrdersService.flagUnanswered's hook: emails the owner and staff that order #N's charge has no answer and its items stay held
-   * ("Payment unanswered", with the payment check's last reason). Best effort, waited for at most ALERT_WAIT_MS.
+   * OrdersService.flagUnanswered's hook: every money alert not yet delivered to all of the shop's addresses goes to those it has not
+   * reached ("Payment unanswered" with the payment check's last reason, "Still unanswered", "Paid after it was cancelled"). Best
+   * effort, waited for at most ALERT_WAIT_MS.
    */
-  notifyUnanswered(orderId: number, reminder: boolean): Promise<void> {
-    return this.bounded(
-      this.emailUnanswered(orderId, reminder).catch((e) =>
-        this.logger.warn(`Payment-unanswered email for order #${orderId} failed: ${errorText(e)}`),
-      ),
-    );
+  notifyPending(): Promise<void> {
+    return this.bounded(this.deliverAlerts());
+  }
+
+  /**
+   * OrdersService.markPaid's hook for a payment that arrived after its order was cancelled, instead of notifyPaid: the stock check, then
+   * one "Paid after it was cancelled: order #N needs a decision" email to the owner and staff (with the stock warning when a unit is
+   * gone), never the plain "New order" one. Waited for at most ALERT_WAIT_MS.
+   */
+  notifyPaidAfterCancel(orderId: number): Promise<void> {
+    return this.bounded(this.afterPaidLate(orderId));
   }
 
   /** WebhooksService's hook for each count Square reports: flagOversold, waited for at most ALERT_WAIT_MS. */
@@ -303,18 +367,86 @@ export class OrderAlertsService implements OnModuleDestroy {
     );
   }
 
-  /**
-   * One "New order #N" email to each alert address (kind 'order': it shares the order emails' quota and queue), or with `oversoldLater`
-   * the later "Check stock: order #N" email. A test payment, or any order on the staging server, says so in the subject and the body.
-   */
-  private async emailUnanswered(orderId: number, reminder: boolean) {
-    const recipients = orderAlertEmails();
-    if (!recipients.length || !this.email.configured) {
-      this.logger.warn(
-        `Order #${orderId}: no one could be emailed that its payment is unanswered (set ORDER_ALERT_EMAILS); it shows on /health.`,
-      );
+  async afterPaidLate(orderId: number): Promise<void> {
+    try {
+      await this.checkStock(orderId);
+    } catch (e) {
+      this.logger.warn(`Stock check for order #${orderId} failed: ${errorText(e)}`);
+    }
+    try {
+      const alert = await this.db.one<{ id: number }>(LATE_ALERT_OF, [orderId]);
+      if (alert) await this.deliver(Number(alert.id));
+    } catch (e) {
+      this.logger.warn(`Paid-after-cancel email for order #${orderId} failed: ${errorText(e)}`);
+    }
+  }
+
+  /** Every money alert still to be delivered (UNDELIVERED_ALERTS), one after another. Never throws. */
+  async deliverAlerts(): Promise<void> {
+    let due: { id: number }[];
+    try {
+      due = await this.db.many<{ id: number }>(UNDELIVERED_ALERTS, [AWAITING_DECISION]);
+    } catch (e) {
+      this.logger.warn(`Looking for undelivered payment alerts failed: ${errorText(e)}`);
       return;
     }
+    for (const { id } of due)
+      await this.deliver(Number(id)).catch((e) =>
+        this.logger.warn(`Payment alert ${id} failed: ${errorText(e)}`),
+      );
+  }
+
+  /**
+   * Sends one money alert to every address of paymentAlertEmails() it has not reached yet, recording each address it reaches. When it
+   * reaches nobody (no address, email not set up, every send failed) it stays undelivered and is tried again on the next pass; that
+   * is logged once per alert, not on every pass.
+   */
+  private async deliver(eventId: number): Promise<void> {
+    const alert = await this.db.one<AlertEvent>(CLAIM_ALERT, [eventId]);
+    if (!alert) return; // delivered meanwhile, or another pass is sending it
+    const orderId = Number(alert.order_id);
+    const what =
+      alert.event_type === 'paid_after_cancel' ? 'Paid-after-cancel' : 'Payment-unanswered';
+    const warned = alert.data.warned === true;
+    const recipients = paymentAlertEmails();
+    const reached = new Set(alert.data.sent_to ?? []);
+    const due = recipients.filter((to) => !reached.has(to));
+    if (!recipients.length || (due.length && !this.email.configured)) {
+      if (!warned)
+        this.logger.warn(
+          `Order #${orderId}: no one could be emailed (${what} alert): ${recipients.length ? 'email is not set up' : 'set OWNER_EMAILS and STAFF_EMAILS'}. It is tried again later${alert.event_type === 'charge_unanswered_alert' ? '; it shows on /health' : ''}.`,
+        );
+      await this.db.exec(SETTLE_ALERT, [eventId, false, true]);
+      return;
+    }
+    const message = due.length ? await this.compose(alert) : null;
+    if (due.length && !message) {
+      await this.db.exec(SETTLE_ALERT, [eventId, true, warned]); // the order is gone
+      return;
+    }
+    let failed = 0;
+    for (const to of due) {
+      const sent = await this.email
+        .send(to, message!.subject, message!.html, 'order')
+        .catch(() => false);
+      if (sent) {
+        reached.add(to);
+        await this.db.exec(MARK_SENT, [eventId, to]);
+      } else failed++;
+    }
+    const delivered = recipients.every((to) => reached.has(to));
+    if (failed && !warned)
+      this.logger.warn(
+        `${what} email for order #${orderId} did not reach ${failed} of ${recipients.length} address(es); it is tried again later.`,
+      );
+    if (delivered && warned)
+      this.logger.log(`${what} email for order #${orderId} has now reached every address.`);
+    await this.db.exec(SETTLE_ALERT, [eventId, delivered, warned || !delivered]);
+  }
+
+  /** The subject and body of a money alert, or null when its order is gone. */
+  async compose(alert: Pick<AlertEvent, 'order_id' | 'event_type' | 'data'>) {
+    const orderId = Number(alert.order_id);
     const [order, items] = await Promise.all([
       this.db.one<OrderRow>('select * from public.orders where id = $1', [orderId]),
       this.db.many<Pick<OrderItemRow, 'name' | 'quantity'>>(
@@ -322,25 +454,45 @@ export class OrderAlertsService implements OnModuleDestroy {
         [orderId],
       ),
     ]);
-    if (!order) return;
-    const reason = order.provider_metadata?.payment_unknown_reason;
-    const subject =
-      (isStaging() ? '[Staging] ' : '') +
-      `${reminder ? 'Still unanswered' : 'Payment unanswered'}: order #${orderId}, items held`;
-    const html = this.email.unansweredChargeHtml(order, items, {
-      reminder,
-      reason: typeof reason === 'string' ? reason : null,
-    });
-    const results = await Promise.allSettled(
-      recipients.map((to) => this.email.send(to, subject, html, 'order')),
-    );
-    const failed = results.filter((r) => r.status === 'rejected' || r.value === false).length;
-    if (failed)
-      this.logger.warn(
-        `Payment-unanswered email for order #${orderId} did not reach ${failed} of ${recipients.length} address(es).`,
-      );
+    if (!order) return null;
+    const staging = isStaging() ? '[Staging] ' : '';
+    if (alert.event_type === 'charge_unanswered_alert') {
+      const reminder = alert.data.stage === 'reminder';
+      const reason = order.provider_metadata?.payment_unknown_reason;
+      return {
+        subject: `${staging}${reminder ? 'Still unanswered' : 'Payment unanswered'}: order #${orderId}, items held`,
+        html: this.email.unansweredChargeHtml(order, items, {
+          reminder,
+          reason: typeof reason === 'string' ? reason : null,
+        }),
+      };
+    }
+    const [stock, also] = await Promise.all([
+      this.db.many<{ items: Record<string, unknown>[] }>(
+        "select data -> 'items' as items from public.order_events where order_id = $1 and event_type = 'check_stock' order by id",
+        [orderId],
+      ),
+      this.db.one<{ ids: number[] }>(
+        `select ${ALSO_PAID_IDS} as ids from public.orders o where o.id = $1`,
+        [orderId],
+      ),
+    ]);
+    const test = String(order.provider_payment_id ?? '').startsWith('test-') ? '[Test] ' : '';
+    return {
+      subject: `${test || staging}Paid after it was cancelled: order #${orderId} needs a decision`,
+      html: this.email.paidAfterCancelHtml(order, items, {
+        short: stock.flatMap((s) => s.items ?? []).map((i) => String(i.name ?? i.variation_id)),
+        alsoPaid: (also?.ids ?? []).map(Number),
+        cancelledBy: alert.data.cancelled_by ?? 'other',
+        chargeUnanswered: alert.data.charge_unanswered === true,
+      }),
+    };
   }
 
+  /**
+   * One "New order #N" email to each alert address (kind 'order': it shares the order emails' quota and queue), or with `oversoldLater`
+   * the later "Check stock: order #N" email. A test payment, or any order on the staging server, says so in the subject and the body.
+   */
   private async emailShop(orderId: number, issues: StockIssue[], oversoldLater = false) {
     const recipients = orderAlertEmails();
     if (!recipients.length && !orderAlertsOff() && !warnedNoRecipients) {
