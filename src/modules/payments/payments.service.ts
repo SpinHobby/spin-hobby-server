@@ -26,6 +26,7 @@ import { ProviderTimeoutError } from '../../integrations/provider-fetch.js';
 import { squareListSettledMs } from '../../config/payments.config.js';
 import { squareRefusedForCertain } from './square-answers.js';
 import { CHARGE_UNSURE, UNSURE_SINCE, everyAttemptRefused } from '../orders/unsure-charge.js';
+import { OWN_CHECKING_MESSAGE } from '../orders/own-hold.js';
 import { orderHoldMinutes } from '../../config/orders.config.js';
 import type { VisitSource } from '../analytics/source.js';
 
@@ -112,7 +113,7 @@ export class PaymentsService {
   /** Refuses a new attempt to charge an order whose charge has been unsure for longer than the hold (UNSURE_PAST_THE_HOLD). */
   private async refuseLongUnsure(order: OrderRow) {
     if (await this.db.one(UNSURE_PAST_THE_HOLD, [order.id, orderHoldMinutes()]))
-      throw unconfirmed(order.provider === 'paypal' ? 'PayPal' : 'Square');
+      throw new AppError(OWN_CHECKING_MESSAGE, 504, 'PAYMENT_UNCONFIRMED');
   }
 
   /**
