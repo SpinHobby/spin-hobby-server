@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Db } from '../../database/db.service.js';
-import { CodeUsesCheckService } from './code-uses-check.service.js';
+import { CodeUsesCheckService, driftLine } from './code-uses-check.service.js';
 
 const dbAnswering = (rows: unknown[] | Error) =>
   ({
@@ -26,6 +26,62 @@ describe('CodeUsesCheckService', () => {
     expect(report.warning).toContain('1 discount code count');
     expect(report.warning).not.toContain('PTS-ABC');
     expect(await check.logDrift()).toEqual([{ code: 'PTS-ABC', stored: 2, held: 1 }]);
+  });
+
+  describe('on /health, polled every few seconds', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+    /** A database that counts how often the check's query runs. */
+    const counting = (rows: unknown[] | Error = []) => {
+      const db = { asked: 0 } as { asked: number; many: () => Promise<unknown[]> };
+      db.many = async () => {
+        db.asked++;
+        if (rows instanceof Error) throw rows;
+        return rows;
+      };
+      return db;
+    };
+
+    it('runs the query once for calls close together, and again once its answer is a few minutes old', async () => {
+      vi.useFakeTimers({ now: new Date('2026-12-19T12:00:00Z') });
+      const db = counting();
+      const check = new CodeUsesCheckService(db as unknown as Db);
+      await Promise.all([check.report(), check.report()]);
+      await check.report();
+      expect(db.asked).toBe(1);
+      vi.setSystemTime(new Date('2026-12-19T12:04:59Z'));
+      await check.report();
+      expect(db.asked).toBe(1);
+      vi.setSystemTime(new Date('2026-12-19T12:05:01Z'));
+      await check.report();
+      expect(db.asked).toBe(2);
+    });
+
+    it("remembers start-up's answer, and never a failure", async () => {
+      const db = counting([{ code: 'PTS-ABC', stored: '2', held: '1' }]);
+      const check = new CodeUsesCheckService(db as unknown as Db);
+      await check.logDrift();
+      expect(await check.report()).toMatchObject({ ok: false, differing: 1 });
+      expect(db.asked).toBe(1);
+
+      const down = counting(new Error('down'));
+      const failing = new CodeUsesCheckService(down as unknown as Db);
+      await expect(failing.report()).rejects.toThrow('down');
+      await expect(failing.report()).rejects.toThrow('down');
+      expect(down.asked).toBe(2);
+    });
+  });
+
+  it('names each code in the log by its first two characters and its length, never in full (a points code can still be spent)', () => {
+    const line = driftLine([
+      { code: 'PTS-7Q2KX9', stored: 2, held: 1 },
+      { code: 'RACE6', stored: 0, held: 1 },
+    ]);
+    expect(line).not.toContain('PTS-7Q2KX9');
+    expect(line).not.toContain('RACE6');
+    expect(line).toContain('PT… (10 characters) counts 2, orders hold 1');
+    expect(line).toContain('RA… (5 characters) counts 0, orders hold 1');
   });
 
   it('never throws at start-up when the database cannot be asked', async () => {
