@@ -186,9 +186,15 @@ export class OrderRefundsService {
     );
     if (!order) throw notFound('Order');
     if (order.status === 'pending' || order.status === 'cancelled') {
-      const first =
-        order.status === 'pending' && (await this.orders.cancelUnpaid(orderId, adminId));
-      if (order.status === 'pending' && !first)
+      const unpaid =
+        order.status === 'pending' ? await this.orders.cancelUnpaid(orderId, adminId) : null;
+      const first = !!unpaid?.cancelled;
+      if (unpaid?.inProgress)
+        throw new AppError(
+          'The payment provider says the payment for this order is still in progress, so it may still go through. Let it finish, or void it in Square or PayPal; the shop then lets the order go on its own.',
+          409,
+        );
+      if (unpaid && !first)
         throw new AppError(
           'A payment for this order is in progress. Try again in a few minutes.',
           409,

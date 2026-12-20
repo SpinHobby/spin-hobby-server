@@ -45,9 +45,14 @@ const BY_PAYPAL_ORDER = `select ${COLUMNS} from public.orders o
 const MARK_CHECKED = `update public.orders
     set provider_metadata = provider_metadata || jsonb_build_object('payment_checked_at', now())
   where id = $1 and provider_payment_id is null`;
-/** When the provider was last asked about the order, whatever it said (orders the check keeps asking about take turns). */
+/**
+ * When the provider was last asked about the order, whatever it said (orders the check keeps asking about take turns), and, when it
+ * gave no definite answer, why ($2) and whether it said the payment is still in progress ($3: staff cancel waits for it then,
+ * OrdersService.cancelUnpaid).
+ */
 const MARK_ASKED = `update public.orders
-    set provider_metadata = provider_metadata || jsonb_build_object('payment_asked_at', now())
+    set provider_metadata = provider_metadata
+      || jsonb_build_object('payment_asked_at', now(), 'payment_unknown_reason', $2::text, 'payment_in_progress', $3::boolean)
   where id = $1`;
 
 /** What the provider says became of an order's charge. */
@@ -60,8 +65,11 @@ type Verdict =
     }
   /** The provider holds no payment for it (or only failed ones): no money moved. */
   | { kind: 'none' }
-  /** Still in progress, or an answer that needs a person (an amount that does not match): asked again next time. */
-  | { kind: 'unknown'; reason: string };
+  /**
+   * Still in progress (`inProgress`: the provider may still complete it), or an answer that needs a person (an amount that does not
+   * match): asked again next time.
+   */
+  | { kind: 'unknown'; reason: string; inProgress?: boolean };
 
 export type RecoveryOutcome = 'recovered' | 'released' | 'unknown';
 export interface RecoverySummary {
@@ -140,13 +148,21 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
       // a local copy with no payment keys has no provider to ask
       if (testPaymentsActive(order.provider)) continue;
       summary.checked++;
+      let unknown: { reason: string; inProgress: boolean } | null = null;
       try {
-        summary[await this.check(order)]++;
+        const outcome = await this.check(order);
+        summary[outcome.kind]++;
+        if (outcome.kind === 'unknown') unknown = outcome;
       } catch (e) {
         summary.unknown++;
+        unknown = { reason: 'the payment provider could not be asked', inProgress: false };
         this.logger.warn(`Payment check for order #${order.id} failed: ${errorText(e)}`);
       }
-      await this.db.exec(MARK_ASKED, [order.id]);
+      await this.db.exec(MARK_ASKED, [
+        order.id,
+        unknown?.reason ?? null,
+        unknown ? unknown.inProgress : null,
+      ]);
     }
     return summary;
   }
@@ -163,15 +179,19 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
     return order.provider === 'square' ? this.askSquare(order) : this.askPayPal(order);
   }
 
-  private async check(order: Order): Promise<RecoveryOutcome> {
+  private async check(
+    order: Order,
+  ): Promise<
+    { kind: 'recovered' | 'released' } | { kind: 'unknown'; reason: string; inProgress: boolean }
+  > {
     const verdict = await this.ask(order);
     if (verdict.kind === 'paid') {
       await this.settle(order.id, verdict, 'payment_check');
-      return 'recovered';
+      return { kind: 'recovered' };
     }
     if (verdict.kind === 'unknown') {
       this.logger.warn(`Order #${order.id}: payment still unknown (${verdict.reason}).`);
-      return 'unknown';
+      return { kind: 'unknown', reason: verdict.reason, inProgress: !!verdict.inProgress };
     }
     // nothing was taken: a pending order is let go as a declined card is (stock and code use freed); one the hold already cancelled is
     // only noted as checked. Both writes leave an order that a late answer has just paid untouched, and the release only lets go the
@@ -182,12 +202,13 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
         { reason: 'no_payment_at_provider', by: 'payment_check' },
         { ifCaptureStartedAt: String(order.provider_metadata?.capture_started_at) },
       );
-      if (!released) return 'unknown';
+      if (!released)
+        return { kind: 'unknown', reason: 'another attempt to charge it began', inProgress: false };
     }
     await this.db.exec(MARK_CHECKED, [order.id]);
     // Square holds only failed payments (or none) for it, and the shop has cancelled it: its Square order is closed too (when switched on)
     if (order.provider === 'square') await this.squareOrders.closeDeclined(order.id);
-    return 'released';
+    return { kind: 'released' };
   }
 
   /**
@@ -229,7 +250,7 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
     const other = mine.find((p) => p.status !== 'FAILED' && p.status !== 'CANCELED');
     if (other)
       return other.status === 'APPROVED' || other.status === 'PENDING'
-        ? { kind: 'unknown', reason: 'the Square payment is still in progress' }
+        ? { kind: 'unknown', reason: 'the Square payment is still in progress', inProgress: true }
         : { kind: 'unknown', reason: `a Square payment with status ${other.status}` };
     return { kind: 'none' };
   }
@@ -261,7 +282,7 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
     const done = captures.find((c) => c.status === 'COMPLETED');
     if (done) return this.paypalVerdict(order, paypalOrderId, done);
     if (captures.some((c) => c.status === 'PENDING'))
-      return { kind: 'unknown', reason: 'the PayPal capture is pending' };
+      return { kind: 'unknown', reason: 'the PayPal capture is pending', inProgress: true };
     // only declined or failed captures: the buyer's approval never turned into money. Anything else (a capture taken and then refunded
     // in full or in part in PayPal) is for a person to look at, never a reason to put the item back on sale.
     if (captures.length) {

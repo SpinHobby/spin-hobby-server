@@ -106,6 +106,18 @@ export class OrderAlertsService implements OnModuleDestroy {
     return this.bounded(this.afterPaid(orderId));
   }
 
+  /**
+   * OrdersService.flagUnanswered's hook: emails the owner and staff that order #N's charge has no answer and its items stay held
+   * ("Payment unanswered", with the payment check's last reason). Best effort, waited for at most ALERT_WAIT_MS.
+   */
+  notifyUnanswered(orderId: number, reminder: boolean): Promise<void> {
+    return this.bounded(
+      this.emailUnanswered(orderId, reminder).catch((e) =>
+        this.logger.warn(`Payment-unanswered email for order #${orderId} failed: ${errorText(e)}`),
+      ),
+    );
+  }
+
   /** WebhooksService's hook for each count Square reports: flagOversold, waited for at most ALERT_WAIT_MS. */
   notifyOversold(variationId: string, squareCount: number): Promise<void> {
     const next = this.oversoldQueue.then(async () => {
@@ -295,6 +307,40 @@ export class OrderAlertsService implements OnModuleDestroy {
    * One "New order #N" email to each alert address (kind 'order': it shares the order emails' quota and queue), or with `oversoldLater`
    * the later "Check stock: order #N" email. A test payment, or any order on the staging server, says so in the subject and the body.
    */
+  private async emailUnanswered(orderId: number, reminder: boolean) {
+    const recipients = orderAlertEmails();
+    if (!recipients.length || !this.email.configured) {
+      this.logger.warn(
+        `Order #${orderId}: no one could be emailed that its payment is unanswered (set ORDER_ALERT_EMAILS); it shows on /health.`,
+      );
+      return;
+    }
+    const [order, items] = await Promise.all([
+      this.db.one<OrderRow>('select * from public.orders where id = $1', [orderId]),
+      this.db.many<Pick<OrderItemRow, 'name' | 'quantity'>>(
+        'select name, quantity from public.order_items where order_id = $1 order by id',
+        [orderId],
+      ),
+    ]);
+    if (!order) return;
+    const reason = order.provider_metadata?.payment_unknown_reason;
+    const subject =
+      (isStaging() ? '[Staging] ' : '') +
+      `${reminder ? 'Still unanswered' : 'Payment unanswered'}: order #${orderId}, items held`;
+    const html = this.email.unansweredChargeHtml(order, items, {
+      reminder,
+      reason: typeof reason === 'string' ? reason : null,
+    });
+    const results = await Promise.allSettled(
+      recipients.map((to) => this.email.send(to, subject, html, 'order')),
+    );
+    const failed = results.filter((r) => r.status === 'rejected' || r.value === false).length;
+    if (failed)
+      this.logger.warn(
+        `Payment-unanswered email for order #${orderId} did not reach ${failed} of ${recipients.length} address(es).`,
+      );
+  }
+
   private async emailShop(orderId: number, issues: StockIssue[], oversoldLater = false) {
     const recipients = orderAlertEmails();
     if (!recipients.length && !orderAlertsOff() && !warnedNoRecipients) {
