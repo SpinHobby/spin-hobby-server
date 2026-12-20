@@ -25,6 +25,7 @@ import { AnalyticsService } from '../analytics/analytics.service.js';
 import { ProviderTimeoutError } from '../../integrations/provider-fetch.js';
 import { squareListSettledMs } from '../../config/payments.config.js';
 import { squareRefusedForCertain } from './square-answers.js';
+import { everyAttemptRefused } from '../orders/unsure-charge.js';
 import type { VisitSource } from '../analytics/source.js';
 
 export interface PaymentStarted {
@@ -83,7 +84,8 @@ export class PaymentsService {
    * For a retry whose stock no longer fits (OrdersService.assertCapturable): does the provider already hold this order's money?
    * Square's payment list can lag behind a charge it is still working on (an attempt that timed out moments ago), so its "no payment"
    * is only taken as certain once the attempt is squareListSettledMs() old (payments.config.ts), or when Square refused that attempt
-   * for certain (noteAnsweredFailure, squareRefusedForCertain); before that the order keeps its hold. PayPal's answer is a lookup of the order itself, not a list.
+   * for certain, it and every earlier attempt of the order (noteAnsweredFailure, squareRefusedForCertain, everyAttemptRefused); before
+   * that the order keeps its hold. PayPal's answer is a lookup of the order itself, not a list.
    */
   private askProvider(order: OrderRow) {
     return async (): Promise<ChargeAtProvider> => {
@@ -91,7 +93,7 @@ export class PaymentsService {
       if (answer !== 'none' || order.provider !== 'square') return answer;
       const meta = order.provider_metadata ?? {};
       const startedAt = meta.capture_started_at;
-      if (typeof startedAt === 'string' && meta.capture_answered_for === startedAt) return 'none';
+      if (everyAttemptRefused(meta)) return 'none';
       const age = Date.now() - new Date(String(startedAt)).getTime();
       return age >= squareListSettledMs() ? 'none' : 'unknown';
     };

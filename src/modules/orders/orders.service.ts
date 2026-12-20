@@ -13,6 +13,13 @@ import { OrderAlertsService } from './order-alerts.service.js';
 import { pickupContact, type OrderDeliveryColumns } from './delivery.js';
 import { localPickupInstructions } from '../../config/pickup.config.js';
 import { HOLD_TOKEN_HASH, OWN_CHECKING_MESSAGE, holdTokenHash, newHoldToken } from './own-hold.js';
+import {
+  BEGIN_ATTEMPT,
+  CHARGE_UNSURE,
+  EVERY_ATTEMPT_REFUSED,
+  STUCK_AFTER_MINUTES,
+  UNSURE_CHARGE_HOLD_HOURS,
+} from './unsure-charge.js';
 
 export interface OrderDetails {
   email: string;
@@ -51,8 +58,8 @@ export type ChargeAtProvider = 'paid' | 'none' | 'unknown';
 /*
  * Two keys in an order's provider_metadata carry the payment's progress:
  *  - capture_started_at: set (in beginCapture) the moment a charge is about to be asked for. From then on money may move, so only a
- *    definite "no" from the provider (releaseFailedCapture) or the hold running out (expireStale) cancels the order; a new checkout by
- *    the same buyer never does.
+ *    definite "no" from the provider (releaseFailedCapture), or the unsure-charge rule's upper bound (unsure-charge.ts: expireStale,
+ *    or staff once the order is on the stuck-payment alert) cancels the order; a new checkout by the same buyer never does.
  *  - code_claimed: the order's discount code use was counted before its charge. Given back if the order is cancelled unpaid, so
  *    markPaid counts the use only for an order that didn't claim it.
  */
@@ -397,9 +404,10 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
           claimed = true;
         }
       }
+      // a new attempt: an earlier one with no definite answer is remembered (capture_unsure_since) until the whole order is settled
       const started = await this.db.one<{ at: string }>(
         `update public.orders
-            set provider_metadata = provider_metadata || jsonb_build_object('capture_started_at', now(), 'code_claimed', $2::boolean)
+            set provider_metadata = ${BEGIN_ATTEMPT} || jsonb_build_object('code_claimed', $2::boolean)
           where id = $1
         returning provider_metadata ->> 'capture_started_at' as at`,
         [orderId, claimed],
@@ -455,13 +463,29 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Staff cancel an unpaid checkout (the admin's Cancel order): its stock and code use are freed at once instead of when the hold runs
-   * out. Never one whose charge was already asked for, since money may be moving; that one is left to the payment or to expireStale.
-   * Returns whether it was cancelled.
+   * out. One whose charge was asked for only once that charge is on the stuck-payment alert (no answer for STUCK_AFTER_MINUTES: a
+   * person looked it up in Square or PayPal), never while money may be moving in the charge's own request; the order then stays in
+   * the payment check, so a payment that still lands is recorded late. Returns whether it was cancelled.
    */
   async cancelUnpaid(orderId: number, adminId: string): Promise<boolean> {
-    const cancelled = await this.db.transaction((tx) =>
-      this.cancelPending(tx, [orderId], 'cancelled', { by: adminId }),
-    );
+    const cancelled = await this.db.transaction(async (tx) => {
+      const stuck = await this.db.one<{ at: string }>(
+        `select provider_metadata ->> 'capture_started_at' as at from public.orders
+          where id = $1 and status = 'pending' and provider_metadata ->> 'capture_started_at' is not null
+            and (provider_metadata ->> 'capture_started_at')::timestamptz < now() - make_interval(mins => $2::int)`,
+        [orderId, STUCK_AFTER_MINUTES],
+        tx,
+      );
+      return stuck
+        ? this.cancelPending(
+            tx,
+            [orderId],
+            'cancelled',
+            { by: adminId, charge_unanswered: true },
+            { evenIfCapturing: true, captureStartedAt: stuck.at },
+          )
+        : this.cancelPending(tx, [orderId], 'cancelled', { by: adminId });
+    });
     return cancelled.length > 0;
   }
 
@@ -668,24 +692,47 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /** Cancels checkouts nobody finished within the hold window and frees their stock. */
+  /**
+   * Cancels checkouts nobody finished within the hold window and frees their stock, except those whose charge is unsure
+   * (CHARGE_UNSURE, unsure-charge.ts): they keep their hold until the provider answers. Past that rule's upper bound one is cancelled
+   * too (`charge_unanswered`, and a warning in the log); it stays on the stuck-payment alert and in the payment check, and a payment
+   * that still lands is honoured by markPaid (it records it late). The rows are locked as they are picked, so a charge that starts
+   * meanwhile is seen (the order then counts as unsure) or refused (beginCapture finds it cancelled).
+   */
   async expireStale(): Promise<number> {
     return this.db.transaction(async (tx) => {
-      const stale = await this.db.many<Pick<OrderRow, 'id'>>(
-        `select id from public.orders
-          where status = 'pending' and created_at < now() - make_interval(mins => $1::int)`,
+      const stale = await this.db.many<{ id: number; unanswered: boolean }>(
+        `select o.id, (o.provider_metadata ->> 'capture_started_at' is not null and not ${EVERY_ATTEMPT_REFUSED}) as unanswered
+           from public.orders o
+          where o.status = 'pending' and o.created_at < now() - make_interval(mins => $1::int)
+            and not ${CHARGE_UNSURE}
+          order by o.id
+            for update`,
         [orderHoldMinutes()],
         tx,
       );
-      // even one whose charge was asked for: a payment that still lands is honoured by markPaid (it records it late)
+      // the rest: no charge asked for, or every attempt refused for certain (no money can move)
+      const ids = (unanswered: boolean) =>
+        stale.filter((r) => r.unanswered === unanswered).map((r) => Number(r.id));
       const cancelled = await this.cancelPending(
         tx,
-        stale.map((r) => Number(r.id)),
+        ids(false),
         'expired',
         {},
         { evenIfCapturing: true },
       );
-      return cancelled.length;
+      const late = await this.cancelPending(
+        tx,
+        ids(true),
+        'expired',
+        { charge_unanswered: true },
+        { evenIfCapturing: true },
+      );
+      for (const id of late)
+        this.logger.warn(
+          `Order #${id}: its charge has had no answer from the payment provider for ${UNSURE_CHARGE_HOLD_HOURS} hours, so its hold ended. It stays on the stuck-payment alert; look it up in Square or PayPal.`,
+        );
+      return cancelled.length + late.length;
     });
   }
 }

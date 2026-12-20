@@ -18,6 +18,7 @@ import {
   holdTokenHash,
   type HoldOwner,
 } from './own-hold.js';
+import { CHARGE_UNSURE } from './unsure-charge.js';
 import {
   PICKUP_OFF_MESSAGE,
   PICKUP_PLACE,
@@ -133,19 +134,18 @@ const OWN_RELEASABLE = `select o.id from public.orders o
     order by o.id`;
 
 /**
- * The buyer's own checkouts (by account $1 or the tab's token hash $2) whose charge was asked for and whose outcome nobody knows
- * yet: pending and unpaid, with no certain refusal recorded for the latest attempt (capture_answered_for), still inside the hold
- * ($5 minutes, as QuoteService.held counts it), holding one of these variations ($3) or this code ($4). Their money may still
- * arrive (a Square 5xx, 409 or 429, a timeout): payment recovery settles them, and the buyer must not be charged a second time
+ * The buyer's own checkouts (by account $1 or the tab's token hash $2) whose charge is unsure (CHARGE_UNSURE, unsure-charge.ts: asked
+ * for, with no definite answer yet, however long ago the checkout began), holding one of these variations ($3), or this code ($4) when
+ * the code is limited in uses and the order claimed one (a reusable public code is no reason to stop a different cart). Their money may
+ * still arrive (a Square 5xx, 409 or 429, a timeout): payment recovery settles them, and the buyer must not be charged a second time
  * meanwhile (OrdersService.createFromQuote refuses a new checkout for them).
  */
 const OWN_CHARGING = `select o.id from public.orders o
-    where o.status = 'pending' and o.paid_at is null
-      and o.provider_metadata ->> 'capture_started_at' is not null
-      and o.provider_metadata ->> 'capture_answered_for' is distinct from o.provider_metadata ->> 'capture_started_at'
-      and o.created_at > now() - make_interval(mins => $5::int)
+    where ${CHARGE_UNSURE}
       and (o.user_id = $1::uuid or o.provider_metadata ->> '${HOLD_TOKEN_HASH}' = $2::text)
-      and (o.discount_code = $4::text
+      and ((o.discount_code = $4::text
+            and coalesce((o.provider_metadata ->> 'code_claimed')::boolean, false)
+            and exists (select 1 from public.discount_codes d where d.code = o.discount_code and d.max_uses is not null))
            or exists (select 1 from public.order_items oi
                        where oi.order_id = o.id and oi.square_variation_id = any($3::text[])))
     order by o.id`;
@@ -164,7 +164,7 @@ export class QuoteService {
 
   /**
    * Units of each variation that are spoken for but not yet reflected in its stock count:
-   *  - open checkouts (pending orders inside the hold window), and
+   *  - open checkouts (pending orders inside the hold window, and those whose charge is unsure however old: CHARGE_UNSURE), and
    *  - sales of Square-sourced items that Square hasn't reported back yet (paid after the stock
    *    snapshot was last synced). Hand-entered items are decremented when paid, so they never appear here.
    * `excludeOrderId` lets an order be re-checked against everyone else's holds.
@@ -188,6 +188,7 @@ export class QuoteService {
           and o.id <> all($4::bigint[])
           and (
             (o.status = 'pending' and o.created_at > now() - make_interval(mins => $3::int))
+            or ${CHARGE_UNSURE}
             or (o.paid_at is not null and o.status not in ('pending', 'cancelled', 'refunded')
                 and coalesce(p.source, 'square') = 'square' and i.synced_at is not null and o.paid_at > i.synced_at)
           )
@@ -222,7 +223,7 @@ export class QuoteService {
   }
 
   /**
-   * The ids of the buyer's own pending checkouts for these variations or this code whose charge was asked for and may still go
+   * The ids of the buyer's own pending checkouts for these variations or this (limited) code whose charge is unsure and may still go
    * through (OWN_CHARGING). A buyer who proves nothing has none.
    */
   async ownCharging(
@@ -238,7 +239,6 @@ export class QuoteService {
         owner.holdToken ? holdTokenHash(owner.holdToken) : null,
         only.variationIds,
         only.code,
-        orderHoldMinutes(),
       ],
       tx,
     );

@@ -469,14 +469,15 @@ describe('the payment check', () => {
     }
   });
 
+  // an unsure charge keeps its hold past the 30 minutes (orders/unsure-charge.ts); only its upper bound, a day, ends it
   it('records a payment late for an order the hold already cancelled', async () => {
     const item = await oneOff();
     const orderId = await lostSquareCharge(item);
     await pglite.query(
-      "update public.orders set created_at = now() - interval '31 minutes' where id = $1",
+      "update public.orders set created_at = now() - interval '25 hours' where id = $1",
       [orderId],
     );
-    await chargedAgo(orderId, 31);
+    await chargedAgo(orderId, 24 * 60 + 1);
     expect(await shop.app.get(OrdersService).expireStale()).toBe(1);
     expect((await order(orderId)).status).toBe('cancelled');
     const payment = await squarePayment(orderId);
@@ -496,10 +497,10 @@ describe('the payment check', () => {
   it('notes an expired order Square took nothing for as checked, so it is not asked about again', async () => {
     const orderId = await lostSquareCharge(await oneOff());
     await pglite.query(
-      "update public.orders set created_at = now() - interval '31 minutes' where id = $1",
+      "update public.orders set created_at = now() - interval '25 hours' where id = $1",
       [orderId],
     );
-    await chargedAgo(orderId, 31);
+    await chargedAgo(orderId, 24 * 60 + 1);
     await shop.app.get(OrdersService).expireStale();
     const mock = square({ list: () => ({ payments: [] }) });
     try {
