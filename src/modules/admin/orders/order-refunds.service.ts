@@ -12,6 +12,7 @@ import {
 } from '../../../integrations/square/square-http.client.js';
 import { isManualId } from '../../catalog/manual-id.js';
 import { OrdersService } from '../../orders/orders.service.js';
+import { STUCK_AFTER_MINUTES } from '../../orders/unsure-charge.js';
 import { RewardsService } from '../../rewards/rewards.service.js';
 import { testPaymentsActive } from '../../payments/test-payments.js';
 import { SAMPLE_PREFIX } from '../../sample/catalog.js';
@@ -64,6 +65,21 @@ const RESTOCK_SHOP_ITEMS = `update public.inventory_snapshots s
    ) back
   where s.square_variation_id = back.square_variation_id and s.quantity is not null
   returning s.square_variation_id as variation_id, back.qty as quantity`;
+
+/**
+ * Staff pressed Cancel order on a checkout whose latest charge attempt is younger than STUCK_AFTER_MINUTES: that request may still be
+ * answered, so the cancel is refused, with why and when it can be pressed again (OrdersService.cancelUnpaid).
+ */
+function tooSoonToCancel(order: Pick<OrderRow, 'provider'> & { attempt_minutes: number | null }) {
+  const provider = order.provider === 'paypal' ? 'PayPal' : 'Square';
+  const ago = Math.max(0, Number(order.attempt_minutes ?? 0));
+  const left = Math.max(1, STUCK_AFTER_MINUTES - ago);
+  return new AppError(
+    `A payment for this order is in progress: its charge was asked for ${ago < 1 ? 'less than a minute' : `${ago} minute${ago === 1 ? '' : 's'}`} ago and ${provider} may still answer it, so the order can't be cancelled yet. Try again in ${left} minute${left === 1 ? '' : 's'} (${STUCK_AFTER_MINUTES} minutes after the latest attempt), after looking the order up in ${provider}: if the money is there, don't cancel.`,
+    409,
+    'PAYMENT_IN_PROGRESS',
+  );
+}
 
 interface RefundRow {
   id: number;
@@ -180,8 +196,13 @@ export class OrderRefundsService {
     orderId: number,
     dto: CancelOrderDto,
   ): Promise<RefundResult> {
-    const order = await this.db.one<Pick<OrderRow, 'status' | 'total_cents'>>(
-      'select status, total_cents from public.orders where id = $1',
+    const order = await this.db.one<
+      Pick<OrderRow, 'status' | 'total_cents' | 'provider'> & { attempt_minutes: number | null }
+    >(
+      `select status, total_cents, provider,
+              floor(extract(epoch from now() - (provider_metadata ->> 'capture_started_at')::timestamptz) / 60)::int
+                as attempt_minutes
+         from public.orders where id = $1`,
       [orderId],
     );
     if (!order) throw notFound('Order');
@@ -194,11 +215,7 @@ export class OrderRefundsService {
           'The payment provider says the payment for this order is still in progress, so it may still go through. Let it finish, or void it in Square or PayPal; the shop then lets the order go on its own.',
           409,
         );
-      if (unpaid && !first)
-        throw new AppError(
-          'A payment for this order is in progress. Try again in a few minutes.',
-          409,
-        );
+      if (unpaid && !first) throw tooSoonToCancel(order);
       if (first) await this.log.write(adminId, 'order.cancelled', String(orderId), { paid: false });
       return {
         status: 'cancelled',
