@@ -15,6 +15,7 @@ import { localPickupOffered } from '../../config/pickup.config.js';
 import {
   HOLD_TOKEN_HASH,
   OWN_CHECKING_MESSAGE,
+  SETTLED_SHOWN_MINUTES,
   holdTokenHash,
   type HoldOwner,
 } from './own-hold.js';
@@ -96,6 +97,23 @@ export interface Quote {
    * Null otherwise.
    */
   paymentChecking: string | null;
+  /**
+   * POST /cart/quote for a proven buyer whose own checkout for these items or this code had a charge that was asked for and has just
+   * been settled (ownSettled): which order, whether it was paid, and what it bought, so the open checkout can say so instead of
+   * "sold out" or "used up". Null otherwise, and always null while a charge of theirs is still being checked (paymentChecking).
+   */
+  paymentSettled: SettledPayment | null;
+}
+
+/** How a proven buyer's own unsure payment ended (QuoteService.ownSettled). */
+export interface SettledPayment {
+  orderId: number;
+  /** True: the money arrived and the order is theirs. False: the provider took nothing, the order was cancelled. */
+  paid: boolean;
+  /** The order's status now ('paid', 'preorder_reserved', 'cancelled'...). */
+  status: string;
+  /** What the order holds, so the website can take exactly that out of the cart once it is paid. */
+  items: { variationId: string; quantity: number }[];
 }
 
 /**
@@ -149,6 +167,55 @@ const OWN_CHARGING = `select o.id from public.orders o
            or exists (select 1 from public.order_items oi
                        where oi.order_id = o.id and oi.square_variation_id = any($3::text[])))
     order by o.id`;
+
+/**
+ * The buyer's latest own checkout (by account $1 or the tab's token hash $2) for these variations ($3) or this code ($4) whose charge
+ * was asked for and has been settled in the last $5 minutes (SETTLED_SHOWN_MINUTES):
+ *  - paid: the money arrived (also late, on a checkout the hold had already cancelled: markPaid records it as paid), and the answer to
+ *    the charge itself never told the browser. Proven by the tab's token (the website forgets it once a payment is answered), or, for
+ *    a match by account alone, by the payment having been recorded by the payment check or a provider webhook (`recovered_by` in the
+ *    'paid' event, PaymentRecoveryService.settle), so an ordinary earlier purchase of the same item is never reported as news.
+ *  - not paid: cancelled with a 'payment_failed' event, the provider having taken nothing for it. An order the hold cancelled while
+ *    its charge was still unsure ('expired') is neither: nobody knows yet whether it was paid.
+ */
+const OWN_SETTLED = `select o.id, o.status, o.paid_at is not null as paid, o.discount_code,
+       (select coalesce(json_agg(json_build_object('variationId', oi.square_variation_id, 'quantity', oi.quantity) order by oi.id), '[]')
+          from public.order_items oi where oi.order_id = o.id) as items
+  from public.orders o
+ where o.provider_metadata ->> 'capture_started_at' is not null
+   and (o.user_id = $1::uuid or o.provider_metadata ->> '${HOLD_TOKEN_HASH}' = $2::text)
+   and (o.discount_code = $4::text
+        or exists (select 1 from public.order_items oi
+                    where oi.order_id = o.id and oi.square_variation_id = any($3::text[])))
+   and ((o.paid_at > now() - make_interval(mins => $5::int)
+         and o.status not in ('pending', 'cancelled', 'refunded')
+         and (o.provider_metadata ->> '${HOLD_TOKEN_HASH}' = $2::text
+              or exists (select 1 from public.order_events e
+                          where e.order_id = o.id and e.event_type = 'paid' and e.data ->> 'recovered_by' is not null)))
+     or (o.status = 'cancelled' and o.paid_at is null
+         and exists (select 1 from public.order_events e
+                      where e.order_id = o.id and e.event_type = 'payment_failed'
+                        and e.created_at > now() - make_interval(mins => $5::int))))
+ order by o.id desc
+ limit 1`;
+
+/**
+ * The asker's own order was just paid for these units (ownSettled): a line that can't be had because that order took it says so,
+ * instead of "sold out" as if someone else bought it. The warning's code is kept, so the cart is still updated the same way.
+ */
+function theirOwn(
+  warnings: QuoteWarning[],
+  settled: SettledPayment,
+  byId: Map<string, { product_name: string | null }>,
+) {
+  const bought = new Set(settled.items.map((i) => i.variationId));
+  for (const w of warnings) {
+    if (!bought.has(w.variationId) || (w.code !== 'OUT_OF_STOCK' && w.code !== 'QTY_REDUCED'))
+      continue;
+    const name = byId.get(w.variationId)?.product_name ?? 'This item';
+    w.message = `You bought ${name}: it's in your order #${settled.orderId}.`;
+  }
+}
 
 /** Server-side price/stock/tax check. Never trusts prices from the browser. The rules live in quote-math.ts. */
 @Injectable()
@@ -246,6 +313,43 @@ export class QuoteService {
   }
 
   /**
+   * How the buyer's own latest unsure payment for these variations or this code ended, when it ended in the last day (OWN_SETTLED),
+   * with the code its order used. A buyer who proves nothing has none.
+   */
+  async ownSettled(
+    owner: HoldOwner,
+    only: { variationIds: string[]; code: string | null },
+    tx?: Queryable,
+  ): Promise<(SettledPayment & { discountCode: string | null }) | null> {
+    if (!owner.userId && !owner.holdToken) return null;
+    const row = await this.db.one<{
+      id: number;
+      status: string;
+      paid: boolean;
+      discount_code: string | null;
+      items: { variationId: string; quantity: number }[];
+    }>(
+      OWN_SETTLED,
+      [
+        owner.userId,
+        owner.holdToken ? holdTokenHash(owner.holdToken) : null,
+        only.variationIds,
+        only.code,
+        SETTLED_SHOWN_MINUTES,
+      ],
+      tx,
+    );
+    if (!row) return null;
+    return {
+      orderId: Number(row.id),
+      paid: row.paid,
+      status: row.status,
+      items: row.items.map((i) => ({ variationId: i.variationId, quantity: Number(i.quantity) })),
+      discountCode: row.discount_code,
+    };
+  }
+
+  /**
    * Fetches the courier rates for this cart now, outside any transaction, so that pricing the order inside one (with the stock locked)
    * reuses them instead of waiting on the courier. Best effort: a failure here just means the flat prices.
    */
@@ -339,6 +443,12 @@ export class QuoteService {
       options.owner && !options.releasing
         ? await this.ownCharging(options.owner, { variationIds: ids, code: typedCode }, tx)
         : [];
+    // How the asker's own unsure payment for these ended, when nothing of theirs is still being checked (ownSettled): a paid order's
+    // units and code use are taken by it, so they are named as theirs below, never as sold or used up by someone else.
+    const settled =
+      options.owner && !options.releasing && !charging.length
+        ? await this.ownSettled(options.owner, { variationIds: ids, code: typedCode }, tx)
+        : null;
     const held = await this.held(ids, tx, options.excludeOrderId, [...own, ...charging]);
     const [settings, tax] = await Promise.all([
       this.store.settings(tx),
@@ -358,6 +468,7 @@ export class QuoteService {
       if (priced.line) lines.push(priced.line);
     }
     await this.checkRequirements(lines, warnings, input.userId ?? null, tx);
+    if (settled?.paid) theirOwn(warnings, settled, byId);
     if (pickup && lines.some((l) => l.isPreorder))
       throw new AppError(PICKUP_PREORDER_MESSAGE, 400, 'PICKUP_UNAVAILABLE');
     const subtotal = lines.reduce((sum, l) => sum + l.lineCents, 0);
@@ -385,6 +496,11 @@ export class QuoteService {
     const discount =
       rule && applied && !applied.message ? { code: rule.code, label: discountLabel(rule) } : null;
     const discountCents = discount ? applied!.cents : 0;
+    // the code's last use went to the asker's own order that was just paid
+    const discountMessage =
+      applied?.message && settled?.paid && rule && settled.discountCode === rule.code
+        ? `That code was used on your order #${settled.orderId}.`
+        : (applied?.message ?? null);
     // courier options for what can be bought (not lines that dropped out), priced with the free-shipping rule on the discounted goods;
     // none at all for pickup (no courier, no threshold)
     const shipping = pickup
@@ -410,7 +526,7 @@ export class QuoteService {
       currency: 'CAD',
       warnings,
       discount,
-      discountMessage: applied?.message ?? null,
+      discountMessage,
       shippingOptions: shipping.options,
       shippingOption: chosen,
       shippingLive: shipping.live,
@@ -422,6 +538,14 @@ export class QuoteService {
       delivery: pickup ? 'pickup' : 'ship',
       pickupInstructions,
       paymentChecking: charging.length ? OWN_CHECKING_MESSAGE : null,
+      paymentSettled: settled
+        ? {
+            orderId: settled.orderId,
+            paid: settled.paid,
+            status: settled.status,
+            items: settled.items,
+          }
+        : null,
     };
   }
 }
