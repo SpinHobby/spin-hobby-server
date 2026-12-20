@@ -4,6 +4,7 @@ import { positiveInteger, stringValue } from '../../../common/validation/rules.j
 import type { QuoteInput } from '../../orders/quote.service.js';
 import { normalizePostal } from '../../shipping/shipping-math.js';
 import { deliveryMethod, type DeliveryMethod } from '../../orders/delivery.js';
+import { holdToken } from '../../orders/own-hold.js';
 
 export const MAX_CART_LINES = 40;
 export const MAX_LINE_QUANTITY = 99;
@@ -134,4 +135,11 @@ export class QuoteRequestDto implements QuoteInput {
    */
   @Rule(deliveryMethod)
   delivery: DeliveryMethod = 'ship';
+
+  /**
+   * The `holdToken` an earlier `POST /checkout/intent` of this tab returned (optional). Proves that checkout is the buyer's own, so
+   * while unpaid it doesn't hold its items against them. Anything else is ignored.
+   */
+  @Rule(holdToken)
+  holdToken: string | null = null;
 }

@@ -7,6 +7,7 @@ import type { QuoteInput } from '../../orders/quote.service.js';
 import { parseSource, type VisitSource } from '../../analytics/source.js';
 import { checkoutAddress } from './checkout-address.js';
 import { cartRequest } from './quote-request.dto.js';
+import { holdToken } from '../../orders/own-hold.js';
 
 /** Whether the request's cart (sent as `quote`, or under the older name `quoteInput`) asks for local pickup. */
 const pickupCart = (body: unknown) => {
@@ -114,4 +115,11 @@ export class CheckoutIntentDto {
    */
   @Rule((v) => parseSource(v))
   source: VisitSource | null = null;
+
+  /**
+   * The `holdToken` this tab's earlier `POST /checkout/intent` returned (optional). That checkout, if still unpaid and no charge was
+   * asked for, is cancelled (`superseded`) so it doesn't block this one. Anything else is ignored. A new token comes back each time.
+   */
+  @Rule(holdToken)
+  holdToken: string | null = null;
 }
