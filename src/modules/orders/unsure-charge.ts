@@ -73,9 +73,11 @@ export function everyAttemptRefused(meta: Record<string, unknown> | null | undef
 /**
  * Records, once per order and stage, that the owner and staff are to be told about an unsure charge (a `charge_unanswered_alert` event,
  * `delivered: false` until its email reached every address, OrderAlertsService.deliverAlerts), and returns the orders to tell: stage
- * 'stuck' once it is on the stuck-payment alert ($1 minutes since UNSURE_SINCE), stage 'reminder' $2 minutes after the 'stuck' one if
- * still unsettled (so an order first seen late gets one email, and the reminder a day after it). One statement, so a second pass (or
- * a second process) finds the event already there.
+ * 'stuck' once it is on the stuck-payment alert ($1 minutes since UNSURE_SINCE), stage 'reminder' $2 minutes after the 'stuck' email
+ * first reached someone (its `first_sent_at`; an event from before delivery was recorded counts from when it was written) if still
+ * unsettled. So an order first seen late gets one email and the reminder a day after it, and a first email held up by a mail outage
+ * or by nobody being named is never followed at once by the reminder. One statement, so a second pass (or a second process) finds
+ * the event already there.
  */
 export const RECORD_UNANSWERED_ALERTS = `insert into public.order_events (order_id, event_type, data)
   select o.id, 'charge_unanswered_alert', jsonb_build_object('stage', s.stage, 'delivered', false)
@@ -89,7 +91,9 @@ export const RECORD_UNANSWERED_ALERTS = `insert into public.order_events (order_
       select 'reminder'
        where exists (select 1 from public.order_events e
                       where e.order_id = o.id and e.event_type = 'charge_unanswered_alert' and e.data ->> 'stage' = 'stuck'
-                        and e.created_at < now() - make_interval(mins => $2::int))
+                        and coalesce((e.data ->> 'first_sent_at')::timestamptz,
+                                     case when e.data ->> 'delivered' is null then e.created_at end)
+                            < now() - make_interval(mins => $2::int))
          and not exists (select 1 from public.order_events e
                           where e.order_id = o.id and e.event_type = 'charge_unanswered_alert' and e.data ->> 'stage' = 'reminder')
     ) s

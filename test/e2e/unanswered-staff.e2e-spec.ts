@@ -211,6 +211,14 @@ const retryDue = (orderId: number) =>
       where order_id = $1 and data ? 'tried_at'`,
     [orderId],
   );
+/** Moves the order's first unanswered-payment alert, and when its email first reached someone, `minutes` back. */
+const firstSentAgo = (orderId: number, minutes: number) =>
+  pglite.query(
+    `update public.order_events set created_at = now() - make_interval(mins => $2::int),
+            data = data || jsonb_build_object('first_sent_at', now() - make_interval(mins => $2::int))
+      where order_id = $1 and event_type = 'charge_unanswered_alert' and data ->> 'stage' = 'stuck'`,
+    [orderId, minutes],
+  );
 const noHash = (body: unknown) => expect(JSON.stringify(body)).not.toContain('hold_token_hash');
 
 describe("the admin's order answers say what is known of an unanswered payment", () => {
@@ -638,15 +646,35 @@ describe('who is told, and when', () => {
       `Payment unanswered: order #${orderId}, items held`,
     ]);
     expect(mine(await alertPass())).toEqual([]);
-    await pglite.query(
-      `update public.order_events set created_at = now() - interval '24 hours 1 minute'
-        where order_id = $1 and event_type = 'charge_unanswered_alert'`,
-      [orderId],
-    );
+    await firstSentAgo(orderId, 24 * 60 + 1);
     expect(mine(await alertPass())).toEqual([
       `Still unanswered: order #${orderId}, items held`,
       `Still unanswered: order #${orderId}, items held`,
     ]);
+    expect(mine(await alertPass())).toEqual([]);
+  });
+
+  it("counts the reminder's day from when the first email reached someone, so a held-up first email is not followed at once", async () => {
+    delete process.env.STAFF_EMAILS;
+    process.env.OWNER_EMAILS = '';
+    const { orderId } = await unsure((await product()).variationId);
+    await chargedAgo(orderId, 25 * 60);
+    const mine = (mail: { subject: string }[]) =>
+      mail.filter((e) => e.subject.includes(`#${orderId},`)).map((e) => e.subject);
+    expect(mine(await alertPass())).toEqual([]);
+    // a day passes with nobody to email, then the owner is named
+    await pglite.query(
+      `update public.order_events set created_at = now() - interval '25 hours'
+        where order_id = $1 and event_type = 'charge_unanswered_alert'`,
+      [orderId],
+    );
+    process.env.OWNER_EMAILS = OWNER;
+    await retryDue(orderId);
+    expect(mine(await alertPass())).toEqual([`Payment unanswered: order #${orderId}, items held`]);
+    expect(mine(await alertPass())).toEqual([]);
+    // the reminder comes a day after that first email reached the owner
+    await firstSentAgo(orderId, 24 * 60 + 1);
+    expect(mine(await alertPass())).toEqual([`Still unanswered: order #${orderId}, items held`]);
     expect(mine(await alertPass())).toEqual([]);
   });
 });
