@@ -14,6 +14,7 @@ import { AdminLog } from '../admin-log.service.js';
 import type { AdminOrdersQuery, ShipOrderDto } from './dto/orders.dto.js';
 import { REFUND_TOTALS_AS_JSON, STAGE_FACTS_AS_JSON } from './order-refunds.service.js';
 import { withStage } from './order-stage.js';
+import { withoutHoldHash } from '../../orders/own-hold.js';
 import { packingSlipHtml, packingSlipsHtml } from './packing-slip.js';
 
 const ORDER_STATUSES = [
@@ -114,7 +115,7 @@ export class AdminOrdersService {
     } = (counts ?? {}) as Record<string, unknown>;
     return {
       // each order's stage, label and actions (order-stage.ts), added to the row
-      items: items.map(withStage),
+      items: items.map((o) => withStage(withoutHoldHash(o))),
       total: count?.total ?? 0,
       counts: tabCounts as Record<OrderView, number>,
       asOf: new Date((asOf as string | undefined) ?? Date.now()).toISOString(),
@@ -154,7 +155,7 @@ export class AdminOrdersService {
       [orderId],
     );
     if (!order) throw notFound('Order');
-    return withStage(order);
+    return withStage(withoutHoldHash(order));
   }
 
   async packingSlip(orderId: number) {
