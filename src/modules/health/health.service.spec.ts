@@ -117,6 +117,7 @@ describe('HealthService', () => {
       email: 'not_configured',
       cashierAi: 'not_configured',
       auditDrive: 'not_configured',
+      receiptsDrive: 'not_configured',
     });
   });
 

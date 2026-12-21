@@ -8,7 +8,7 @@ import { ownerEmails, staffEmails } from '../../config/auth.config.js';
 import { supabaseJwtSecret, supabaseUrl } from '../../config/supabase.config.js';
 import { devLoginFlag } from '../../config/auth.config.js';
 
-import { atLeast, higherRole, isRole, type AppRole } from './roles.js';
+import { atLeast, higherRole, isRole, mayAudit, type AppRole } from './roles.js';
 
 export type { AppRole } from './roles.js';
 
@@ -30,7 +30,7 @@ export interface AppUser {
   role: AppRole;
   firstName: string | null;
   lastName: string | null;
-  /** May open Audit (documents and sales records): every owner, and staff the owner has allowed. */
+  /** May open Audit (documents, sales records, receipts): owners, accountants, and staff the owner has allowed. */
   canAudit: boolean;
   /** Set when the owner suspended or banned the account; the access guard and sign-in refuse it then. */
   restriction: Restriction | null;
@@ -163,7 +163,7 @@ export class AuthService {
       emailVerified: verified || atLeast(role, 'staff'),
       welcomed: Boolean(profile.welcomed_at) || atLeast(role, 'staff'),
       phone: profile.phone,
-      canAudit: atLeast(role, 'owner') || (atLeast(role, 'staff') && profile.can_audit === true),
+      canAudit: mayAudit(role, profile.can_audit === true),
       restriction: restrictionOf(profile),
     };
   }

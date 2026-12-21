@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { bootstrapRole, envRoleFor } from './auth.service.js';
-import { atLeast, higherRole, rankOf, rolesFrom } from './roles.js';
+import { atLeast, higherRole, mayAudit, rankOf, rolesFrom } from './roles.js';
 
 const SAVED = { ...process.env };
 afterEach(() => {
@@ -14,6 +14,15 @@ describe('roles', () => {
     expect(atLeast('staff', 'owner')).toBe(false);
     expect(atLeast('customer', 'customer')).toBe(true);
     expect(higherRole('staff', 'owner')).toBe('owner');
+  });
+
+  it('lets an accountant into Audit only, below staff', () => {
+    expect(atLeast('accountant', 'staff')).toBe(false);
+    expect(mayAudit('accountant', false)).toBe(true);
+    expect(mayAudit('owner', false)).toBe(true);
+    expect(mayAudit('staff', false)).toBe(false);
+    expect(mayAudit('staff', true)).toBe(true);
+    expect(mayAudit('customer', true)).toBe(false);
   });
 
   it("treats a role this code doesn't know as below everything", () => {

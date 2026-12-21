@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { AppError, notFound } from '../../common/errors.js';
 import { Db } from '../../database/db.service.js';
 import type { AppUser } from '../auth/auth.service.js';
+import { atLeast } from '../auth/roles.js';
 import { localPickupInstructions } from '../../config/pickup.config.js';
 import { isPickup, type OrderDeliveryColumns } from './delivery.js';
 import { withoutHoldHash } from './own-hold.js';
@@ -158,10 +159,10 @@ export class OrderHistoryService {
       `select o.*, ${ITEMS_AS_JSON}, ${EVENTS_AS_JSON}
          from public.orders o
         where o.id = $1 and ($2::boolean or o.user_id = $3)`,
-      [orderId, user.role !== 'customer', user.id],
+      [orderId, atLeast(user.role, 'staff'), user.id],
     );
     if (!order) throw notFound('Order');
-    if (user.role === 'customer') return buyerOrder(order);
+    if (!atLeast(user.role, 'staff')) return buyerOrder(order);
     return withoutHoldHash(order);
   }
 }
