@@ -44,6 +44,7 @@ const OPTIONAL: Record<string, string[]> = {
   email: ['RESEND_API_KEY', 'FROM_EMAIL'],
   cashierAi: ['ANTHROPIC_API_KEY'],
   auditDrive: ['GOOGLE_SERVICE_ACCOUNT_JSON', 'AUDIT_DRIVE_FOLDER_ID'],
+  receiptsDrive: ['GOOGLE_SERVICE_ACCOUNT_JSON', 'RECEIPTS_DRIVE_FOLDER_ID'],
 };
 /** Tables the current code relies on (one per migration, newest last). */
 const TABLES = [

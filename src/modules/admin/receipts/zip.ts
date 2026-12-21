@@ -59,7 +59,7 @@ export async function* zipStream(
       yield chunk;
     }
     if (size !== file.size || crc !== file.crc32)
-      throw new Error(`${file.name} is not the file that was uploaded.`);
+      throw new Error(`${file.name} is not the file that was added.`);
 
     const tail = Buffer.alloc(14);
     tail.writeUInt32LE(offset, 10);

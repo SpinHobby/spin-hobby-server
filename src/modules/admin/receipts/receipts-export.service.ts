@@ -6,7 +6,7 @@ import type { AppUser } from '../../auth/auth.service.js';
 import { AdminLog } from '../admin-log.service.js';
 import { RECEIPT_TYPES } from './file-type.js';
 import { categoryOf, DOC_TYPES, PAYMENT_METHODS } from './receipt-categories.js';
-import { ReceiptFiles } from './receipt-files.service.js';
+import { ReceiptDrive } from './receipt-drive.service.js';
 import type { GstSettings } from './receipt-math.js';
 import {
   isIncome,
@@ -27,6 +27,9 @@ const labelOf = (list: readonly { key: string; label: string }[], key: string | 
 
 /** What is missing or odd, for the "Still to check" sheet. */
 const PROBLEM: Record<string, string> = {
+  file_missing: 'the original is not in Google Drive any more',
+  file_unread: 'Google Drive did not give it this time; download the package again',
+  file_changed: 'the original was changed in Google Drive after it was added',
   vendor: 'no name',
   receiptDate: 'no date',
   totalCents: 'no total',
@@ -53,21 +56,29 @@ export function packageName(r: ReceiptRow) {
   return `${name}.${RECEIPT_TYPES[r.mime_type] ?? 'bin'}`;
 }
 
+const absentLine = (r: ReceiptRow, state: string) =>
+  `${packageName(r)} (${r.file_name}): ${PROBLEM[`file_${state}`]}`;
+
 /** What the accountant gets: a workbook, or a .zip of the workbook with every receipt. */
 @Injectable()
 export class ReceiptsExportService {
   constructor(
     private readonly receipts: ReceiptsService,
-    private readonly files: ReceiptFiles,
+    private readonly files: ReceiptDrive,
     private readonly log: AdminLog,
   ) {}
 
   async workbook(user: AppUser, yearParam: unknown) {
     const year = yearOf(yearParam);
+    // the workbook can be made without Drive; then it says that the files were not checked
+    const filesChecked = await this.receipts.checkFiles().then(
+      () => true,
+      () => false,
+    );
     const { entries, gst } = await this.gather(year);
     await this.log.write(user.id, 'receipts.exported', year, { kind: 'xlsx' });
     return {
-      bytes: await buildWorkbook(entries, gst, year, shopDay()),
+      bytes: await buildWorkbook(entries, gst, year, shopDay(), { filesChecked }),
       name: `Spin Hobby - Receipts ${year}.xlsx`,
     };
   }
@@ -75,33 +86,38 @@ export class ReceiptsExportService {
   /** The .zip, made while it is sent: one receipt at a time passes through the server. */
   async package(user: AppUser, yearParam: unknown) {
     const year = yearOf(yearParam);
+    await this.receipts.checkFiles();
     const { entries, gst } = await this.gather(year);
     // a file with several entries goes in once, under its first entry's name
     const names = new Map<string, { path: string; row: ReceiptRow }>();
-    for (const { row } of [...entries].sort((a, b) => a.row.number - b.row.number))
-      if (row.status !== 'excluded' && !names.has(row.file_id))
+    const absent = new Map<string, string>();
+    for (const { row } of [...entries].sort((a, b) => a.row.number - b.row.number)) {
+      if (row.status === 'excluded' || names.has(row.file_id) || absent.has(row.file_id)) continue;
+      if (row.file_state === 'ok')
         names.set(row.file_id, { path: `receipts/${packageName(row)}`, row });
-    const book = await buildWorkbook(
-      entries,
-      gst,
-      year,
-      shopDay(),
-      (r) => names.get(r.file_id)?.path ?? null,
-    );
+      else absent.set(row.file_id, absentLine(row, row.file_state));
+    }
+    const book = await buildWorkbook(entries, gst, year, shopDay(), {
+      fileOf: (r) => names.get(r.file_id)?.path ?? null,
+    });
     await this.log.write(user.id, 'receipts.exported', year, { kind: 'zip', files: names.size });
     const { files } = this;
     const contents = async function* (): AsyncGenerator<ZipFile> {
       yield zipBuffer(`Receipts ${year}.xlsx`, book);
-      const lost: string[] = [];
+      const lost = [...absent.values()];
+      let inARow = 0;
       for (const { path, row } of names.values()) {
-        const body = await files.open(row.storage_path);
-        if (body) yield { name: path, size: Number(row.bytes), crc32: Number(row.crc32), body };
-        else lost.push(path);
+        const { state, bytes } = await files.whole(row);
+        if (bytes) yield zipBuffer(path, bytes);
+        else lost.push(absentLine(row, state));
+        // Google is not there at all: better no package than an almost empty one
+        inARow = state === 'unread' ? inARow + 1 : 0;
+        if (inARow === 3) throw new Error('Google Drive stopped answering during the export.');
       }
       if (lost.length)
         yield zipBuffer(
           'MISSING FILES.txt',
-          Buffer.from(`These files were not found in storage:\r\n${lost.join('\r\n')}\r\n`),
+          Buffer.from(`These receipts are NOT in this package:\r\n${lost.join('\r\n')}\r\n`),
         );
     };
     return {
@@ -128,12 +144,15 @@ export async function buildWorkbook(
   gst: GstSettings,
   year: string,
   today: string,
-  fileOf: (r: ReceiptRow) => string | null = () => null,
+  {
+    fileOf = () => null,
+    filesChecked = true,
+  }: { fileOf?: (r: ReceiptRow) => string | null; filesChecked?: boolean } = {},
 ): Promise<Buffer> {
   const book = new ExcelJS.Workbook();
   book.creator = 'Spin Hobby';
   book.calcProperties.fullCalcOnLoad = true;
-  summarySheet(book, entries, gst, year, today);
+  summarySheet(book, entries, gst, year, today, filesChecked);
   const confirmed = entries.filter((e) => e.row.status === 'confirmed');
   entrySheet(
     book,
@@ -165,6 +184,7 @@ function summarySheet(
   gst: GstSettings,
   year: string,
   today: string,
+  filesChecked: boolean,
 ) {
   const summary = summarise(entries);
   const s = book.addWorksheet('Summary', { pageSetup: { fitToPage: true, fitToHeight: 0 } });
@@ -185,6 +205,17 @@ function summarySheet(
     s.addRow([
       `${summary.toReview} not checked yet and NOT in these sums: see the sheet "Still to check".`,
     ]).font = { bold: true, color: { argb: 'FFC00000' } };
+
+  const red = { bold: true, color: { argb: 'FFC00000' } };
+  const noFile = entries.filter((e) => e.row.status !== 'excluded' && e.row.file_state !== 'ok');
+  if (noFile.length)
+    s.addRow([
+      `${noFile.length} without a good original file: see the red names in the column "File".`,
+    ]).font = red;
+  if (!filesChecked)
+    s.addRow([
+      'Google Drive could not be reached, so it was not checked that every original file is still there.',
+    ]).font = red;
 
   const section = (
     heading: string,
@@ -331,6 +362,8 @@ function entrySheet(
       title: 'File',
       width: 44,
       value: ({ row }) => {
+        if (row.file_state !== 'ok')
+          return `${row.file_state === 'missing' ? 'MISSING' : 'CHANGED'} in Google Drive: ${row.file_name}`;
         const path = fileOf(row);
         return path
           ? { text: path.slice('receipts/'.length), hyperlink: encodeURI(path) }
@@ -345,7 +378,9 @@ function entrySheet(
     columns.forEach((c, i) => {
       if (c.format) line.getCell(i + 1).numFmt = c.format;
     });
-    if (fileOf(e.row))
+    if (e.row.file_state !== 'ok')
+      line.getCell(columns.length).font = { bold: true, color: { argb: 'FFC00000' } };
+    else if (fileOf(e.row))
       line.getCell(columns.length).font = { color: { argb: 'FF0563C1' }, underline: true };
   }
   sheet.autoFilter = {

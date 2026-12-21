@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   HttpCode,
+  Logger,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -12,32 +13,31 @@ import {
   Query,
   Res,
   StreamableFile,
-  UploadedFile,
-  UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
-import { ApiConsumes, ApiTags } from '@nestjs/swagger';
+import { ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { AppError } from '../../../common/errors.js';
 import { SkipRateLimit } from '../../../common/guards/rate-limit.guard.js';
 import { jsonBody, stringValue } from '../../../common/validation/rules.js';
 import { Access, CurrentUser } from '../../auth/access.js';
 import type { AppUser } from '../../auth/auth.service.js';
-import { MAX_RECEIPT_BYTES } from './file-type.js';
 import { ReceiptReadersService } from './receipt-readers.service.js';
 import { day } from './receipt-values.js';
 import { ReceiptsExportService } from './receipts-export.service.js';
-import { ReceiptsService, type UploadedReceipt } from './receipts.service.js';
+import { ReceiptsService } from './receipts.service.js';
 
 const Id = () => Param('id', new ParseUUIDPipe());
-/** On disk, not in memory: the server has 512 MB. */
-const receiptUpload = () =>
-  FileInterceptor('file', {
-    dest: join(tmpdir(), 'spinhobby-receipt-uploads'),
-    limits: { fileSize: MAX_RECEIPT_BYTES, files: 1 },
+const logger = new Logger('Receipts');
+/** A file that stops halfway is a failed download in the browser. Nest would end it as if it were complete. */
+function whole(file: StreamableFile) {
+  const usual = file.errorHandler;
+  return file.setErrorHandler((error, res) => {
+    logger.warn(`A download stopped: ${error.message}`);
+    if (res.headersSent) (res as unknown as Response).destroy();
+    else usual(error, res);
   });
+}
+
 /** The version of the entry the person was looking at. */
 const versionOf = (body: unknown) => {
   const { version } = jsonBody(body);
@@ -98,7 +98,9 @@ export class ReceiptsController {
   ) {
     const { stream, name } = await this.exports.package(user, year);
     res.setHeader('Cache-Control', 'private, no-store');
-    return new StreamableFile(stream, { type: 'application/zip', disposition: attachment(name) });
+    return whole(
+      new StreamableFile(stream, { type: 'application/zip', disposition: attachment(name) }),
+    );
   }
 
   /** `{ registered, from, method }`: how the shop deals with GST. Owner only. */
@@ -127,20 +129,13 @@ export class ReceiptsController {
     return { success: true };
   }
 
-  /** One file (field `file`, its name in `fileName`): PDF, JPG, PNG, WebP or HEIC, at most 20 MB. `duplicate` when it is already here. */
-  @Post()
+  /** Looks through the Drive folder: `{ added, copies, refused, left }`. While `left` is not 0, call it again. */
+  @Post('look')
   @HttpCode(200)
   @Access('bookkeeper')
-  @SkipRateLimit() // hundreds of files are sent one after the other
-  @ApiConsumes('multipart/form-data')
-  @UseInterceptors(receiptUpload())
-  async upload(
-    @CurrentUser() user: AppUser,
-    @UploadedFile() file: UploadedReceipt | undefined,
-    @Body() body: unknown,
-  ) {
-    const name = (body as { fileName?: unknown } | null)?.fileName;
-    return { success: true, ...(await this.receipts.upload(user, file, name)) };
+  @SkipRateLimit() // called again and again until a first big folder is taken in
+  async look(@CurrentUser() user: AppUser) {
+    return { success: true, ...(await this.receipts.look(user)) };
   }
 
   @Get(':id')
@@ -148,7 +143,7 @@ export class ReceiptsController {
     return { success: true, receipt: await this.receipts.get(id) };
   }
 
-  /** The original file, as it was uploaded. Logged as viewed. */
+  /** The original file, from Google Drive, if it is still the one that was added. Logged as viewed. */
   @Get(':id/file')
   async file(
     @CurrentUser() user: AppUser,
@@ -157,11 +152,13 @@ export class ReceiptsController {
   ) {
     const file = await this.receipts.file(user, id);
     res.setHeader('Cache-Control', 'private, no-store');
-    return new StreamableFile(file.body, {
-      type: file.mimeType,
-      length: file.bytes,
-      disposition: `inline; filename*=UTF-8''${encodeURIComponent(file.name)}`,
-    });
+    return whole(
+      new StreamableFile(file.body, {
+        type: file.mimeType,
+        length: file.bytes,
+        disposition: `inline; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+      }),
+    );
   }
 
   /** Changes values: `{ version, vendor?, receiptDate?, totalCents?, ... }`; null empties one. */
@@ -201,6 +198,14 @@ export class ReceiptsController {
   @Access('bookkeeper')
   async readAgain(@CurrentUser() user: AppUser, @Id() id: string, @Body() body: unknown) {
     return { success: true, receipt: await this.receipts.readAgain(user, id, versionOf(body)) };
+  }
+
+  /** `{ version }`: the file was changed in Drive, and a person says the new one is right. */
+  @Post(':id/accept-file')
+  @HttpCode(200)
+  @Access('bookkeeper')
+  async acceptFile(@CurrentUser() user: AppUser, @Id() id: string, @Body() body: unknown) {
+    return { success: true, receipt: await this.receipts.acceptFile(user, id, versionOf(body)) };
   }
 
   /** `{ version, otherId }`: these two are different purchases. */

@@ -311,13 +311,20 @@ async function work(conn) {
     }
     quiet = false;
     const started = Date.now();
+    let file;
     try {
-      const file = await call(conn, 'GET', `/jobs/${job.id}/file`);
-      const result = await read(
-        Buffer.from(await file.arrayBuffer()),
-        job.mimeType,
-        job.categories,
-      );
+      file = await call(conn, 'GET', `/jobs/${job.id}/file`);
+    } catch (e) {
+      if (e instanceof Stop) throw e;
+      // the server keeps it for later, and does not count this as a try
+      if (args.once) throw new Stop(`A receipt could not be fetched: ${e.message}`);
+      say(`A receipt could not be fetched (${e.message}). Going on in a minute.`);
+      await sleep(60_000);
+      continue;
+    }
+    try {
+      const bytes = Buffer.from(await file.arrayBuffer());
+      const result = await read(bytes, job.mimeType, job.categories);
       await call(conn, 'POST', `/jobs/${job.id}/result`, result);
       say(`Read one receipt in ${Math.round((Date.now() - started) / 1000)} seconds.`);
     } catch (e) {

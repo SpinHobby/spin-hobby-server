@@ -1,8 +1,9 @@
 -- Admin > Audit > Receipts: the shop's receipts, invoices and e-transfer screenshots, for the tax return.
 --
--- The original file is kept unchanged in a PRIVATE storage bucket and never deleted by the app. What it says (vendor, date, amounts...)
--- is an entry in `receipts`; one file can hold several (a scan of three receipts). The shop's own computer may read a file and suggest
--- values; a person checks and confirms every entry. `receipt_history` keeps who changed what.
+-- The original files stay in one private folder of the shop's Google Drive, which the app may only read. Kept here: each file's Drive id and
+-- its fingerprint, so a file that is gone or was changed later is noticed. What a paper says (vendor, date, amounts...) is an entry in
+-- `receipts`; one file can hold several (a scan of three receipts). The shop's own computer may read a file and suggest values; a person
+-- checks and confirms every entry. `receipt_history` keeps who changed what.
 
 -- The shop's accountant: may look at Audit (documents, sales, receipts) and download it, and nothing else.
 alter type public.app_role add value if not exists 'accountant' before 'staff';
@@ -15,7 +16,11 @@ create table if not exists public.receipt_files (
   file_name text not null check (length(file_name) between 1 and 200),
   mime_type text not null,
   bytes bigint not null check (bytes > 0),
-  storage_path text not null unique,
+  drive_id text not null unique check (length(drive_id) between 1 and 200),
+  -- Drive's name for the content that was added
+  drive_revision text,
+  -- as last seen in Drive: gone (or no longer shared), or other content than when it was added
+  state text not null default 'ok' check (state in ('ok', 'missing', 'changed')),
   uploaded_by uuid references public.profiles(id) on delete set null,
   created_at timestamptz not null default now()
 );
@@ -104,6 +109,8 @@ create table if not exists public.receipt_settings (
   gst_registered boolean not null default true,
   gst_from date,
   gst_method text not null default 'regular' check (gst_method in ('regular', 'quick')),
+  -- when the Drive folder was last looked through
+  folder_checked_at timestamptz,
   updated_at timestamptz not null default now()
 );
 insert into public.receipt_settings (id) values (true) on conflict (id) do nothing;
@@ -122,11 +129,3 @@ create policy "Service role manages receipt reader codes" on public.receipt_read
 create policy "Service role manages receipts" on public.receipts for all to service_role using (true) with check (true);
 create policy "Service role manages receipt history" on public.receipt_history for all to service_role using (true) with check (true);
 create policy "Service role manages receipt settings" on public.receipt_settings for all to service_role using (true) with check (true);
-
--- PRIVATE bucket (public = false): no address works without the server's own key. At most 20 MB a file.
-insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-values ('receipts', 'receipts', false, 20971520, array['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/heic'])
-on conflict (id) do update
-  set public = false,
-      file_size_limit = excluded.file_size_limit,
-      allowed_mime_types = excluded.allowed_mime_types;
