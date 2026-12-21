@@ -1,6 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { Db } from '../../database/db.service.js';
-import { MigrationService } from '../../database/migrations/migration.service.js';
+import {
+  APPLY_BY_HAND,
+  MigrationService,
+  RELEASE_DOC,
+} from '../../database/migrations/migration.service.js';
 import { stagingAdmin } from '../auth/staging-admin.js';
 import { explainDbError } from './db-error.js';
 import { environmentName, isEnvSet, releaseVersion } from '../../config/app.config.js';
@@ -130,10 +134,28 @@ export class HealthService {
     }
   }
 
+  /**
+   * Skipped (gaps) or failed migrations make this check not ok, with a warning naming the files. On purpose they do not fail
+   * readiness: the shop keeps serving on the schema it has, and the host only watches /health/live anyway.
+   */
   private migrationStatus(schema: Check): Check {
     const status = this.migrations.status;
+    const warnings = [
+      ...(status.failed
+        ? [
+            `Migration ${status.failed} FAILED and was rolled back; not tried after it: ${(status.notRun ?? []).join(', ') || 'none'}. ` +
+              `Applied this start: ${status.applied.join(', ') || 'none'}.`,
+          ]
+        : []),
+      ...(status.skipped?.length
+        ? [
+            `SKIPPED, never run automatically: ${status.skipped.join(', ')}. Apply by hand: ${APPLY_BY_HAND}.`,
+          ]
+        : []),
+    ];
     return {
       ok: status.state === 'ok' || (status.state === 'skipped' && schema.ok === true),
+      ...(warnings.length ? { warning: `${warnings.join(' ')} See ${RELEASE_DOC}.` } : {}),
       ...status,
     };
   }

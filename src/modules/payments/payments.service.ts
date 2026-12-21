@@ -8,7 +8,10 @@ import { OrdersService, type OrderDetails } from '../orders/orders.service.js';
 import { PayPalClient } from '../../integrations/paypal/paypal.client.js';
 import { isManualId } from '../catalog/manual-id.js';
 import { SAMPLE_PREFIX } from '../sample/catalog.js';
-import { SquareHttpClient } from '../../integrations/square/square-http.client.js';
+import {
+  SquareHttpClient,
+  SquareRequestError,
+} from '../../integrations/square/square-http.client.js';
 import { squareLocationId } from '../../config/square.config.js';
 import { testPaymentsActive } from './test-payments.js';
 
@@ -28,6 +31,13 @@ export interface PaymentResult {
 
 const alreadyPaid = (order: Pick<OrderRow, 'status'>) =>
   order.status === 'paid' || order.status === 'preorder_reserved';
+
+/**
+ * Square refused the card itself (declined, wrong CVV, insufficient funds): its category for these is PAYMENT_METHOD_ERROR, and no
+ * money moved. Anything else (a timeout, a 5xx, an idempotency conflict) leaves the outcome unknown, so the order must stay as it is.
+ */
+export const squareDeclined = (error: unknown) =>
+  error instanceof SquareRequestError && error.category === 'PAYMENT_METHOD_ERROR';
 
 /** Talks to PayPal and Square on behalf of an order; OrdersService records what happened. */
 @Injectable()
@@ -95,7 +105,9 @@ export class PaymentsService {
     if (!order) throw new AppError('Checkout order not found.', 404);
     if (alreadyPaid(order)) return { orderId: order.id, status: order.status };
     await this.orders.assertCapturable(order);
+    await this.orders.beginCapture(order.id);
 
+    // PayPal-Request-Id spin-hobby-capture-{orderId}: a retried capture returns the first one, never a second charge.
     const result = await this.paypal.capture(paypalOrderId, order.id);
     if (result.status !== 'COMPLETED')
       throw new AppError('PayPal did not complete this payment.', 402);
@@ -127,23 +139,59 @@ export class PaymentsService {
     if (alreadyPaid(order)) return { orderId: order.id, status: order.status };
     await this.orders.assertCapturable(order);
 
-    const squareOrderId =
-      order.square_order_id ?? (await this.createSquareOrder(order, locationId));
-    const payment = await this.square.request(
-      '/v2/payments',
-      {
-        source_id: sourceId,
-        idempotency_key: `spin-hobby-payment-${order.id}`,
-        amount_money: { amount: order.total_cents, currency: 'CAD' },
-        order_id: squareOrderId,
-        location_id: locationId,
-        buyer_email_address: order.billing_email,
-        ...(verificationToken ? { verification_token: verificationToken } : {}),
-      },
-      `spin-hobby-payment-${order.id}`,
-    );
-    if (payment.payment?.status !== 'COMPLETED')
+    // Square's order comes first, before the charge is marked as started: if this call fails, no payment was asked for by this
+    // request, so the order is freed and the buyer can simply check out again; unless another request for the same order (a double
+    // press) has started its charge meanwhile, in which case releaseBeforeCapture leaves it alone.
+    let squareOrderId: string;
+    try {
+      squareOrderId = order.square_order_id ?? (await this.createSquareOrder(order, locationId));
+    } catch (error) {
+      await this.orders.releaseBeforeCapture(order.id, { reason: 'square_order_failed' });
+      throw error;
+    }
+    await this.orders.beginCapture(order.id);
+    // Double charges are impossible because one order has exactly one payment key, spin-hobby-payment-{orderId}, whatever happens:
+    //  - a retry of the same order (a double click, a timeout tried again) returns Square's first answer instead of charging again;
+    //  - a declined order is cancelled below, so trying again means a new checkout, a new order and so a new key; the old order can
+    //    no longer be charged (assertCapturable and beginCapture refuse it);
+    //  - an order whose outcome is unknown stays pending and marked as charging, so no new checkout by the same buyer cancels it,
+    //    and a payment that lands for it later is recorded once (markPaid only moves a pending or cancelled order).
+    const key = `spin-hobby-payment-${order.id}`;
+    let payment;
+    try {
+      payment = await this.square.request(
+        '/v2/payments',
+        {
+          source_id: sourceId,
+          idempotency_key: key,
+          amount_money: { amount: order.total_cents, currency: 'CAD' },
+          order_id: squareOrderId,
+          location_id: locationId,
+          buyer_email_address: order.billing_email,
+          ...(verificationToken ? { verification_token: verificationToken } : {}),
+        },
+        key,
+      );
+    } catch (error) {
+      if (!squareDeclined(error)) throw error;
+      const declined = error as SquareRequestError;
+      await this.orders.releaseFailedCapture(order.id, {
+        square_code: declined.squareCode ?? null,
+      });
+      // Square's own text ("Authorization error: 'GENERIC_DECLINE'") is for the logs, not the shopper
+      throw new AppError(
+        'Your card was declined. You have not been charged. You can try again or use another card.',
+        402,
+        'PAYMENT_DECLINED',
+      );
+    }
+    const paymentStatus = payment.payment?.status;
+    if (paymentStatus !== 'COMPLETED') {
+      // FAILED or CANCELED is final (no money moved); APPROVED or PENDING may still complete, so that order is left as it is
+      if (paymentStatus === 'FAILED' || paymentStatus === 'CANCELED')
+        await this.orders.releaseFailedCapture(order.id, { square_status: paymentStatus });
       throw new AppError('Square did not complete this payment.', 402);
+    }
     const { status } = await this.orders.markPaid(
       order.id,
       payment.payment.id,
@@ -165,6 +213,7 @@ export class PaymentsService {
     if (!order || !testPaymentsActive(order.provider)) throw new AppError('Route not found.', 404);
     if (alreadyPaid(order)) return { orderId: order.id, status: order.status };
     await this.orders.assertCapturable(order);
+    await this.orders.beginCapture(order.id);
     const { status } = await this.orders.markPaid(order.id, `test-${order.id}`, null, {
       test: true,
     });
