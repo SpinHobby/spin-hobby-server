@@ -42,8 +42,8 @@ describe('admin accounts', () => {
 
   it('lists the roles from lowest to highest', async () => {
     const { roles } = (await http.get('/admin/accounts/roles').set(as(owner)).expect(200)).body;
-    expect(roles.map((r: any) => r.key)).toEqual(['customer', 'staff', 'owner']);
-    expect(roles[2]).toMatchObject({ rank: 2, label: 'Owner' });
+    expect(roles.map((r: any) => r.key)).toEqual(['customer', 'accountant', 'staff', 'owner']);
+    expect(roles[3]).toMatchObject({ rank: 3, label: 'Owner' });
   });
 
   it('lists every account, highest role first, with filters', async () => {
