@@ -69,6 +69,11 @@ const events = async (id: number) =>
       [id],
     )
   ).rows.map((e) => e.event_type);
+// the steps the buyer reads for an order (the guest lookup, the same list as their signed-in view)
+const buyerSteps = async (id: number) =>
+  (
+    await http.get('/orders/lookup').query({ order: id, email: 'fan@example.com' }).expect(200)
+  ).body.order.events.map((e: any) => e.type);
 const usesOf = async (code: string) =>
   (await pglite.query<any>('select uses from public.discount_codes where code = $1', [code]))
     .rows[0].uses;
@@ -215,6 +220,7 @@ describe('a failed payment frees the item', () => {
       expect(refused.body.error).toContain('You have not been charged');
       expect((await order(first.body.orderId)).status).toBe('cancelled');
       expect(await events(first.body.orderId)).toEqual(['created', 'payment_failed']);
+      expect(await buyerSteps(first.body.orderId)).toEqual(['created', 'cancelled']);
 
       // in between, the item is still there for them
       expect((await quote('DECL_V').expect(200)).body.warnings).toEqual([]);
@@ -327,8 +333,10 @@ describe("the same buyer's abandoned checkout", () => {
     } finally {
       lost.restore();
     }
-    const blocked = await intent('FLIGHT_V', { auth: aki.auth }).expect(409);
-    expect(blocked.body.code).toBe('CART_CHANGED');
+    // blocked, and told the earlier payment is still being checked (not that the item sold): a second order could be a second charge
+    const blocked = await intent('FLIGHT_V', { auth: aki.auth }).expect(504);
+    expect(blocked.body.code).toBe('PAYMENT_UNCONFIRMED');
+    expect(blocked.body.error).toContain("Please don't pay again yet");
     expect((await order(inFlight)).status).toBe('pending');
     expect(await events(inFlight)).toEqual(['created']);
 
@@ -387,6 +395,7 @@ describe('stock is re-checked before every charge', () => {
     }
     expect((await order(mine.body.orderId)).status).toBe('cancelled');
     expect(await events(mine.body.orderId)).toEqual(['created', 'sold_out']);
+    expect(await buyerSteps(mine.body.orderId)).toEqual(['created', 'cancelled']);
   });
 });
 
@@ -434,6 +443,7 @@ describe('a code with one use', () => {
     expect(await usesOf('ONCE-B')).toBe(1);
     expect((await order(slow.body.orderId)).status).toBe('cancelled');
     expect(await events(slow.body.orderId)).toEqual(['created', 'code_used_up']);
+    expect(await buyerSteps(slow.body.orderId)).toEqual(['created', 'cancelled']);
   });
 
   it('gives the use back when the card is declined', async () => {
@@ -478,9 +488,18 @@ describe('a code with one use', () => {
       lost.restore();
     }
     expect(await usesOf('ONCE-D')).toBe(1); // claimed before the charge
-    await backdate(late, 45);
+    // an unsure charge keeps its hold (orders/unsure-charge.ts) however long: only the provider or a person ends it
+    await backdate(late, 25 * 60);
+    await pglite.query(
+      `update public.orders set provider_metadata = provider_metadata || jsonb_build_object('capture_started_at', now() - interval '25 hours')
+        where id = $1`,
+      [late],
+    );
     await orders.expireStale();
-    expect(await usesOf('ONCE-D')).toBe(0); // given back with the expired checkout
+    expect(await usesOf('ONCE-D')).toBe(1);
+    // staff cancel it by hand once it is on the stuck-payment alert
+    expect(await orders.cancelUnpaid(late, 'staff')).toEqual({ cancelled: true });
+    expect(await usesOf('ONCE-D')).toBe(0); // given back with the cancelled checkout
 
     const ok = square(completed);
     try {
@@ -499,7 +518,14 @@ describe('a code with one use', () => {
       first: true,
     });
     expect(await usesOf('ONCE-D')).toBe(1);
-    expect(await events(late)).toEqual(['created', 'expired', 'code_over_limit', 'paid']);
+    // paid after staff cancelled it: marked for a decision (OrdersService.notePaidAfterCancel)
+    expect(await events(late)).toEqual([
+      'created',
+      'cancelled',
+      'code_over_limit',
+      'paid',
+      'paid_after_cancel',
+    ]);
   });
 });
 
@@ -533,7 +559,28 @@ describe('more edges of checkout integrity', () => {
     }
     // the lost charge went through, and Square's count for the unit it sold reaches us first
     await soldInPerson('RETRY_V', 0);
-    const ok = square(completed);
+    const row = (
+      await pglite.query<any>(
+        'select square_order_id, total_cents from public.orders where id = $1',
+        [id],
+      )
+    ).rows[0];
+    // the stock no longer fits, so Square is asked first: it holds this order's payment
+    const ok = mockFetch({
+      '/v2/payments': (init) =>
+        init?.method === 'GET'
+          ? {
+              payments: [
+                {
+                  id: 'SQ-PAY-FIRST',
+                  status: 'COMPLETED',
+                  order_id: row.square_order_id,
+                  amount_money: { amount: Number(row.total_cents), currency: 'CAD' },
+                },
+              ],
+            }
+          : completed(),
+    });
     try {
       const res = await pay(id).expect(200);
       expect(res.body.status).toBe('paid');

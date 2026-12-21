@@ -1,6 +1,7 @@
 import sharp, { type OutputInfo, type Sharp } from 'sharp';
 import { AppError } from '../../../common/errors.js';
 import { MAX_PHOTO_SIDE } from '../../cashier/image-processing.js';
+import { photoBlendOn } from '../../../config/storage.config.js';
 import { blendOnBackground } from './blend-photo.js';
 
 /** The finished photo is a square this many pixels wide: the same as the longest side the shop keeps any photo at (MAX_PHOTO_SIDE), so a
@@ -20,7 +21,7 @@ export async function composeOnBackground(
   background: Buffer | null,
   size = PHOTO_SIZE,
 ): Promise<Buffer> {
-  return placeCutout(cutout, background, size, false);
+  return oneAtATime(() => placeCutout(cutout, background, size, false));
 }
 
 /**
@@ -28,8 +29,26 @@ export async function composeOnBackground(
  * square, as a PNG. Wherever it is shown, the shop's background shows through, so one setting changes the background of every such photo.
  */
 export async function transparentPhoto(cutout: Buffer, size = PHOTO_SIZE): Promise<Buffer> {
-  return placeCutout(cutout, null, size, true);
+  return oneAtATime(() => placeCutout(cutout, null, size, true));
 }
+
+/**
+ * Photos are made one after another, never several at once: each holds a few full-size pictures in memory while it works, and three
+ * products added quickly would otherwise hold three times that.
+ */
+let lastPhoto: Promise<unknown> = Promise.resolve();
+function oneAtATime<T>(job: () => Promise<T>): Promise<T> {
+  const run = lastPhoto.then(job, job);
+  lastPhoto = run.catch(() => undefined);
+  return run;
+}
+
+/**
+ * The blended look (blend-photo.ts) is made only where PHOTO_BLEND=on. It works on the whole 2000 px square as numbers and needs several
+ * hundred MB for one photo, more than a small server has: the live server restarted out of memory the day it arrived (2026-12-11). Without
+ * the switch a product is placed on the background the plain way below (centred, with its soft outline shadow), as before.
+ */
+const blendIsOn = (): boolean => photoBlendOn();
 
 async function placeCutout(
   cutout: Buffer,
@@ -52,7 +71,7 @@ async function placeCutout(
   const { width, height } = product.info;
   const left = Math.round((size - width) / 2);
   const top = Math.round((size - height) / 2);
-  if (background && !transparent)
+  if (background && !transparent && blendIsOn())
     return blendedOnBackground(product.data, left, top, background, size);
 
   // the shadow: the product's outline, faint and blurred, a little lower (as on Gleamshelf's own studio square)

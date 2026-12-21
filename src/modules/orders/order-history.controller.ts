@@ -30,6 +30,20 @@ export class OrderHistoryController {
     return { success: true, order: await this.history.lookupAsGuest(query.order, query.email) };
   }
 
+  /**
+   * The checkout's confirmation page: the same number-and-email rule and limit as `lookup`, plus the shipping address and the
+   * delivery chosen, for an order placed within the last day. Declared before `:id`.
+   */
+  @Get('confirmation')
+  @Access('public')
+  @RateLimit({ limit: 10, windowMs: 10 * 60_000 })
+  async confirmation(@Query() query: OrderLookupQuery) {
+    return {
+      success: true,
+      order: await this.history.confirmationAsGuest(query.order, query.email),
+    };
+  }
+
   /** One order with its items and history. */
   @Get(':id')
   @Access('user')

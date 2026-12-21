@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import ExcelJS from 'exceljs';
 import { Readable } from 'node:stream';
+import { shopDay } from '../../../common/shop-day.js';
 import type { AppUser } from '../../auth/auth.service.js';
 import { AdminLog } from '../admin-log.service.js';
 import { RECEIPT_TYPES } from './file-type.js';
@@ -12,7 +13,6 @@ import {
   matchesYear,
   receiptLabel,
   ReceiptsService,
-  shopToday,
   summarise,
   yearOf,
   type Entry,
@@ -67,7 +67,7 @@ export class ReceiptsExportService {
     const { entries, gst } = await this.gather(year);
     await this.log.write(user.id, 'receipts.exported', year, { kind: 'xlsx' });
     return {
-      bytes: await buildWorkbook(entries, gst, year, shopToday()),
+      bytes: await buildWorkbook(entries, gst, year, shopDay()),
       name: `Spin Hobby - Receipts ${year}.xlsx`,
     };
   }
@@ -85,7 +85,7 @@ export class ReceiptsExportService {
       entries,
       gst,
       year,
-      shopToday(),
+      shopDay(),
       (r) => names.get(r.file_id)?.path ?? null,
     );
     await this.log.write(user.id, 'receipts.exported', year, { kind: 'zip', files: names.size });

@@ -7,13 +7,14 @@ import {
 import type { Request } from 'express';
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { AppError, notFound, unauthorized } from '../../../common/errors.js';
+import { shopDay } from '../../../common/shop-day.js';
 import { port, publicApiUrl } from '../../../config/app.config.js';
 import { Db } from '../../../database/db.service.js';
 import { AdminLog } from '../admin-log.service.js';
 import { checkReading } from './reading.js';
 import { CATEGORIES } from './receipt-categories.js';
 import { ReceiptFiles } from './receipt-files.service.js';
-import { ReceiptsService, shopToday } from './receipts.service.js';
+import { ReceiptsService } from './receipts.service.js';
 
 const TOKEN_PREFIX = 'rcpt_';
 const CODE_MINUTES = 10;
@@ -165,7 +166,7 @@ export class ReceiptReadersService {
     const categoryForVendor = await this.receipts.categoryForVendors();
     await this.receipts.applyReading(
       id,
-      checkReading(body, { today: shopToday(), categoryForVendor }),
+      checkReading(body, { today: shopDay(), categoryForVendor }),
     );
   }
 

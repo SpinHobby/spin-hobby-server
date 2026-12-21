@@ -249,18 +249,39 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
 - **Stock is re-checked before every charge**, however young the order (`OrdersService.assertCapturable`): available is
   the stock snapshot minus everyone else's holds. A hold only keeps other online shoppers away; a unit sold at the
   counter lowers the snapshot (Square's inventory webhook) during the hold. If the order no longer fits, it is cancelled
-  (`sold_out` in its history) and the buyer is told the item just sold, without being charged. The one exception is a
-  retry of an order whose charge was already asked for (`capture_started_at`, below): its stock was checked before
-  that first attempt, and the first charge may itself have lowered Square's count, so "you have not been charged"
-  could be false. The retry goes to the provider, whose payment key returns the first answer.
+  (`sold_out` in its history) and the buyer is told the item just sold, without being charged. A retry of an order
+  whose charge was already asked for (`capture_started_at`, below) is re-checked too, but when it no longer fits the
+  provider is asked first (`PaymentRecoveryService.chargeAtProvider`), since the first charge may itself have lowered
+  Square's count: if the provider holds the money, the retry goes on and the payment key returns the first answer; if
+  it certainly holds nothing (the first charge never reached it), the order is cancelled as sold out with nothing
+  charged; with no certain answer the order keeps its hold (`PAYMENT_UNCONFIRMED`) and the payment check settles it.
 - **A charge in progress is marked.** Right before asking Square, PayPal or the test payment for money,
   `OrdersService.beginCapture` checks the order is still pending and stamps `capture_started_at` in its
-  `provider_metadata`. From then on the order is only cancelled by a definite "no" from the provider or by the hold
-  running out (a payment that still lands is recorded late, as before).
+  `provider_metadata`. From then on the order is only cancelled by a definite "no" from the provider, or by staff once
+  its charge has had no answer for 15 minutes (`OrdersService.cancelUnpaid`); the hold running out never cancels it
+  (`orders/unsure-charge.ts`). A cancelled order stays in the payment check for a week from its cancel, and a payment
+  that still lands is recorded late, marked in the admin and emailed to the owner and staff as "Paid after it was
+  cancelled" for a decision (`orders/paid-after-cancel.ts`).
+- **The buyer's open checkout learns how an unsure payment ended.** For a buyer who proves the order is theirs (the
+  tab's `holdToken` or their account), `POST /cart/quote` carries `paymentChecking` while their charge is unsure, then
+  `paymentSettled` (`QuoteService.ownSettled`, about the latest of their orders this quote is about, and only that
+  one) for a day once it is settled: which order, paid or not, and what it
+  bought. A paid one names the unit and the code it took as theirs instead of "sold out" or "used up", and the website
+  ends on the order's confirmation. Without proof the answer is unchanged.
 - **A declined card frees the item.** When Square refuses the card (error category `PAYMENT_METHOD_ERROR`, or a payment
   answered `FAILED`/`CANCELED`), the order is cancelled (`payment_failed`) and its hold and code use are released, so
   the buyer's next Pay press (a new checkout) gets the item. When the outcome is unknown (a timeout, a 5xx), the order
-  and its hold stay: the money may still move. PayPal capture failures are still treated as unknown.
+  and its hold stay: the money may still move. PayPal is treated the same way: a definite refusal (a 4xx whose issue is
+  `INSTRUMENT_DECLINED`, `TRANSACTION_REFUSED` and the like, captures all `DECLINED`/`FAILED`, or an order PayPal never
+  completed; see `payments/paypal-refusal.ts`) cancels the order at once; a timeout, a network error or a 5xx is left
+  to the payment check.
+- **A declined order is closed at Square too** when `SQUARE_CANCEL_DECLINED=true` (off unless set): after the shop
+  cancels the checkout for a decline, or the payment check lets one go because Square holds only failed payments,
+  `SquareOrderCloser` reads the Square order (RetrieveOrder) and moves it to `CANCELED` with its current version
+  (UpdateOrder), once. Best effort: a failure is logged and changes nothing. A failed cancel is never retried (the
+  payment check does not look at an order the shop already cancelled), so staff cancel that order in Square's dashboard
+  when the log says "could not cancel its Square order"; on shutdown the server waits up to 10 seconds for cancels
+  still under way. It has only run against a stand-in for Square.
 - **The same signed-in buyer checking out again replaces their earlier unpaid checkout** when it shares an item or
   carries the same code (the browser closed, a 3-D Secure step or the PayPal window abandoned, then the cart changed):
   it is cancelled (`superseded`) inside the new checkout's transaction. Only orders with the same signed-in customer id
@@ -287,6 +308,10 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   lapsed, or one from before this rule), the order is cancelled (`code_used_up`) and the buyer is told
   (`DISCOUNT_USED_UP`) **without being charged**: nobody pays a price they did not see.
 - A cancelled order (declined, replaced, sold out, expired) gives its claimed use back.
+- **A read-only check of the counts** (`CodeUsesCheckService`): an order that crosses a deploy or a rollback between the old
+  way of counting (when paid) and this one can leave a count one off. At start-up the log names every code whose `uses`
+  differ from the orders holding a use (paid ones, and open checkouts that claimed one; search for "Discount code uses"),
+  and `GET /health` shows how many under `checks.discountCodes` (not which: that page is public). Nothing is rewritten.
 - `markPaid` counts the use only for an order that did not claim it (a late payment for an expired checkout), and
   never past the limit. If the limit was reached meanwhile, the money has already moved at the price the buyer saw:
   the order stands, the code is not counted again, and `code_over_limit` in the order's history tells the owner.

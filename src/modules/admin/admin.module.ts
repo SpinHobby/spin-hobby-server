@@ -2,6 +2,10 @@ import { ChannelPhotosService } from './products/channel-photos.service.js';
 import { RewardsModule } from '../rewards/rewards.module.js';
 import { PhotoFramesService } from './products/photo-frames.service.js';
 import { PhotoFocusService } from './products/photo-focus.service.js';
+import { CatalogHealthController } from './products/catalog-health.controller.js';
+import { CatalogHealthService } from './products/catalog-health.service.js';
+import { CharacterHealthController } from './products/character-health.controller.js';
+import { CharacterHealthService } from './products/character-health.service.js';
 import { AdminRequestsController } from './requests/admin-requests.controller.js';
 import { AdminRequestsService } from './requests/admin-requests.service.js';
 import { WebsitePhotosService } from './products/website-photos.service.js';
@@ -53,6 +57,11 @@ import { AdminDashboardController } from './dashboard/admin-dashboard.controller
 import { AdminDashboardService } from './dashboard/admin-dashboard.service.js';
 import { AdminEventsController } from './events/admin-events.controller.js';
 import { AdminEventsService } from './events/admin-events.service.js';
+import {
+  AdminBoothPhotosController,
+  BoothPhotosController,
+} from './events/booth-photos.controller.js';
+import { BoothPhotosService } from './events/booth-photos.service.js';
 import { AdminReviewsController } from './reviews/admin-reviews.controller.js';
 import {
   AdminSearchController,
@@ -66,6 +75,11 @@ import { AdminMerchController } from './merch/admin-merch.controller.js';
 import { AdminMerchService } from './merch/admin-merch.service.js';
 import { AdminOrdersController } from './orders/admin-orders.controller.js';
 import { AdminOrdersService } from './orders/admin-orders.service.js';
+import { OrdersExportService } from './orders/orders-export.service.js';
+import { OrderRefundsService } from './orders/order-refunds.service.js';
+import { OrdersModule } from '../orders/orders.module.js';
+import { AdminPickupController } from './orders/admin-pickup.controller.js';
+import { AdminPickupService } from './orders/admin-pickup.service.js';
 import { AdminProductsController } from './products/admin-products.controller.js';
 import { AdminProductsService } from './products/admin-products.service.js';
 import { CatalogSearchService } from './products/catalog-search.service.js';
@@ -94,6 +108,7 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
 @Module({
   imports: [
     RewardsModule,
+    OrdersModule,
     AssistantModule,
     DiscountsModule,
     CatalogModule,
@@ -113,13 +128,18 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     AdminAccountsController,
     AdminDashboardController,
     AdminProductsController,
+    CatalogHealthController,
+    CharacterHealthController,
     AdminOrdersController,
+    AdminPickupController,
     AdminCategoriesController,
     AdminMerchController,
     AdminSettingsController,
     AdminHomepageController,
     AdminRequestsController,
     AdminEventsController,
+    AdminBoothPhotosController,
+    BoothPhotosController,
     AdminReviewsController,
     AdminSearchController,
     AdminSynonymsController,
@@ -167,15 +187,21 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     ChannelPhotosService,
     PhotoFramesService,
     PhotoFocusService,
+    CatalogHealthService,
+    CharacterHealthService,
     AdminRequestsService,
     WebsitePhotosService,
     AdminMerchService,
     AdminCategoriesService,
     CategorySortingService,
     AdminOrdersService,
+    OrdersExportService,
+    OrderRefundsService,
+    AdminPickupService,
     AdminSettingsService,
     AdminHomepageService,
     AdminEventsService,
+    BoothPhotosService,
     AdminReviewsService,
     AdminSearchService,
     AdminSquareService,

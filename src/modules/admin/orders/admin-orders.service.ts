@@ -1,16 +1,22 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { RewardsService } from '../../rewards/rewards.service.js';
 import { AppError, notFound } from '../../../common/errors.js';
-import { positiveInteger } from '../../../common/validation/rules.js';
 import { Db } from '../../../database/db.service.js';
 import type { OrderRow, OrderWithDetails, OrderWithItems } from '../../../database/rows.js';
 import { EmailService } from '../../../integrations/email/email.service.js';
-import { PayPalClient } from '../../../integrations/paypal/paypal.client.js';
-import { SquareHttpClient } from '../../../integrations/square/square-http.client.js';
+import {
+  isPickup,
+  PICKUP_NOT_SHIPPED_MESSAGE,
+  type OrderDeliveryColumns,
+} from '../../orders/delivery.js';
 import { EVENTS_AS_JSON, ITEMS_AS_JSON } from '../../orders/order-history.service.js';
 import { AdminLog } from '../admin-log.service.js';
-import type { RefundOrderDto, ShipOrderDto } from './dto/orders.dto.js';
-import { packingSlipHtml } from './packing-slip.js';
+import type { AdminOrdersQuery, ShipOrderDto } from './dto/orders.dto.js';
+import { REFUND_TOTALS_AS_JSON, STAGE_FACTS_AS_JSON } from './order-refunds.service.js';
+import { withStage } from './order-stage.js';
+import { withoutHoldHash } from '../../orders/own-hold.js';
+import { PAYMENT_FACTS_AS_JSON, withPaymentFacts } from './payment-facts.js';
+import { packingSlipHtml, packingSlipsHtml } from './packing-slip.js';
 
 const ORDER_STATUSES = [
   'pending',
@@ -21,10 +27,40 @@ const ORDER_STATUSES = [
   'cancelled',
   'refunded',
 ];
-/** Statuses an order has been paid in, so it can still be refunded. */
-const REFUNDABLE = ['paid', 'preorder_reserved', 'shipped', 'fulfilled'];
+/**
+ * The Orders screen's tabs, as conditions on `public.orders o`. A pickup order is never "to ship": it is handed over in Calgary.
+ * (Its "To pick up" tab shows only while the website's localPickup flag is on; the count is always here.)
+ */
+const ORDER_VIEWS = {
+  all: 'true',
+  'to-ship': "o.status in ('paid', 'fulfilled') and o.delivery_method <> 'pickup'",
+  'to-pick-up': "o.status = 'paid' and o.delivery_method = 'pickup'",
+  preorder: "o.status = 'preorder_reserved'",
+  shipped: "o.status = 'shipped'",
+  refunded: "o.status = 'refunded'",
+} as const;
+export type OrderView = keyof typeof ORDER_VIEWS;
 
-/** Looking at, shipping and refunding customers' orders. */
+/** The list's search ($1, lower case, or null for none): part of the order number, the buyer's email, or a name on the order. */
+const ORDER_SEARCH = `($1::text is null
+  or strpos(o.id::text, $1::text) > 0
+  or strpos(lower(o.billing_email), $1::text) > 0
+  or strpos(lower(concat_ws(' ',
+       coalesce(o.shipping_address->>'firstName', o.shipping_address->'name'->>'first'),
+       coalesce(o.shipping_address->>'lastName', o.shipping_address->'name'->>'last'),
+       coalesce(o.billing_address->>'firstName', o.billing_address->'name'->>'first'),
+       coalesce(o.billing_address->>'lastName', o.billing_address->'name'->>'last'))), $1::text) > 0)`;
+
+/** Paid and not shipped yet: a pre-order that has arrived ships from preorder_reserved. */
+const SHIPPABLE = ['paid', 'preorder_reserved', 'fulfilled'];
+
+/** How far back the "new" badge looks past its last read, for a payment that commits just after it (see newPaid). */
+const PAYMENT_GRACE = '30 seconds';
+/** The orders paid within PAYMENT_GRACE of now, at most 100: what a read has already shown (the badge's `seen` next time). */
+const RECENT_PAID_SQL = `(select coalesce(array_agg(r.id order by r.id), '{}'::int[]) from (
+    select id from public.orders where paid_at > now() - interval '${PAYMENT_GRACE}' order by paid_at desc limit 100) r)`;
+
+/** Looking at and shipping customers' orders (refunds and cancels: OrderRefundsService). */
 @Injectable()
 export class AdminOrdersService {
   private readonly logger = new Logger(AdminOrdersService.name);
@@ -33,38 +69,95 @@ export class AdminOrdersService {
     private readonly db: Db,
     private readonly log: AdminLog,
     private readonly email: EmailService,
-    private readonly paypal: PayPalClient,
-    private readonly square: SquareHttpClient,
     private readonly rewards: RewardsService,
   ) {}
 
-  /** Newest first, with their items; optionally only one status. */
-  async list(status?: string, limitParam?: string) {
-    const limit = Math.min(Math.max(Number(limitParam ?? 50) || 50, 1), 100);
+  /**
+   * A page of orders, newest first, with their items: optionally one of the Orders screen's tabs (`view`), one status, and a search
+   * (part of the order number, the buyer's email or name). `total` counts every order that matches; `counts` counts each tab among the
+   * orders the search matches, so the tab chips stay right whatever page is shown. `asOf` is the database's clock when it was read,
+   * for asking about newer orders later.
+   */
+  async list(query: Pick<AdminOrdersQuery, 'status' | 'limit' | 'view' | 'q' | 'offset'> = {}) {
+    const limit = Math.min(Math.max(Number(query.limit ?? 50) || 50, 1), 100);
+    const offset = Math.min(Math.max(Math.trunc(Number(query.offset ?? 0)) || 0, 0), 100_000);
+    const { status } = query;
     const filtered = Boolean(status && status !== 'all');
     if (filtered && !ORDER_STATUSES.includes(status!)) throw new AppError('Invalid order status.');
-    const params = filtered ? [status] : [];
-    const [items, count] = await Promise.all([
+    const view = query.view ?? 'all';
+    if (!Object.hasOwn(ORDER_VIEWS, view)) throw new AppError('Invalid order view.');
+    const search = query.q?.trim().toLowerCase().replace(/^#/, '') || null;
+    // $1 is the search (null for none), $2 the status (null for any)
+    const where = `${ORDER_SEARCH} and ($2::public.order_status is null or o.status = $2::public.order_status) and ${ORDER_VIEWS[view as OrderView]}`;
+    const params = [search, filtered ? status : null];
+    const [items, count, counts] = await Promise.all([
       this.db.many<OrderWithItems>(
-        `select o.*, ${ITEMS_AS_JSON} from public.orders o ${filtered ? 'where o.status = $1::public.order_status' : ''} order by o.created_at desc limit ${limit}`,
+        `select o.*, ${ITEMS_AS_JSON}, ${REFUND_TOTALS_AS_JSON}, ${STAGE_FACTS_AS_JSON}, ${PAYMENT_FACTS_AS_JSON} from public.orders o where ${where}
+          order by o.created_at desc, o.id desc limit ${limit} offset ${offset}`,
         params,
       ),
       this.db.one<{ total: number }>(
-        `select count(*)::int as total from public.orders ${filtered ? 'where status = $1::public.order_status' : ''}`,
+        `select count(*)::int as total from public.orders o where ${where}`,
         params,
       ),
+      this.db.one<Record<string, number | string>>(
+        `select ${Object.entries(ORDER_VIEWS)
+          .map(([key, sql]) => `count(*) filter (where ${sql})::int as "${key}"`)
+          .join(
+            ', ',
+          )}, now() as as_of, ${RECENT_PAID_SQL} as recent_paid from public.orders o where ${ORDER_SEARCH}`,
+        [search],
+      ),
     ]);
-    return { items, total: count?.total ?? 0 };
+    const {
+      as_of: asOf,
+      recent_paid: recentPaid,
+      ...tabCounts
+    } = (counts ?? {}) as Record<string, unknown>;
+    return {
+      // each order's stage, label and actions (order-stage.ts), and what is known of its payment (payment-facts.ts), added to the row
+      items: items.map((o) => withPaymentFacts(withStage(withoutHoldHash(o)))),
+      total: count?.total ?? 0,
+      counts: tabCounts as Record<OrderView, number>,
+      asOf: new Date((asOf as string | undefined) ?? Date.now()).toISOString(),
+      recentPaid: (recentPaid as number[] | undefined) ?? [],
+      offset,
+      limit,
+    };
+  }
+
+  /**
+   * How many orders were paid after `since` (a moment this server gave before), for the Orders tab's "new" badge, the database's
+   * clock now (the next `since`) and the orders paid just before it (`recentPaid`, the next `seen`). Without `since` the count is 0:
+   * the admin has just started looking.
+   *
+   * An order's paid_at is when its payment transaction began, so one that commits just after a read can carry a time before that
+   * read's `asOf`. The count therefore looks PAYMENT_GRACE further back and leaves out the orders already `seen` then.
+   */
+  async newPaid(since?: string, seen: number[] = []) {
+    const row = await this.db.one<{ count: number; as_of: string; recent: number[] }>(
+      `select (select count(*)::int from public.orders
+                where $1::timestamptz is not null and paid_at > $1::timestamptz - interval '${PAYMENT_GRACE}'
+                  and not (id = any($2::int[]))) as count,
+              now() as as_of, ${RECENT_PAID_SQL} as recent`,
+      [since ?? null, seen],
+    );
+    return {
+      count: row?.count ?? 0,
+      asOf: new Date(row?.as_of ?? Date.now()).toISOString(),
+      recentPaid: row?.recent ?? [],
+    };
   }
 
   /** One order with its items and full history. */
   async detail(orderId: number) {
     const order = await this.db.one<OrderWithDetails>(
-      `select o.*, ${ITEMS_AS_JSON}, ${EVENTS_AS_JSON} from public.orders o where o.id = $1`,
+      `select o.*, ${ITEMS_AS_JSON}, ${EVENTS_AS_JSON}, ${REFUND_TOTALS_AS_JSON}, ${STAGE_FACTS_AS_JSON}, ${PAYMENT_FACTS_AS_JSON}
+         from public.orders o where o.id = $1`,
       [orderId],
     );
     if (!order) throw notFound('Order');
-    return order;
+    return withPaymentFacts(withStage(withoutHoldHash(order)));
   }
 
   async packingSlip(orderId: number) {
@@ -72,18 +165,37 @@ export class AdminOrdersService {
   }
 
   /**
-   * Marks a paid order shipped and records the tracking number. Emailing the customer is best-effort: the
+   * Several orders' packing slips as one printable page, one slip per sheet, in the order they are packed: oldest paid first (an
+   * order not paid yet last), then by order number. Any order number that does not exist is a 404, so no slip goes missing unnoticed.
+   */
+  async packingSlips(ids: number[]) {
+    const orders = await this.db.many<OrderWithItems>(
+      `select o.*, ${ITEMS_AS_JSON}, ${REFUND_TOTALS_AS_JSON}, ${STAGE_FACTS_AS_JSON} from public.orders o where o.id = any($1::int[])
+        order by o.paid_at asc nulls last, o.id asc`,
+      [ids],
+    );
+    const missing = ids.filter((id) => !orders.some((o) => o.id === id));
+    if (missing.length) throw notFound(`Order #${missing.join(', #')}`);
+    return packingSlipsHtml(orders.map((o) => withStage(withoutHoldHash(o))));
+  }
+
+  /**
+   * Marks a paid order (or an arrived, paid pre-order) shipped and records the tracking number. Emailing the customer is best-effort: the
    * shipment is already recorded, so a mail problem never fails the request. Returns whether the email went out.
    */
   async ship(adminId: string, orderId: number, dto: ShipOrderDto) {
     const order = await this.db.transaction(async (tx) => {
-      const current = await this.db.one<Pick<OrderRow, 'id' | 'status' | 'billing_email'>>(
-        'select id, status, billing_email from public.orders where id = $1 for update',
+      const current = await this.db.one<
+        Pick<OrderRow, 'id' | 'status' | 'billing_email'> & OrderDeliveryColumns
+      >(
+        'select id, status, billing_email, delivery_method from public.orders where id = $1 for update',
         [orderId],
         tx,
       );
-      if (!current || !['paid', 'fulfilled'].includes(current.status))
+      if (!current || !SHIPPABLE.includes(current.status))
         throw new AppError('Only paid orders can be shipped.');
+      // a pickup order is handed over in Calgary, never shipped: no carrier, no tracking, no "has shipped" email
+      if (isPickup(current)) throw new AppError(PICKUP_NOT_SHIPPED_MESSAGE);
       await this.db.exec(
         "update public.orders set status = 'shipped', tracking_number = $2, carrier = $3, shipped_at = now() where id = $1",
         [orderId, dto.trackingNumber, dto.carrier],
@@ -120,68 +232,5 @@ export class AdminOrdersService {
         this.logger.warn(`Shipping email for #${orderId} failed: ${e}`);
         return false;
       });
-  }
-
-  /**
-   * Refunds the whole order or part of it through the provider that took the payment, then emails the customer. Returns the new
-   * status and whether the email went out (a failed email never undoes the refund).
-   */
-  async refund(adminId: string, orderId: number, dto: RefundOrderDto) {
-    const order = await this.db.one<OrderRow>('select * from public.orders where id = $1', [
-      orderId,
-    ]);
-    if (!order?.provider_payment_id || !REFUNDABLE.includes(order.status))
-      throw new AppError('This order cannot be refunded.');
-    const total = Number(order.total_cents);
-    const amountCents =
-      dto.amountCents === undefined
-        ? total
-        : positiveInteger(dto.amountCents, 'amountCents', total);
-    if (order.provider === 'paypal') {
-      await this.paypal.refund(order.provider_payment_id, order.id, amountCents);
-    } else {
-      const key = `spin-hobby-refund-${order.id}-${amountCents}`;
-      await this.square.request(
-        '/v2/refunds',
-        {
-          idempotency_key: key,
-          payment_id: order.provider_payment_id,
-          amount_money: { amount: amountCents, currency: 'CAD' },
-        },
-        key,
-      );
-    }
-    const status = amountCents === total ? 'refunded' : order.status;
-    await this.db.transaction(async (tx) => {
-      await this.db.exec(
-        'update public.orders set status = $2 where id = $1',
-        [orderId, status],
-        tx,
-      );
-      await this.db.exec(
-        "insert into public.order_events (order_id, actor_id, event_type, data) values ($1, $2, 'refunded', $3)",
-        [orderId, adminId, JSON.stringify({ amount_cents: amountCents })],
-        tx,
-      );
-      await this.log.write(adminId, 'order.refunded', String(orderId), { amountCents }, tx);
-      // the refunded share of the rewards points the order earned
-      await this.rewards.takeBackForRefund(orderId, amountCents, adminId, tx);
-    });
-    const customerEmailed =
-      !!order.billing_email && this.email.configured
-        ? await this.email
-            .send(
-              order.billing_email,
-              amountCents === total
-                ? `Your Spin Hobby order #${orderId} has been refunded`
-                : `A refund on your Spin Hobby order #${orderId}`,
-              this.email.refundedHtml(orderId, amountCents, amountCents === total),
-            )
-            .catch((e) => {
-              this.logger.warn(`Refund email for #${orderId} failed: ${e}`);
-              return false;
-            })
-        : false;
-    return { status, customerEmailed };
   }
 }
