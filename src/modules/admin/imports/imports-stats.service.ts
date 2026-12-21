@@ -1,19 +1,23 @@
 import { Injectable } from '@nestjs/common';
 import { Db } from '../../../database/db.service.js';
 import { REVIEW_FIELDS, type ReviewField } from './review.js';
+import { salesSummary } from './traction.js';
 
 const WEEKS = 8;
+/** Order statuses that count as a sale: paid and not refunded in full (a full refund turns the order 'refunded'). */
+const SALE = `o.paid_at is not null and o.status in ('paid', 'preorder_reserved', 'fulfilled', 'shipped')`;
 
 /**
  * Admin > Dashboard > "Gleamshelf": how much listing work the app takes off the shop. Drafts received, added, restocked and rejected; how many went
  * in as the app wrote them; what people change most; whether prices land in the app's market range; how long drafts wait; and the photo queue's
- * output and seconds per photo. Only counts: no product names, no people.
+ * output and seconds per photo; for owners, what Gleamshelf-made products sold online (traction.ts). Only counts: no product names, no people.
  */
 @Injectable()
 export class ImportsStatsService {
   constructor(private readonly db: Db) {}
 
-  async stats(days: number) {
+  /** `sales` (the owner's traction numbers: what Gleamshelf-made products sold online) only when asked, for owners. */
+  async stats(days: number, { sales = false }: { sales?: boolean } = {}) {
     const since = `now() - make_interval(days => ${Math.trunc(days)})`;
     const [received, decided, adds, waiting, waited, photos, weeks] = await Promise.all([
       this.db.one<{ n: number }>(
@@ -65,6 +69,7 @@ export class ImportsStatsService {
           order by w.week`,
       ),
     ]);
+    const sold = sales ? await this.sales(since) : undefined;
     const count = (action: string) => decided.find((d) => d.action === action)?.n ?? 0;
     // jsonb comes back as text from some drivers
     for (const a of adds)
@@ -95,6 +100,59 @@ export class ImportsStatsService {
         medianSeconds: photos?.median_seconds == null ? null : Math.round(photos.median_seconds),
       },
       weeks,
+      ...(sold && { sales: sold }),
     };
+  }
+
+  /**
+   * A Gleamshelf-made product is one a draft was added as (its square_item_id), not one a draft only restocked (that product existed
+   * already). Its sales are its lines in paid, non-refunded online orders paid after it was added. An order refunded in part keeps its
+   * status and its lines count in full: a refund is recorded per order, not per line.
+   */
+  private async sales(since: string) {
+    const [products, online] = await Promise.all([
+      this.db.many<{
+        in_window: boolean;
+        days_to_first_sale: number | null;
+        units: number;
+        revenue_cents: string | number;
+        window_revenue_cents: string | number;
+      }>(
+        `with made as (
+           select i.square_item_id, min(i.decided_at) as added_at
+             from public.product_imports i
+            where i.status = 'added' and i.square_item_id is not null and i.decided_at is not null
+              and not exists (select 1 from public.admin_logs l where l.action = 'imports.restocked' and l.target = i.id::text)
+            group by i.square_item_id
+         ),
+         sold as (
+           select oi.square_item_id, o.paid_at, oi.quantity, oi.unit_price_cents::bigint * oi.quantity as cents
+             from public.order_items oi join public.orders o on o.id = oi.order_id
+            where ${SALE}
+         )
+         select m.added_at >= ${since} as in_window,
+                (extract(epoch from min(s.paid_at) - m.added_at) / 86400)::float as days_to_first_sale,
+                coalesce(sum(s.quantity), 0)::int as units,
+                coalesce(sum(s.cents), 0)::bigint as revenue_cents,
+                coalesce(sum(s.cents) filter (where s.paid_at >= ${since}), 0)::bigint as window_revenue_cents
+           from made m left join sold s on s.square_item_id = m.square_item_id and s.paid_at >= m.added_at
+          group by m.square_item_id, m.added_at`,
+      ),
+      this.db.one<{ cents: string | number }>(
+        `select coalesce(sum(oi.unit_price_cents::bigint * oi.quantity), 0)::bigint as cents
+           from public.order_items oi join public.orders o on o.id = oi.order_id
+          where ${SALE} and o.paid_at >= ${since}`,
+      ),
+    ]);
+    return salesSummary(
+      products.map((p) => ({
+        inWindow: p.in_window,
+        daysToFirstSale: p.days_to_first_sale == null ? null : Number(p.days_to_first_sale),
+        units: p.units,
+        revenueCents: Number(p.revenue_cents),
+        windowRevenueCents: Number(p.window_revenue_cents),
+      })),
+      Number(online?.cents ?? 0),
+    );
   }
 }

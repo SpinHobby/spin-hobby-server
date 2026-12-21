@@ -3,6 +3,7 @@
 Every email the shop sends goes through `EmailService.send()` (`src/integrations/email/email.service.ts`). This includes:
 
 - order confirmations;
+- the shop's own "New order" alert to the owner and staff;
 - shipped and refund notices;
 - sign-up codes;
 - restock alerts;
@@ -25,6 +26,7 @@ Where it goes depends on `MAIL_TRANSPORT`:
    - Windows or Linux: see https://mailpit.axllent.org/docs/install/
 2. Run `npm run dev:local` as usual. It starts Mailpit with the API (or uses one that's already running). The start-up message shows `Emails: http://localhost:8025`.
 3. Open that address and you'll see every email: the sign-up code, an order confirmation after a test checkout, and the rest.
+   The shop's "New order #N" email goes to owner@spinhobby.test and staff@spinhobby.test (set `ORDER_ALERT_EMAILS` in the shell to choose others, or `off`).
 
 Even with a Resend key in `.env`, a local run never sends real email. Without Mailpit, emails are not delivered and sign-up codes are printed in the server window instead.
 
@@ -52,6 +54,41 @@ To set it up:
    - `FROM_EMAIL` to the same address as production, e.g. `Spin Hobby <orders@spinhobby.com>`;
    - `STOREFRONT_URL` to `https://spin-hobby-staging.netlify.app`, so links and pictures in the emails open staging, not the live shop.
 3. Redeploy. To check it, sign up on the staging site with your email; the 6-digit code should arrive within a minute.
+
+## New order alerts to the shop
+
+When a web order is paid (the first time only: a retried payment or a replayed webhook sends nothing), the owner and staff get a
+short "New order #N, $X" email: the total, each item with its quantity, the shipping method, the city, province or state and country
+it ships to (the street stays in the admin), and a button to Admin > Orders. Cashier sales in the shop are not emailed.
+
+| `ORDER_ALERT_EMAILS`                          | Who gets it                                         |
+| --------------------------------------------- | --------------------------------------------------- |
+| empty (the default)                           | everyone in `OWNER_EMAILS` and `STAFF_EMAILS`       |
+| `orders@spinhobby.com, viet@example.com`      | only these addresses                                |
+| `off`                                         | nobody                                              |
+
+It is best effort: it is sent after the payment is recorded, and a mail problem never fails or undoes the payment (the server log says
+what went wrong). The buyer's answer waits for it at most two seconds; if Resend is slower, it finishes in the background. It counts
+as an order email in Resend's limits (below). With `EMAIL_ALLOWLIST` set, a named address must also be on the allowlist (owners and
+staff always are). If nobody is named (no `OWNER_EMAILS`, `STAFF_EMAILS` or `ORDER_ALERT_EMAILS`), nothing is sent and the server
+log says so once.
+
+An order paid with a test payment says `[Test]` in the subject and "Not a real order" at the top; every order on the staging server
+says `[Staging]`, so nobody packs a tester's order.
+
+**Stock warning.** The same one-of-a-kind items are sold in person through Square. After each payment the server compares the order
+with the stock count Square keeps fresh. If the paid web orders now outnumber what is left (a unit sold at the booth while the buyer
+was paying, or a late payment for an order whose hold had run out), the order gets a `check_stock` event in its history and the
+email starts with a "Check stock before packing" box naming the items (its subject starts with "Check stock:"), so someone can count
+the shelf and contact the buyer the same day. How fresh that count is shows on `GET /health` under `checks.squareStock`.
+
+Square's webhook often arrives a little after the buyer has paid, so a booth sale can be missed by the check above. When a later
+webhook says Square's count for a unit has gone below zero (more sold than it had), the newest paid, unshipped web orders for that
+unit (one per unit short) get the same `check_stock` event, and the shop gets a "Check stock: order #N" email. An order already
+flagged for that unit is not flagged or emailed again. Square's count only takes off web orders paid through Square: those paid
+through PayPal never reach it, so the unshipped ones are taken off Square's count first (a count of 0 with one PayPal order unshipped
+is one short), and the email says how many it left out. That rule assumes nobody lowers Square's count by hand for a PayPal sale
+before it ships; if staff do, the email is a false alarm, and it says so.
 
 ## Resend's limits: counted, and queued when reached
 
@@ -88,6 +125,41 @@ Since December 2026 they also carry:
   unset, the footer says only "Canada". Set it in Render before sending anything to a mailing list.
 
 Order emails (confirmation, shipped, refund, sign-in codes) have no stop link and none of this: a shopper cannot opt out of them.
+
+## The email list ("New arrivals and sales by email")
+
+The website's footer has a small sign-up (behind its `emailSignup` flag). It is double opt-in, as Canada's anti-spam law (CASL) expects
+(`src/modules/mailing-list/`, table `mailing_list`):
+
+- **Asking to join** (`POST /mailing-list`: email, optional first name, where the form was shown, the version of the words it showed)
+  makes a `pending` row and sends one email, "Confirm your Spin Hobby email sign-up". Nobody is on the list until they use its link.
+  The answer is the same whatever the address's state, so the form never tells a stranger who is on the list; an address already on
+  the list gets no email. Limits: 5 asks per 10 minutes per sender, at most 3 confirmation emails a day per address and
+  `MAILING_LIST_DAILY_CONFIRMS` (default 30) a day in all, so a bot cannot use up Resend's daily limit; the form's hidden `website`
+  field, filled in only by bots, sends nothing. Past any of these the answer is still the same. The confirmation email is sent as
+  news (it waits behind sign-in codes and order emails near the limit) and carries nothing typed into the form but the address.
+- **The words of consent** come from the server (`GET /mailing-list`, `consent.ts`), so the website shows exactly what is stored. Each
+  row keeps when (`requested_at`, `confirmed_at`), where (`source`: `footer` for the shop pages' footer, `content-page` for the plain pages' footer, ...) and the exact words with their version
+  (`consent_text`, `consent_version`: the version changes by itself whenever the words do, including when `SHOP_MAILING_ADDRESS` is set).
+- **The confirmation link** opens the website's `/email/confirm` page, whose button confirms. It works once, for 3 days; asking again
+  sends a fresh link and the older one stops working. Only a SHA-256 of the link's secret is stored. Confirming sends one short
+  "You're on the Spin Hobby list" email.
+- **Every email to the list** (the confirmation included) ends with `listFooter`: why they get it, an Unsubscribe link and the
+  sender line (name, mailing address or "Canada", site), and is sent with the one-click `List-Unsubscribe` headers. The link
+  (`/mailing-list/stop`) opened in a browser shows a small page on the API that asks first (like the other stop links, so it works
+  even when the website is down or its sign-up is off); a POST to it (the mail app's own button) unsubscribes at once. Unsubscribing
+  also adds the address to `marketing_stops` (no win-back email). Joining again later starts a new `pending` and needs the new link.
+- **The owner** sees the counts (confirmed, waiting, unsubscribed, by where they signed up) and downloads a CSV of confirmed
+  subscribers in Admin > Dashboard (`GET /admin/mailing-list`, `GET /admin/mailing-list/export`, owner only). Each CSV row has its own
+  unsubscribe link, to put in any email sent to them by another tool.
+- **The server switch:** `EMAIL_SIGNUP=on|off`. On by default locally and on staging, **off on the live site** until it is set to
+  `on`; off, asking to join is refused (503) and the website hides the form, while confirming, unsubscribing and the owner's view keep
+  working. Set `SHOP_MAILING_ADDRESS` before switching it on.
+
+Nothing sends to the list yet: there is no broadcast. A later "send to the list" must use `listFooter`, send only to `confirmed`
+rows, and fit Resend's plan (100 a day and 3,000 a month on the free plan, shared with order emails), so a list of more than a few
+dozen needs a paid plan or Resend's Broadcasts/Audiences, sent in batches. The one-click `POST /mailing-list/stop` allows 120 a
+minute per sender (Gmail and Yahoo post them from a few servers); check that still holds for the list's size before a first send.
 
 ## Asking for a review
 

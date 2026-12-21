@@ -72,7 +72,7 @@ describe('admin', () => {
       .set('Authorization', staff.auth)
       .send({
         availability: 'preorder',
-        order_by_date: future(10),
+        order_by_date: future(10).slice(0, 10), // a calendar day (common/order-by-day.ts)
         release_month: '2027-01-01',
         compare_at_cents: 4500,
         is_featured: true,
@@ -182,11 +182,22 @@ describe('admin', () => {
         .set('Authorization', owner.auth)
         .send({})
         .expect(200);
-      expect(refunded.body).toEqual({ success: true, status: 'refunded', customerEmailed: true });
+      expect(refunded.body).toEqual({
+        success: true,
+        status: 'refunded',
+        customerEmailed: true,
+        amountCents: order.total_cents,
+        refundedCents: order.total_cents,
+        remainingCents: 0,
+        restocked: false, // it had shipped, so nothing goes back on sale unless staff say so
+      });
       const refundMail = paypal.calls.find((c) => c.url.includes('api.resend.com'))!.body;
       expect(refundMail.to).toEqual(['fan@example.com']);
-      expect(refundMail.subject).toBe(`Your Spin Hobby order #${order.id} has been refunded`);
+      expect(refundMail.subject).toBe(
+        `Your Spin Hobby order #${order.id} has been refunded ($${(order.total_cents / 100).toFixed(2)})`,
+      );
       expect(refundMail.html).toContain('refunded in full');
+      expect(refundMail.html).not.toContain('cancelled'); // it had shipped: refunded, not cancelled
       expect(
         paypal.calls.find((c) => c.url.includes('/captures/CAP-1/refund'))!.body.amount.value,
       ).toBe((order.total_cents / 100).toFixed(2));

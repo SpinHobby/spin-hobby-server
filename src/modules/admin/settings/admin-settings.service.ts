@@ -4,7 +4,7 @@ import { Db } from '../../../database/db.service.js';
 import { StoreService } from '../../store/store.service.js';
 import { AdminLog } from '../admin-log.service.js';
 import { sentFields } from '../dto/defined-fields.js';
-import { storefrontLayout } from './layout.js';
+import { shopperLayout } from './layout.js';
 import type { TaxRateDto } from './dto/tax-rate.dto.js';
 import type { UpdateSettingsDto } from './dto/update-settings.dto.js';
 import type { StoreSettingsRow, TaxRateRow } from '../../../database/rows.js';
@@ -64,5 +64,5 @@ export class AdminSettingsService {
 
 /** The settings with the layout always complete, so the admin screen never has to fill in defaults. */
 function withLayout(row: StoreSettingsRow) {
-  return { ...row, storefront_layout: storefrontLayout(row.storefront_layout) };
+  return { ...row, storefront_layout: shopperLayout(row.storefront_layout) };
 }

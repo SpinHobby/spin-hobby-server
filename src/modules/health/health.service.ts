@@ -7,6 +7,9 @@ import {
 } from '../../database/migrations/migration.service.js';
 import { stagingAdmin } from '../auth/staging-admin.js';
 import { explainDbError } from './db-error.js';
+import { SquareFreshnessService } from '../square-sync/square-freshness.service.js';
+import { StuckPaymentsService } from '../payments/stuck-payments.service.js';
+import { CodeUsesCheckService } from '../discounts/code-uses-check.service.js';
 import { environmentName, isEnvSet, releaseVersion } from '../../config/app.config.js';
 import {
   supabasePublishableKey,
@@ -14,6 +17,13 @@ import {
   supabaseUrl,
 } from '../../config/supabase.config.js';
 import { devLoginFlag } from '../../config/auth.config.js';
+import {
+  SHOP_FIXED_SINCE,
+  SHOP_TIME_ZONE,
+  ZONE_PROBE,
+  runtimeZoneCheck,
+  utcOffsetLabel,
+} from '../../common/shop-time.js';
 
 type Check = { ok: boolean; [key: string]: unknown };
 
@@ -28,6 +38,9 @@ const REQUIRED = [
 const OPTIONAL: Record<string, string[]> = {
   paypal: ['PAYPAL_CLIENT_ID', 'PAYPAL_CLIENT_SECRET'],
   square: ['SQUARE_ACCESS_TOKEN', 'SQUARE_APPLICATION_ID', 'SQUARE_LOCATION_ID'],
+  // Without both, every Square webhook is refused (webhooks/square-signature.ts) and in-person sales reach the website's stock
+  // only through the scheduled sync. Only whether they are set is reported, never their values.
+  squareWebhook: ['SQUARE_WEBHOOK_SIGNATURE_KEY', 'SQUARE_WEBHOOK_URL'],
   email: ['RESEND_API_KEY', 'FROM_EMAIL'],
   cashierAi: ['ANTHROPIC_API_KEY'],
   auditDrive: ['GOOGLE_SERVICE_ACCOUNT_JSON', 'AUDIT_DRIVE_FOLDER_ID'],
@@ -41,6 +54,13 @@ const TABLES = [
   'ai_usage_log',
   'store_categories',
 ];
+
+/** The database's own offset for the shop's zone at ZONE_PROBE, in minutes: its time-zone data, not the shop's rule. */
+const DATABASE_ZONE_PROBE_SQL = `select (extract(epoch from (timestamptz '${ZONE_PROBE}' at time zone '${SHOP_TIME_ZONE}')
+  - (timestamptz '${ZONE_PROBE}' at time zone 'UTC')) / 60)::int as minutes`;
+
+/** The zone-data line is information only, so a slow database gets 2 seconds for it, not the readiness checks' 12. */
+export const SHOP_TIME_PROBE_MS = 2_000;
 
 /** Gives a slow dependency 12 seconds to answer, so the health check itself can never hang. */
 async function timed<T>(fn: () => Promise<T>, ms = 12_000): Promise<T> {
@@ -62,6 +82,9 @@ export class HealthService {
   constructor(
     private readonly db: Db,
     private readonly migrations: MigrationService,
+    private readonly squareFreshness: SquareFreshnessService,
+    private readonly stuckPayments: StuckPaymentsService,
+    private readonly codeUses: CodeUsesCheckService,
   ) {}
 
   /** `npm run dev:local`: no Supabase at all; sign-in and uploads are simulated locally. */
@@ -79,6 +102,15 @@ export class HealthService {
     checks.migrations = this.migrationStatus(checks.schema);
     checks.auth = await this.auth();
     checks.storage = await this.storage();
+    checks.squareStock = checks.database.ok
+      ? await this.squareStock()
+      : { ok: false, error: 'database_unavailable' };
+    checks.payments = checks.database.ok
+      ? await this.payments()
+      : { ok: false, error: 'database_unavailable' };
+    checks.discountCodes = checks.database.ok
+      ? await this.discountCodes()
+      : { ok: false, error: 'database_unavailable' };
 
     const ok = ['config', 'database', 'schema', 'auth'].every((name) => checks[name].ok);
     return {
@@ -91,6 +123,7 @@ export class HealthService {
         environment: environmentName(),
         version: releaseVersion(),
         time: new Date().toISOString(),
+        shopTime: await this.shopTime(checks.database.ok),
       },
     };
   }
@@ -228,6 +261,80 @@ export class HealthService {
     } catch {
       return { ok: false, error: 'unreachable' };
     }
+  }
+
+  /**
+   * Is Square keeping the website's stock fresh: the scheduled sync's interval and how long ago Square's last webhook arrived. Reported
+   * for information; never fails readiness.
+   */
+  private async squareStock(): Promise<Check> {
+    try {
+      return { ...(await timed(() => this.squareFreshness.report())) };
+    } catch (error) {
+      return { ok: false, ...explainDbError(error) };
+    }
+  }
+
+  /**
+   * Charges with no answer from the payment provider for longer than they should take to settle (the buyer may have been charged with
+   * no order recorded). Reported for information; never fails readiness.
+   */
+  private async payments(): Promise<Check> {
+    try {
+      return { ...(await timed(() => this.stuckPayments.report())) };
+    } catch (error) {
+      return { ok: false, ...explainDbError(error) };
+    }
+  }
+
+  /**
+   * Discount codes whose stored count of uses differs from the orders holding them (a count left one too high by an order that crossed
+   * a deploy or rollback). How many only: the codes are hinted at in the server log, since this page is public. The answer is at most
+   * a few minutes old (CodeUsesCheckService.report), so a monitor polling this page never runs the query each time. Never fails readiness.
+   */
+  private async discountCodes(): Promise<Check> {
+    try {
+      return { ...(await timed(() => this.codeUses.report())) };
+    } catch (error) {
+      return { ok: false, ...explainDbError(error) };
+    }
+  }
+
+  /**
+   * Whether Node's and the database's own time-zone data agree with the shop's rule for Calgary in December 2026
+   * (src/common/shop-time.ts). Shop time never depends on them, so this is information only and never fails readiness: it tells the
+   * owner when a runtime still carries data from before Alberta stopped changing its clocks.
+   */
+  private async shopTime(databaseUp: boolean) {
+    const { rule, runtime: node } = runtimeZoneCheck();
+    let database: number | null = null;
+    if (databaseUp) {
+      try {
+        const row = await timed(
+          () => this.db.one<{ minutes?: number | null }>(DATABASE_ZONE_PROBE_SQL),
+          SHOP_TIME_PROBE_MS,
+        );
+        database = typeof row?.minutes === 'number' ? row.minutes : null;
+      } catch {
+        database = null;
+      }
+    }
+    const say = (who: string, minutes: number | null) =>
+      minutes === null
+        ? `${who} could not be asked.`
+        : minutes === rule
+          ? `${who} agrees (${utcOffsetLabel(minutes)}).`
+          : `${who} says ${utcOffsetLabel(minutes)}: out of date, and not used for shop time.`;
+    const tzData = process.versions.tz ?? 'unknown';
+    return {
+      summary: `Calgary time is ${utcOffsetLabel(rule)} all year since ${SHOP_FIXED_SINCE?.slice(0, 10)} (the shop's own rule). For December 2026, ${say(`Node's time-zone data (${tzData})`, node)} ${say("The database's time-zone data", database)}`,
+      rule: utcOffsetLabel(rule),
+      node: { tzData, december2026: utcOffsetLabel(node), agrees: node === rule },
+      database:
+        database === null
+          ? { december2026: null, agrees: null }
+          : { december2026: utcOffsetLabel(database), agrees: database === rule },
+    };
   }
 
   /** Which optional integrations have all their settings. */

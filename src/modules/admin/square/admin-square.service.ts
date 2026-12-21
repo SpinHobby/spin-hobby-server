@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Db } from '../../../database/db.service.js';
 import { SquareSyncService } from '../../square-sync/square-sync.service.js';
+import { SquareFreshnessService } from '../../square-sync/square-freshness.service.js';
 import { StoreService } from '../../store/store.service.js';
 import { AdminLog } from '../admin-log.service.js';
 import {
@@ -19,16 +20,18 @@ export class AdminSquareService {
     private readonly store: StoreService,
     private readonly sync: SquareSyncService,
     private readonly log: AdminLog,
+    private readonly freshness: SquareFreshnessService,
   ) {}
 
   /** A checklist for the admin sidebar and settings screen. */
   async readiness() {
-    const [catalog, settings] = await Promise.all([
+    const [catalog, settings, freshness] = await Promise.all([
       // Only items that came from Square count: sample and hand-entered products carry a timestamp too, but nothing was synced.
       this.db.one<{ synced_at: string | null }>(
         "select max(synced_at) as synced_at from public.catalog_products where source = 'square'",
       ),
       this.store.settings(),
+      this.freshness.report(),
     ]);
     return {
       appAndLocationConnected: Boolean(squareAccessToken() && squareLocationId()),
@@ -40,6 +43,11 @@ export class AdminSquareService {
       threeDSecureEnabled: true,
       activeProvider: settings.payment_provider,
       lastSyncAt: catalog?.synced_at ?? null,
+      /** The scheduled sync's interval in minutes (0 = only when asked), and when Square's last webhook arrived. */
+      syncIntervalMinutes: freshness.syncIntervalMinutes,
+      lastWebhookAt: freshness.lastWebhookAt,
+      lastWebhookAgeMinutes: freshness.lastWebhookAgeMinutes,
+      ...(freshness.warning ? { stockWarning: freshness.warning } : {}),
     };
   }
 

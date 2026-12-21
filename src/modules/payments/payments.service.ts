@@ -1,11 +1,18 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import type { AppUser } from '../auth/auth.service.js';
 import type { QuoteInput } from '../orders/quote.service.js';
-import { AppError } from '../../common/errors.js';
+import { AppError, errorText } from '../../common/errors.js';
 import { Db } from '../../database/db.service.js';
 import type { OrderItemRow, OrderRow } from '../../database/rows.js';
-import { OrdersService, type OrderDetails } from '../orders/orders.service.js';
+import {
+  OrdersService,
+  type ChargeAtProvider,
+  type OrderDetails,
+} from '../orders/orders.service.js';
 import { PayPalClient } from '../../integrations/paypal/paypal.client.js';
+import { paypalCaptureRefused, paypalResultRefused } from './paypal-refusal.js';
+import { PaymentRecoveryService } from './payment-recovery.service.js';
+import { SquareOrderCloser } from './square-order-closer.service.js';
 import { isManualId } from '../catalog/manual-id.js';
 import { SAMPLE_PREFIX } from '../sample/catalog.js';
 import {
@@ -14,6 +21,14 @@ import {
 } from '../../integrations/square/square-http.client.js';
 import { squareLocationId } from '../../config/square.config.js';
 import { testPaymentsActive } from './test-payments.js';
+import { AnalyticsService } from '../analytics/analytics.service.js';
+import { ProviderTimeoutError } from '../../integrations/provider-fetch.js';
+import { squareListSettledMs } from '../../config/payments.config.js';
+import { squareRefusedForCertain } from './square-answers.js';
+import { CHARGE_UNSURE, UNSURE_SINCE, everyAttemptRefused } from '../orders/unsure-charge.js';
+import { OWN_CHECKING_MESSAGE } from '../orders/own-hold.js';
+import { orderHoldMinutes } from '../../config/orders.config.js';
+import type { VisitSource } from '../analytics/source.js';
 
 export interface PaymentStarted {
   orderId: number;
@@ -23,6 +38,8 @@ export interface PaymentStarted {
   amountCents?: number;
   currency?: 'CAD';
   idempotencyKey?: string;
+  /** The proof that this checkout is the tab's own, sent back with the next quote and checkout (orders/own-hold.ts). */
+  holdToken: string;
 }
 export interface PaymentResult {
   orderId: number;
@@ -39,23 +56,92 @@ const alreadyPaid = (order: Pick<OrderRow, 'status'>) =>
 export const squareDeclined = (error: unknown) =>
   error instanceof SquareRequestError && error.category === 'PAYMENT_METHOD_ERROR';
 
+/**
+ * The charge ran out of time, so whether money moved is not known yet: the order keeps its hold, and PaymentRecoveryService asks the
+ * provider within minutes, recording the payment (the buyer's receipt goes out) or letting the order go.
+ */
+const unconfirmed = (provider: 'Square' | 'PayPal') =>
+  new AppError(
+    `We couldn't confirm your payment in time. Please don't pay again yet: we're checking with ${provider} and will email your receipt if it went through. If it didn't, the item is released within a few minutes.`,
+    504,
+    'PAYMENT_UNCONFIRMED',
+  );
+
+/**
+ * The order's charge has been unsure (CHARGE_UNSURE) for longer than the hold ($2 minutes since its earliest unanswered attempt).
+ * Before the unsure-charge rule the hold cancelled such an order, so no new attempt could reach the provider after it; it now stays
+ * pending, and a new attempt days later would rely on the provider still remembering the payment key. It is refused instead, and
+ * left to the payment check (or a person) to settle.
+ */
+const UNSURE_PAST_THE_HOLD = `select 1 from public.orders o
+  where o.id = $1 and ${CHARGE_UNSURE} and ${UNSURE_SINCE} < now() - make_interval(mins => $2::int)`;
+
 /** Talks to PayPal and Square on behalf of an order; OrdersService records what happened. */
 @Injectable()
 export class PaymentsService {
+  private readonly logger = new Logger(PaymentsService.name);
+
   constructor(
     private readonly db: Db,
     private readonly orders: OrdersService,
     private readonly paypal: PayPalClient,
     private readonly square: SquareHttpClient,
+    private readonly analytics: AnalyticsService,
+    private readonly recovery: PaymentRecoveryService,
+    private readonly squareOrders: SquareOrderCloser,
   ) {}
 
-  /** Creates the order (holding its stock) and prepares it for the store's active provider. */
+  /**
+   * For a retry whose stock no longer fits (OrdersService.assertCapturable): does the provider already hold this order's money?
+   * Square's payment list can lag behind a charge it is still working on (an attempt that timed out moments ago), so its "no payment"
+   * is only taken as certain once the attempt is squareListSettledMs() old (payments.config.ts), or when Square refused that attempt
+   * for certain, it and every earlier attempt of the order (noteAnsweredFailure, squareRefusedForCertain, everyAttemptRefused); before
+   * that the order keeps its hold. PayPal's answer is a lookup of the order itself, not a list.
+   */
+  private askProvider(order: OrderRow) {
+    return async (): Promise<ChargeAtProvider> => {
+      const answer = await this.recovery.chargeAtProvider(order);
+      if (answer !== 'none' || order.provider !== 'square') return answer;
+      const meta = order.provider_metadata ?? {};
+      const startedAt = meta.capture_started_at;
+      if (everyAttemptRefused(meta)) return 'none';
+      const age = Date.now() - new Date(String(startedAt)).getTime();
+      return age >= squareListSettledMs() ? 'none' : 'unknown';
+    };
+  }
+
+  /** Refuses a new attempt to charge an order whose charge has been unsure for longer than the hold (UNSURE_PAST_THE_HOLD). */
+  private async refuseLongUnsure(order: OrderRow) {
+    if (await this.db.one(UNSURE_PAST_THE_HOLD, [order.id, orderHoldMinutes()]))
+      throw new AppError(OWN_CHECKING_MESSAGE, 504, 'PAYMENT_UNCONFIRMED');
+  }
+
+  /**
+   * PayPal definitely refused the capture (a declined funding source, a refused transaction, a capture DECLINED or FAILED, an order it
+   * never completed): no money moved, so the order is cancelled at once, its item and code use are freed, and the buyer can pay again
+   * (a new checkout). Never for an unknown outcome (a timeout, a network error, a 5xx): that order keeps its hold for the payment check.
+   */
+  private async refusedByPayPal(orderId: number, data: Record<string, unknown>): Promise<never> {
+    await this.orders.releaseFailedCapture(orderId, data);
+    throw new AppError(
+      'PayPal declined this payment. You have not been charged. You can try again with another card or another way to pay.',
+      402,
+      'PAYMENT_DECLINED',
+    );
+  }
+
+  /**
+   * Creates the order (holding its stock) and prepares it for the store's active provider. `source` is where the shopper's
+   * visit came from (the website sends it unless the browser asks not to be tracked), kept for the owner's source report.
+   */
   async start(
     input: QuoteInput,
     details: OrderDetails,
     user: AppUser | null,
+    source: VisitSource | null = null,
+    holdToken: string | null = null,
   ): Promise<PaymentStarted> {
-    const created = await this.orders.createFromQuote(input, details, user);
+    const created = await this.orders.createFromQuote(input, details, user, holdToken);
     if ('changed' in created) {
       throw new AppError(
         'Your cart changed. Review the updated quote before checking out.',
@@ -65,6 +151,12 @@ export class PaymentsService {
       );
     }
     const { order, quote } = created;
+    const proof = { holdToken: created.holdToken };
+    // measurement only: a failure to save the source must never stop a shopper paying
+    if (source)
+      await this.analytics.recordOrderSource(order.id, source).catch((e: Error) => {
+        this.logger.warn(`Could not save order ${order.id}'s visit source: ${e.message}`);
+      });
     // a local copy with no payment keys: the order waits for a test payment instead of PayPal or Square
     if (testPaymentsActive(order.provider))
       return {
@@ -72,15 +164,17 @@ export class PaymentsService {
         provider: 'test',
         amountCents: quote.totalCents,
         currency: 'CAD',
+        ...proof,
       };
     if (order.provider === 'paypal') {
       try {
         const paypalOrderId = await this.paypal.createOrder(order.id, quote.totalCents);
-        await this.db.exec('update public.orders set provider_metadata = $2 where id = $1', [
-          order.id,
-          JSON.stringify({ paypal_order_id: paypalOrderId }),
-        ]);
-        return { orderId: order.id, provider: 'paypal', paypalOrderId };
+        // added to what the order holds already (the hash of its proof), never in place of it
+        await this.db.exec(
+          'update public.orders set provider_metadata = provider_metadata || $2::jsonb where id = $1',
+          [order.id, JSON.stringify({ paypal_order_id: paypalOrderId })],
+        );
+        return { orderId: order.id, provider: 'paypal', paypalOrderId, ...proof };
       } catch (error) {
         await this.db.exec("update public.orders set status = 'cancelled' where id = $1", [
           order.id,
@@ -94,6 +188,7 @@ export class PaymentsService {
       amountCents: quote.totalCents,
       currency: 'CAD',
       idempotencyKey: `spin-hobby-${order.id}`,
+      ...proof,
     };
   }
 
@@ -104,11 +199,22 @@ export class PaymentsService {
     );
     if (!order) throw new AppError('Checkout order not found.', 404);
     if (alreadyPaid(order)) return { orderId: order.id, status: order.status };
-    await this.orders.assertCapturable(order);
+    await this.refuseLongUnsure(order);
+    await this.orders.assertCapturable(order, this.askProvider(order));
     await this.orders.beginCapture(order.id);
 
     // PayPal-Request-Id spin-hobby-capture-{orderId}: a retried capture returns the first one, never a second charge.
-    const result = await this.paypal.capture(paypalOrderId, order.id);
+    let result;
+    try {
+      result = await this.paypal.capture(paypalOrderId, order.id);
+    } catch (error) {
+      if (error instanceof ProviderTimeoutError) throw unconfirmed('PayPal');
+      const issue = paypalCaptureRefused(error);
+      if (issue) await this.refusedByPayPal(order.id, { paypal_issue: issue });
+      throw error;
+    }
+    const refused = paypalResultRefused(result);
+    if (refused) await this.refusedByPayPal(order.id, { paypal_status: refused });
     if (result.status !== 'COMPLETED')
       throw new AppError('PayPal did not complete this payment.', 402);
     const captureId = result.purchase_units?.[0]?.payments?.captures?.[0]?.id;
@@ -137,7 +243,8 @@ export class PaymentsService {
     );
     if (!order) throw new AppError('Checkout order not found.', 404);
     if (alreadyPaid(order)) return { orderId: order.id, status: order.status };
-    await this.orders.assertCapturable(order);
+    await this.refuseLongUnsure(order);
+    await this.orders.assertCapturable(order, this.askProvider(order));
 
     // Square's order comes first, before the charge is marked as started: if this call fails, no payment was asked for by this
     // request, so the order is freed and the buyer can simply check out again; unless another request for the same order (a double
@@ -149,7 +256,7 @@ export class PaymentsService {
       await this.orders.releaseBeforeCapture(order.id, { reason: 'square_order_failed' });
       throw error;
     }
-    await this.orders.beginCapture(order.id);
+    const startedAt = await this.orders.beginCapture(order.id);
     // Double charges are impossible because one order has exactly one payment key, spin-hobby-payment-{orderId}, whatever happens:
     //  - a retry of the same order (a double click, a timeout tried again) returns Square's first answer instead of charging again;
     //  - a declined order is cancelled below, so trying again means a new checkout, a new order and so a new key; the old order can
@@ -173,11 +280,23 @@ export class PaymentsService {
         key,
       );
     } catch (error) {
-      if (!squareDeclined(error)) throw error;
+      if (error instanceof ProviderTimeoutError) throw unconfirmed('Square');
+      if (!squareDeclined(error)) {
+        // Square refused this attempt for certain (a final 4xx): no payment was made by it. A 5xx, a conflict (409), a rate limit
+        // (429) or a lost connection proves nothing, so the order keeps the full wait before an empty payment list is believed.
+        if (squareRefusedForCertain(error))
+          await this.orders.noteAnsweredFailure(order.id, startedAt).catch((e: unknown) => {
+            this.logger.warn(`Order #${order.id}: could not note Square's answer: ${errorText(e)}`);
+          });
+        throw error;
+      }
       const declined = error as SquareRequestError;
-      await this.orders.releaseFailedCapture(order.id, {
-        square_code: declined.squareCode ?? null,
-      });
+      if (
+        await this.orders.releaseFailedCapture(order.id, {
+          square_code: declined.squareCode ?? null,
+        })
+      )
+        this.squareOrders.closeLater(order.id);
       // Square's own text ("Authorization error: 'GENERIC_DECLINE'") is for the logs, not the shopper
       throw new AppError(
         'Your card was declined. You have not been charged. You can try again or use another card.',
@@ -188,8 +307,11 @@ export class PaymentsService {
     const paymentStatus = payment.payment?.status;
     if (paymentStatus !== 'COMPLETED') {
       // FAILED or CANCELED is final (no money moved); APPROVED or PENDING may still complete, so that order is left as it is
-      if (paymentStatus === 'FAILED' || paymentStatus === 'CANCELED')
-        await this.orders.releaseFailedCapture(order.id, { square_status: paymentStatus });
+      if (
+        (paymentStatus === 'FAILED' || paymentStatus === 'CANCELED') &&
+        (await this.orders.releaseFailedCapture(order.id, { square_status: paymentStatus }))
+      )
+        this.squareOrders.closeLater(order.id);
       throw new AppError('Square did not complete this payment.', 402);
     }
     const { status } = await this.orders.markPaid(
@@ -212,7 +334,8 @@ export class PaymentsService {
     );
     if (!order || !testPaymentsActive(order.provider)) throw new AppError('Route not found.', 404);
     if (alreadyPaid(order)) return { orderId: order.id, status: order.status };
-    await this.orders.assertCapturable(order);
+    // no money ever moves for a test payment, so an earlier attempt holds none
+    await this.orders.assertCapturable(order, () => Promise.resolve('none'));
     await this.orders.beginCapture(order.id);
     const { status } = await this.orders.markPaid(order.id, `test-${order.id}`, null, {
       test: true,

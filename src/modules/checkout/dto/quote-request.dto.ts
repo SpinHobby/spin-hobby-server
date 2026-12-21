@@ -3,6 +3,8 @@ import { Rule } from '../../../common/validation/decorators.js';
 import { positiveInteger, stringValue } from '../../../common/validation/rules.js';
 import type { QuoteInput } from '../../orders/quote.service.js';
 import { normalizePostal } from '../../shipping/shipping-math.js';
+import { deliveryMethod, type DeliveryMethod } from '../../orders/delivery.js';
+import { holdToken } from '../../orders/own-hold.js';
 
 export const MAX_CART_LINES = 40;
 export const MAX_LINE_QUANTITY = 99;
@@ -72,6 +74,7 @@ export function cartRequest(value: unknown): QuoteInput {
     province: shipToProvince(cart.province),
     discountCode: discountCode(cart.discountCode),
     ...shippingTo(cart),
+    delivery: deliveryMethod(cart.delivery),
   };
 }
 
@@ -125,4 +128,18 @@ export class QuoteRequestDto implements QuoteInput {
   /** The courier option picked from a quote (its id), optional. */
   @Rule((v) => optionalShort(v, 80))
   shippingOption: string | null = null;
+
+  /**
+   * `ship` (the default) or `pickup`: collected in Calgary, free, taxed as a sale in Alberta whatever country and province are sent.
+   * Refused (400 `PICKUP_UNAVAILABLE`) while the server doesn't offer pickup, or for a cart with a pre-order.
+   */
+  @Rule(deliveryMethod)
+  delivery: DeliveryMethod = 'ship';
+
+  /**
+   * The `holdToken` an earlier `POST /checkout/intent` of this tab returned (optional). Proves that checkout is the buyer's own, so
+   * while unpaid it doesn't hold its items against them. Anything else is ignored.
+   */
+  @Rule(holdToken)
+  holdToken: string | null = null;
 }

@@ -1,3 +1,4 @@
+import { SHOP_TIME_ZONE, shopInstantSql } from '../../../common/shop-time.js';
 import { Injectable } from '@nestjs/common';
 import { AppError, notFound } from '../../../common/errors.js';
 import { auditDriveFolderId } from '../../../config/google.config.js';
@@ -12,8 +13,6 @@ import { atLeast, rolesFrom } from '../../auth/roles.js';
 
 /** Roles that need the owner's say-so for Audit (staff and up, below owner, who always has it). */
 const STAFF_BELOW_OWNER = rolesFrom('staff').filter((r) => !atLeast(r, 'owner'));
-/** The shop's time zone: a "day" in the sales report starts and ends at midnight here. */
-const SHOP_TIME_ZONE = 'America/Toronto';
 /** The longest period one report covers. */
 const MAX_DAYS = 400;
 /** How far up the folder tree a file is looked for before it counts as outside the audit folder. */
@@ -89,15 +88,15 @@ export class AdminAuditService {
     const days = (Date.parse(to) - Date.parse(from)) / 86_400_000;
     if (days < 0) throw new AppError('The period ends before it starts.');
     if (days > MAX_DAYS) throw new AppError(`Choose a period of at most ${MAX_DAYS} days.`);
-    const range = [from, to, SHOP_TIME_ZONE];
+    const range = [from, to];
     const orders = await this.db.many<SalesOrder>(
       `select o.id, o.paid_at, o.status, o.provider, o.subtotal_cents, o.discount_cents, o.shipping_cents, o.tax_cents, o.total_cents,
               o.shipping_address->>'country' as country, upper(o.shipping_address->>'province') as province, o.billing_email,
               coalesce((select sum((e.data->>'amount_cents')::int) from public.order_events e
                          where e.order_id = o.id and e.event_type = 'refunded'), 0)::int as refunded_cents
          from public.orders o
-        where o.paid_at >= ($1::date::timestamp at time zone $3)
-          and o.paid_at < (($2::date + 1)::timestamp at time zone $3)
+        where o.paid_at >= ${shopInstantSql('$1::date::timestamp')}
+          and o.paid_at < ${shopInstantSql('($2::date + 1)::timestamp')}
         order by o.paid_at, o.id`,
       range,
     );
@@ -109,8 +108,8 @@ export class AdminAuditService {
       `select e.order_id, e.created_at, coalesce((e.data->>'amount_cents')::int, 0) as amount_cents
          from public.order_events e
         where e.event_type = 'refunded'
-          and e.created_at >= ($1::date::timestamp at time zone $3)
-          and e.created_at < (($2::date + 1)::timestamp at time zone $3)
+          and e.created_at >= ${shopInstantSql('$1::date::timestamp')}
+          and e.created_at < ${shopInstantSql('($2::date + 1)::timestamp')}
         order by e.created_at`,
       range,
     );

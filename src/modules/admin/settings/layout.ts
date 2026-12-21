@@ -1,4 +1,6 @@
 import { AppError } from '../../../common/errors.js';
+import { findsBlocksEnabled } from '../../../config/app.config.js';
+import { announcement, type Announcement } from './announcement.js';
 
 /** The homepage's blocks, top to bottom by default. `shop` is the product grid, which is never hidden. */
 export const LAYOUT_SECTIONS = [
@@ -8,12 +10,17 @@ export const LAYOUT_SECTIONS = [
   'lists',
   'series',
   'recent',
+  'fresh',
+  'under35',
   'shop',
   'sold',
   'about',
   'events',
 ] as const;
 export type LayoutSection = (typeof LAYOUT_SECTIONS)[number];
+
+/** Blocks added after the first release: left out of every answer unless FINDS_BLOCKS=on (see shopperLayout). Same order as the website's default. */
+const NEW_SECTIONS: readonly LayoutSection[] = ['fresh', 'under35'];
 
 const VIEWS = ['grid', 'compact', 'list'] as const;
 const COLUMNS = ['auto', 3, 4, 5, 6] as const;
@@ -40,6 +47,8 @@ export interface StorefrontLayout {
   announcementBar: boolean;
   /** The header logo: the original badge picture, or a clean wordmark (the mascot and "Spin Hobby" in the heading font). */
   logo: (typeof LOGOS)[number];
+  /** The owner's own message for the top bar, with its dates and an optional countdown (announcement.ts); null: none. */
+  announcement: Announcement | null;
 }
 
 export const DEFAULT_LAYOUT: StorefrontLayout = {
@@ -51,6 +60,7 @@ export const DEFAULT_LAYOUT: StorefrontLayout = {
   width: 'standard',
   announcementBar: true,
   logo: 'badge',
+  announcement: null,
 };
 
 function pick<T>(field: string, allowed: readonly T[], value: unknown, fallback: T): T {
@@ -94,5 +104,38 @@ export function storefrontLayout(value: unknown): StorefrontLayout {
     width: pick('width', WIDTHS, v.width, DEFAULT_LAYOUT.width),
     announcementBar: v.announcementBar ?? DEFAULT_LAYOUT.announcementBar,
     logo: pick('logo', LOGOS, v.logo, DEFAULT_LAYOUT.logo),
+    announcement: announcement(v.announcement),
   };
+}
+
+/**
+ * The layout as the website is sent it. While FINDS_BLOCKS is off the newer blocks are left out, so the answer is what it was before
+ * they existed (a website that doesn't know them can't trip over them); a layout that was saved with them keeps them in the database.
+ * Saving goes through storefrontLayout() above, which always accepts them.
+ */
+export function shopperLayout(value: unknown): StorefrontLayout {
+  const layout = storedLayout(value);
+  if (findsBlocksEnabled()) return layout;
+  return { ...layout, sections: layout.sections.filter((s) => !NEW_SECTIONS.includes(s.id)) };
+}
+
+/**
+ * The stored layout, read back. An announcement saved under older rules that a later release refuses is dropped (no message, the
+ * free-shipping line shows) rather than failing the whole answer, which would stop the storefront loading. Anything else wrong
+ * still throws, as before.
+ */
+function storedLayout(value: unknown): StorefrontLayout {
+  try {
+    return storefrontLayout(value);
+  } catch (error) {
+    const v = value as Record<string, unknown> | null;
+    if (
+      !(error instanceof AppError) ||
+      typeof v !== 'object' ||
+      v === null ||
+      v.announcement == null
+    )
+      throw error;
+    return storefrontLayout({ ...v, announcement: null });
+  }
 }

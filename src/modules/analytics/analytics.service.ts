@@ -1,14 +1,73 @@
+import { shopWallSql } from '../../common/shop-time.js';
 import { Injectable, Logger } from '@nestjs/common';
 import { AppError } from '../../common/errors.js';
 import { reportError } from '../../integrations/sentry/sentry.js';
 import { Db } from '../../database/db.service.js';
+import { REFUNDED_CENTS_SQL } from '../admin/orders/order-refunds.service.js';
+import type { CspViolation } from './csp-report.js';
+import { UNKNOWN_SOURCE, type VisitSource } from './source.js';
 
-const SHOP_TIME_ZONE = 'America/Toronto';
 export const EVENTS = ['visit', 'product_view', 'add_to_cart', 'checkout_view'] as const;
-export type AnalyticsEvent = (typeof EVENTS)[number];
-/** Steps whose count is also kept per product. */
-const PER_PRODUCT = new Set<AnalyticsEvent>(['product_view', 'add_to_cart']);
+/** The shopping steps in the dashboard's funnel. */
+export type FunnelEvent = (typeof EVENTS)[number];
+/** Counted for the Finds and Faces pages; stored like the funnel steps but not part of the funnel summary. */
+export const FINDS_EVENTS = [
+  'face_pick',
+  'corner_view',
+  'toast_cart_click',
+  'reach_add',
+  'follow_submit',
+  'sold_open',
+  'home_click_fresh',
+  'home_click_under35',
+  'home_click_faces',
+  'sold_similar_click',
+] as const;
+/** Every name the server counts. Anything else is dropped, so a newer or older website never costs a batch its known steps. */
+export const ACCEPTED_EVENTS: readonly string[] = [...EVENTS, ...FINDS_EVENTS];
+export type AnalyticsEvent = FunnelEvent | (typeof FINDS_EVENTS)[number];
+/**
+ * Steps whose count is also kept per product. The top-products list reads only views and carts, so the extra rows do not change it;
+ * they let the owner see which add-on and "sold, similar" items get clicked.
+ */
+const PER_PRODUCT = new Set<AnalyticsEvent>([
+  'product_view',
+  'add_to_cart',
+  'reach_add',
+  'sold_similar_click',
+]);
 const SALE_STATUSES = ['paid', 'preorder_reserved', 'fulfilled', 'shipped', 'refunded'];
+
+interface SourceKey {
+  source: string;
+  medium: string;
+  campaign: string;
+  landing: string;
+}
+/** One line of the source report: the funnel steps, then paid orders and their revenue in whole cents. */
+export interface SourceRow extends Partial<SourceKey> {
+  visits: number;
+  productViews: number;
+  addToCarts: number;
+  checkouts: number;
+  orders: number;
+  revenueCents: number;
+}
+const STEP_FIELDS: Record<FunnelEvent, 'visits' | 'productViews' | 'addToCarts' | 'checkouts'> = {
+  visit: 'visits',
+  product_view: 'productViews',
+  add_to_cart: 'addToCarts',
+  checkout_view: 'checkouts',
+};
+const emptyRow = (label: Partial<SourceKey>): SourceRow => ({
+  ...label,
+  visits: 0,
+  productViews: 0,
+  addToCarts: 0,
+  checkouts: 0,
+  orders: 0,
+  revenueCents: 0,
+});
 
 /** An error a shopper's browser ran into, sent by the website (truncated, never with personal data). */
 export interface ClientErrorReport {
@@ -25,19 +84,135 @@ export interface ClientErrorReport {
 @Injectable()
 export class AnalyticsService {
   private readonly logger = new Logger('ClientError');
+  private readonly cspLogger = new Logger('CSP');
 
   constructor(private readonly db: Db) {}
 
-  /** Adds one to each step (with its product, where it has one) for today, in shop time. */
-  async record(events: { name: AnalyticsEvent; productId: string | null }[]) {
+  /**
+   * Adds one to each step (with its product, where it has one) for today, in shop time. The funnel steps are also counted under
+   * the visit's source ('unknown' when the website sent none), for the owner's "Where sales come from" report.
+   */
+  async record(
+    events: { name: AnalyticsEvent; productId: string | null }[],
+    source: VisitSource | null = null,
+  ) {
     for (const e of events) {
       await this.db.exec(
         `insert into public.analytics_daily (day, event, product_id, count)
-         values ((now() at time zone '${SHOP_TIME_ZONE}')::date, $1, $2, 1)
+         values (${shopWallSql('now()')}::date, $1, $2, 1)
          on conflict (day, event, product_id) do update set count = public.analytics_daily.count + 1`,
         [e.name, PER_PRODUCT.has(e.name) ? (e.productId ?? '') : ''],
       );
+      if (!(EVENTS as readonly string[]).includes(e.name)) continue;
+      await this.db.exec(
+        `insert into public.analytics_sources_daily (day, event, source, medium, campaign, landing, count)
+         values (${shopWallSql('now()')}::date, $1, $2, $3, $4, $5, 1)
+         on conflict (day, event, source, medium, campaign, landing)
+         do update set count = public.analytics_sources_daily.count + 1`,
+        [
+          e.name,
+          source?.source ?? UNKNOWN_SOURCE,
+          source?.medium ?? '',
+          source?.campaign ?? '',
+          source?.landing ?? '',
+        ],
+      );
     }
+  }
+
+  /** Saves where the visit that created an order came from (once; a second call for the same order changes nothing). */
+  async recordOrderSource(orderId: number, source: VisitSource) {
+    await this.db.exec(
+      `insert into public.order_sources (order_id, source, medium, campaign, landing)
+       values ($1, $2, $3, $4, $5) on conflict (order_id) do nothing`,
+      [orderId, source.source, source.medium, source.campaign, source.landing],
+    );
+  }
+
+  /**
+   * The owner's "Where sales come from": over the last `days`, the funnel steps, paid orders and revenue (whole cents) per source,
+   * per campaign (source, medium and campaign, where a link carried one) and per kind of landing page. Revenue is what paid orders
+   * kept: each order's total less what has been refunded on it (the admin's own refund totals, REFUNDED_CENTS_SQL), so an order
+   * refunded in full adds nothing and one refunded in part adds the rest; paid orders include those refunded later, as on the dashboard. Orders and steps without a
+   * source are listed under 'unknown'. Like summary(), paid orders count only from the first day sources were counted
+   * (`countingFrom`), so orders paid before the website sent sources don't all pile up under 'unknown'.
+   */
+  async sourceReport(days: number) {
+    if (!Number.isInteger(days) || days < 1 || days > 365)
+      throw new AppError('days must be from 1 to 365.');
+    const today = `${shopWallSql('now()')}::date`;
+    const since = `${today} - ${days - 1}`;
+    const counting = `(select min(day) from public.analytics_sources_daily)`;
+    const [window, steps, orders] = await Promise.all([
+      this.db.one<{ from: string; to: string; counting_from: string | null }>(
+        `select (${since})::text as "from", ${today}::text as "to", ${counting}::text as counting_from`,
+      ),
+      this.db.many<SourceKey & { event: string; count: number }>(
+        `select source, medium, campaign, landing, event, sum(count)::int as count
+           from public.analytics_sources_daily where day >= ${since}
+          group by source, medium, campaign, landing, event`,
+      ),
+      this.db.many<SourceKey & { orders: number; revenue_cents: number }>(
+        `select coalesce(s.source, '${UNKNOWN_SOURCE}') as source, coalesce(s.medium, '') as medium,
+                coalesce(s.campaign, '') as campaign, coalesce(s.landing, '') as landing,
+                count(*)::int as orders,
+                coalesce(sum(greatest(o.total_cents - ${REFUNDED_CENTS_SQL}, 0)) filter (where o.status::text <> 'refunded'), 0)::int as revenue_cents
+           from public.orders o left join public.order_sources s on s.order_id = o.id
+          where o.paid_at is not null and o.status::text = any($1::text[])
+            and ${shopWallSql('o.paid_at')}::date >= ${since}
+            and ${shopWallSql('o.paid_at')}::date >= coalesce(${counting}, ${since})
+          group by 1, 2, 3, 4`,
+        [SALE_STATUSES],
+      ),
+    ]);
+    const bySource = new Map<string, SourceRow>();
+    const byCampaign = new Map<string, SourceRow>();
+    const byLanding = new Map<string, SourceRow>();
+    const totals = emptyRow({});
+    const add = (map: Map<string, SourceRow>, key: string, label: Partial<SourceKey>) => {
+      let row = map.get(key);
+      if (!row) map.set(key, (row = emptyRow(label)));
+      return row;
+    };
+    const rowsFor = (k: SourceKey) => [
+      totals,
+      add(bySource, k.source, { source: k.source }),
+      ...(k.medium || k.campaign
+        ? [
+            add(byCampaign, `${k.source}|${k.medium}|${k.campaign}`, {
+              source: k.source,
+              medium: k.medium,
+              campaign: k.campaign,
+            }),
+          ]
+        : []),
+      ...(k.landing ? [add(byLanding, k.landing, { landing: k.landing })] : []),
+    ];
+    for (const s of steps) {
+      const step = STEP_FIELDS[s.event as FunnelEvent];
+      if (step) for (const row of rowsFor(s)) row[step] += s.count;
+    }
+    for (const o of orders) {
+      for (const row of rowsFor(o)) {
+        row.orders += o.orders;
+        row.revenueCents += o.revenue_cents;
+      }
+    }
+    const sorted = (map: Map<string, SourceRow>) =>
+      [...map.values()].sort(
+        (a, b) => b.revenueCents - a.revenueCents || b.orders - a.orders || b.visits - a.visits,
+      );
+    return {
+      days,
+      from: window!.from,
+      to: window!.to,
+      /** The first day sources were counted (null before any): paid orders before it are left out. */
+      countingFrom: window!.counting_from,
+      totals,
+      bySource: sorted(bySource),
+      byCampaign: sorted(byCampaign),
+      byLanding: sorted(byLanding),
+    };
   }
 
   clientError(report: ClientErrorReport) {
@@ -51,24 +226,35 @@ export class AnalyticsService {
   }
 
   /**
+   * Content-Security-Policy violations the website's visitors' browsers reported, one log line each ("CSP" in the server's logs),
+   * so the owner can see what the policy would block before it is enforced. Not sent to Sentry: a stray report is not an error.
+   */
+  cspViolations(violations: CspViolation[]) {
+    for (const v of violations)
+      this.cspLogger.warn(
+        `${v.reportOnly ? 'would block' : 'blocked'} ${v.directive} ${v.blocked} on ${v.page}${v.source ? ` (from ${v.source})` : ''}`,
+      );
+  }
+
+  /**
    * The last `days` days: totals per step with paid orders, each day's numbers, and the most viewed products. Paid orders count
    * from the first day steps were counted (no earlier), so a new shop's funnel doesn't show more orders than checkouts.
    */
   async summary(days: number) {
     if (!Number.isInteger(days) || days < 1 || days > 365)
       throw new AppError('days must be from 1 to 365.');
-    const since = `(now() at time zone '${SHOP_TIME_ZONE}')::date - ${days - 1}`;
+    const since = `${shopWallSql('now()')}::date - ${days - 1}`;
     const [steps, orders, top] = await Promise.all([
-      this.db.many<{ day: string; event: AnalyticsEvent; count: number }>(
+      this.db.many<{ day: string; event: string; count: number }>(
         `select day::text as day, event, sum(count)::int as count from public.analytics_daily
           where day >= ${since} group by day, event order by day`,
       ),
       this.db.many<{ day: string; count: number }>(
-        `select (paid_at at time zone '${SHOP_TIME_ZONE}')::date::text as day, count(*)::int as count from public.orders
+        `select ${shopWallSql('paid_at')}::date::text as day, count(*)::int as count from public.orders
           where paid_at is not null and status::text = any($1::text[])
-            and (paid_at at time zone '${SHOP_TIME_ZONE}')::date >= ${since}
+            and ${shopWallSql('paid_at')}::date >= ${since}
             -- only from the first day steps were counted, so the funnel compares like with like
-            and (paid_at at time zone '${SHOP_TIME_ZONE}')::date >= coalesce((select min(day) from public.analytics_daily), ${since})
+            and ${shopWallSql('paid_at')}::date >= coalesce((select min(day) from public.analytics_daily), ${since})
           group by 1 order by 1`,
         [SALE_STATUSES],
       ),
@@ -84,11 +270,11 @@ export class AnalyticsService {
       ),
     ]);
     const totals = Object.fromEntries(EVENTS.map((e) => [e, 0])) as Record<
-      AnalyticsEvent | 'paid',
+      FunnelEvent | 'paid',
       number
     >;
     totals.paid = 0;
-    const byDay = new Map<string, Record<AnalyticsEvent | 'paid', number>>();
+    const byDay = new Map<string, Record<FunnelEvent | 'paid', number>>();
     const dayRow = (day: string) => {
       let row = byDay.get(day);
       if (!row) {
@@ -98,8 +284,9 @@ export class AnalyticsService {
       return row;
     };
     for (const s of steps) {
-      totals[s.event] += s.count;
-      dayRow(s.day)[s.event] += s.count;
+      if (!(EVENTS as readonly string[]).includes(s.event)) continue; // Finds and Faces counts are not in the funnel
+      totals[s.event as FunnelEvent] += s.count;
+      dayRow(s.day)[s.event as FunnelEvent] += s.count;
     }
     for (const o of orders) {
       totals.paid += o.count;

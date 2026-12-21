@@ -15,6 +15,30 @@ export const IMAGE_TYPES: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
 };
+/**
+ * True only for an address our own upload can produce: a file in our storage bucket (production) or in the local uploads folder
+ * (development). The host is checked, not only the path, so an address on someone else's site never passes.
+ */
+export function isOurStorageUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  if (!storagePathFromUrl(value)) return false;
+  const base = supabaseUrl();
+  if (base && url.origin === new URL(base).origin) {
+    return url.pathname.startsWith(`/storage/v1/object/public/${IMAGE_BUCKET}/`);
+  }
+  if (isProduction() || !url.pathname.startsWith('/uploads/')) return false;
+  const api = publicApiUrl();
+  const hosts = new Set(['localhost', '127.0.0.1', '[::1]']);
+  if (api) hosts.add(new URL(api).hostname);
+  return hosts.has(url.hostname);
+}
+
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 /**

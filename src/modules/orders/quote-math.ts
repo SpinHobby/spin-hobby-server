@@ -1,3 +1,4 @@
+import { orderByPassed } from '../../common/order-by.js';
 import type {
   CatalogProductRow,
   CatalogVariationRow,
@@ -43,7 +44,8 @@ export function priceCartLine(
   const name = v.product_name;
   const warnings: QuoteWarning[] = [];
   const preorder = v.availability === 'preorder' || v.availability === 'backorder';
-  const closed = preorder && v.order_by_date && new Date(v.order_by_date).getTime() < now;
+  // open until the end of its order-by day in shop time (common/order-by.ts), as the storefront's countdown says
+  const closed = preorder && orderByPassed(v.order_by_date, now);
 
   if (!v.is_active || !v.is_visible || v.availability === 'hidden' || !v.is_sellable) {
     warnings.push({
