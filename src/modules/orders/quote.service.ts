@@ -157,7 +157,11 @@ export class QuoteService {
   async quote(
     input: QuoteInput,
     tx?: Queryable,
-    options: { excludeOrderId?: number } = {},
+    options: {
+      excludeOrderId?: number;
+      /** Open checkouts already holding a use of the typed code (see OrdersService.createFromQuote); they count toward its limit. */
+      openCodeUses?: number;
+    } = {},
   ): Promise<Quote> {
     const ids = input.items.map((i) => i.variationId);
     const rows = await this.db.many<QuoteRow>(
@@ -202,7 +206,9 @@ export class QuoteService {
     const subtotal = lines.reduce((sum, l) => sum + l.lineCents, 0);
     const typed = input.discountCode?.trim();
     const rule = typed ? await this.discounts.find(typed, tx) : null;
-    const applied = typed ? applyDiscount(rule, subtotal) : null;
+    const counted =
+      rule && options.openCodeUses ? { ...rule, uses: rule.uses + options.openCodeUses } : rule;
+    const applied = typed ? applyDiscount(counted, subtotal) : null;
     const discount =
       rule && applied && !applied.message ? { code: rule.code, label: discountLabel(rule) } : null;
     const discountCents = discount ? applied!.cents : 0;
