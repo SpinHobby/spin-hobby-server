@@ -156,12 +156,12 @@ export class AdminAuditService {
     return { from, to, timeZone: SHOP_TIME_ZONE, totals, taxByRegion, orders, refunds };
   }
 
-  /** Staff and owners, and who may open Audit (owners always can). */
+  /** Accountants, staff and owners, and who may open Audit (owners and accountants always can). */
   async access() {
     return this.db.many<{ id: string; email: string; role: string; can_audit: boolean }>(
       `select id, email, role, (role::text = any($2::text[]) or can_audit) as can_audit
          from public.profiles where role::text = any($1::text[]) order by array_position($1::text[], role::text) desc, email`,
-      [rolesFrom('staff'), rolesFrom('owner')],
+      [rolesFrom('accountant'), ['accountant', ...rolesFrom('owner')]],
     );
   }
 

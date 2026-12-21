@@ -83,6 +83,12 @@ import { AssistantModule } from '../assistant/assistant.module.js';
 import { ProductListsController } from './product-lists/product-lists.controller.js';
 import { ProductListsService } from './product-lists/product-lists.service.js';
 import { ProductCodesService } from './product-lists/product-codes.service.js';
+import { ReceiptsController } from './receipts/receipts.controller.js';
+import { ReceiptReaderController } from './receipts/receipt-reader.controller.js';
+import { ReceiptsService } from './receipts/receipts.service.js';
+import { ReceiptsExportService } from './receipts/receipts-export.service.js';
+import { ReceiptFiles } from './receipts/receipt-files.service.js';
+import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-readers.service.js';
 
 /** The staff/owner admin API: dashboard, products, orders, homepage, categories and merchandise. */
 @Module({
@@ -131,6 +137,8 @@ import { ProductCodesService } from './product-lists/product-codes.service.js';
     AdminModelJobsController,
     GleamshelfModelJobsController,
     ProductListsController,
+    ReceiptsController,
+    ReceiptReaderController,
   ],
   providers: [
     AdminLog,
@@ -173,6 +181,11 @@ import { ProductCodesService } from './product-lists/product-codes.service.js';
     AdminSquareService,
     ProductListsService,
     ProductCodesService,
+    ReceiptsService,
+    ReceiptsExportService,
+    ReceiptFiles,
+    ReceiptReadersService,
+    ReceiptReaderGuard,
   ],
   // what the eBay module builds on: product photos, the photos picked for eBay, and the admin log
   exports: [

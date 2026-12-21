@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { AppError, notFound } from '../../common/errors.js';
 import { Db } from '../../database/db.service.js';
 import type { AppUser } from '../auth/auth.service.js';
+import { atLeast } from '../auth/roles.js';
 import type { OrderRow, OrderWithDetails } from '../../database/rows.js';
 
 /** Looking up orders as the customer who placed them (or as staff). */
@@ -84,7 +85,7 @@ export class OrderHistoryService {
       `select o.*, ${ITEMS_AS_JSON}, ${EVENTS_AS_JSON}
          from public.orders o
         where o.id = $1 and ($2::boolean or o.user_id = $3)`,
-      [orderId, user.role !== 'customer', user.id],
+      [orderId, atLeast(user.role, 'staff'), user.id],
     );
     if (!order) throw notFound('Order');
     return order;

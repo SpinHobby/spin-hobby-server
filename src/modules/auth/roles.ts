@@ -14,6 +14,12 @@ export const ROLES = [
     description: 'Shops, checks out, keeps a wishlist and sees their own orders.',
   },
   {
+    key: 'accountant',
+    label: 'Accountant',
+    description:
+      'Looks at Audit (documents, sales records, receipts) and downloads it for the tax return. Cannot change anything or open the rest of the admin.',
+  },
+  {
     key: 'staff',
     label: 'Staff',
     description:
@@ -40,6 +46,13 @@ export const atLeast = (role: string | null | undefined, min: AppRole) =>
 /** The roles from `min` up, e.g. for `where role::text = any($1::text[])`. */
 export const rolesFrom = (min: AppRole): AppRole[] =>
   ROLES.filter((r) => atLeast(r.key, min)).map((r) => r.key);
+
+/**
+ * Whether an account may open Audit: every owner and accountant, and staff the owner allowed. An accountant only looks: what changes
+ * something there asks for `bookkeeper` (access.ts), which is staff and up.
+ */
+export const mayAudit = (role: string | null | undefined, allowed: boolean) =>
+  atLeast(role, 'owner') || role === 'accountant' || (atLeast(role, 'staff') && allowed);
 
 /** The higher of two roles. */
 export const higherRole = (a: AppRole, b: AppRole): AppRole => (rankOf(a) >= rankOf(b) ? a : b);

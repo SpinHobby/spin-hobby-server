@@ -23,6 +23,7 @@
     "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
     "dev:local": "node scripts/dev-local.mjs",
     "seed:staging": "node scripts/seed-staging.mjs",
+    "receipts:read": "node scripts/receipt-reader.mjs",
     "prepare": "node -e \"try{require('node:child_process').execFileSync('git',['config','core.hooksPath','.githooks'],{stdio:'ignore'})}catch{}\""
   },
   "dependencies": {
@@ -59,6 +60,8 @@
     "eslint": "^10.13.0",
     "eslint-config-prettier": "^10.1.8",
     "globals": "^17.14.0",
+    "heic-decode": "^2.1.0",
+    "pdfjs-dist": "^6.5.438",
     "prettier": "^3.9.9",
     "supertest": "^7.3.2",
     "typescript": "^6.0.2",

@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { AppError, notFound } from '../../../common/errors.js';
 import { Db } from '../../../database/db.service.js';
 import { envRoleFor, restrictionOf } from '../../auth/auth.service.js';
-import { atLeast, rankOf, ROLES, rolesFrom, type AppRole } from '../../auth/roles.js';
+import { atLeast, mayAudit, rankOf, ROLES, rolesFrom, type AppRole } from '../../auth/roles.js';
 import { AdminLog } from '../admin-log.service.js';
 import type { AccountsQuery, RestrictionDto } from './dto/accounts.dto.js';
 
@@ -293,7 +293,7 @@ export class AdminAccountsService {
       email: r.email,
       name: [r.first_name, r.last_name].filter(Boolean).join(' ') || null,
       role: r.role,
-      canAudit: atLeast(r.role, 'owner') || (atLeast(r.role, 'staff') && r.can_audit),
+      canAudit: mayAudit(r.role, r.can_audit),
       createdAt: r.created_at,
       status: restriction?.kind ?? 'active',
       restriction,
