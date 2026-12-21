@@ -1,4 +1,5 @@
 import type { StorefrontModel, StorefrontProductRow } from '../../database/rows.js';
+import { shownPrice } from '../sales/live-sales.js';
 
 /** A product's 3D model for the storefront, or undefined when it has none (or a hidden one): the file's address and what it is. */
 export function publicModel(
@@ -37,8 +38,8 @@ export function publicProduct(p: StorefrontProductRow) {
     cutouts: p.cutout_images ?? [],
     // photos the admin moved or zoomed inside their square, by address (the rest sit in the middle)
     frames: p.photo_frames ?? {},
-    priceCents: p.price_cents,
-    compareAtCents: p.compare_at_cents,
+    // its own price and struck-out price, or a live sale's (Admin > Sales; the same rule the cart is charged by)
+    ...shownPrice(p),
     currency: p.currency,
     status: p.status,
     stockCount: p.stock_count,

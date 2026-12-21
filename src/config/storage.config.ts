@@ -7,3 +7,10 @@ export const localUploadDir = () => env('LOCAL_UPLOAD_DIR') ?? join(tmpdir(), 's
 
 /** Our own key for publishing Gleamshelf app releases and making shops' update keys (src/modules/gleamshelf-updates). */
 export const gleamshelfPublishKey = () => env('GLEAMSHELF_PUBLISH_KEY');
+
+/**
+ * Whether a product placed on a background gets the blended look (standing low, a cast shadow, its light matched): only with PHOTO_BLEND=on.
+ * It needs several hundred MB of memory for one photo, more than a small server has.
+ */
+export const photoBlendOn = () =>
+  ['on', 'true', '1', 'yes'].includes((env('PHOTO_BLEND') ?? '').toLowerCase());

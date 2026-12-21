@@ -6,5 +6,7 @@ import { AnalyticsService } from './analytics.service.js';
 @Module({
   controllers: [AnalyticsController],
   providers: [AnalyticsService],
+  // payments saves an order's visit source through it
+  exports: [AnalyticsService],
 })
 export class AnalyticsModule {}

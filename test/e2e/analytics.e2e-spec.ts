@@ -56,8 +56,14 @@ describe('site analytics', () => {
     expect(Object.keys(rows[0]).sort()).toEqual(['count', 'day', 'event', 'product_id']);
   });
 
-  it('refuses unknown steps and oversized batches', async () => {
-    await send([{ name: 'purchase' }]).expect(400);
+  it('drops unknown steps and keeps the known ones; refuses empty and oversized batches', async () => {
+    await send([{ name: 'purchase' }]).expect(204);
+    await send([{ name: 'purchase' }, { name: 'sold_open' }]).expect(204);
+    const { rows } = await pglite.query<{ count: number }>(
+      "select count from public.analytics_daily where event = 'sold_open'",
+    );
+    expect(rows).toEqual([{ count: 1 }]);
+    expect((await summary()).totals).not.toHaveProperty('sold_open'); // not part of the funnel
     await send([]).expect(400);
     await send(Array.from({ length: 21 }, () => ({ name: 'visit' }))).expect(400);
   });
@@ -79,5 +85,38 @@ describe('site analytics', () => {
       })
       .expect(204);
     await http.post('/client-errors').send({}).expect(400);
+  });
+
+  it('takes Content-Security-Policy reports in the content types browsers send them in', async () => {
+    const report = {
+      'csp-report': {
+        'document-uri': 'https://spinhobby.com/checkout',
+        'violated-directive': 'script-src-elem',
+        'blocked-uri': 'https://evil.example/x.js',
+        disposition: 'report',
+      },
+    };
+    await http
+      .post('/csp-reports')
+      .set('Content-Type', 'application/csp-report')
+      .send(JSON.stringify(report))
+      .expect(204);
+    await http
+      .post('/csp-reports')
+      .set('Content-Type', 'application/reports+json')
+      .send(
+        JSON.stringify([
+          {
+            type: 'csp-violation',
+            body: {
+              documentURL: 'https://spinhobby.com/',
+              effectiveDirective: 'img-src',
+              blockedURL: 'https://x.example/a.png',
+            },
+          },
+        ]),
+      )
+      .expect(204);
+    await http.post('/csp-reports').send({ message: 'not a report' }).expect(400);
   });
 });

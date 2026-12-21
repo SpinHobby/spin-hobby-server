@@ -1,3 +1,4 @@
+import { shopDay } from '../../common/shop-day.js';
 import { Injectable, Logger } from '@nestjs/common';
 import { AppError } from '../../common/errors.js';
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
@@ -15,9 +16,9 @@ export type { AppRole } from './roles.js';
 export type Restriction =
   | {
       kind: 'suspended';
-      /** When it ends (midnight after the last day, Toronto time). */
+      /** When it ends (midnight after the last day, Calgary time). */
       until: string;
-      /** The last day it's in force (YYYY-MM-DD, Toronto time): what people are told. */
+      /** The last day it's in force (YYYY-MM-DD, Calgary time): what people are told. */
       lastDay: string;
       reason: string | null;
     }
@@ -55,14 +56,11 @@ export function restrictionOf(p: {
     return {
       kind: 'suspended',
       until: iso(p.suspended_until),
-      lastDay: torontoDay(new Date(new Date(p.suspended_until).getTime() - 1)),
+      lastDay: shopDay(new Date(new Date(p.suspended_until).getTime() - 1)),
       reason: p.restriction_reason,
     };
   return null;
 }
-
-const torontoDay = (d: Date) =>
-  new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(d);
 
 /** What a suspended or banned person is told when they try to sign in or use the account. */
 export function restrictionError(r: Restriction) {

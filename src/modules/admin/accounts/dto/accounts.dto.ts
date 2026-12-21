@@ -58,7 +58,7 @@ export class RestrictionDto {
   })
   action!: 'suspend' | 'ban' | 'lift';
 
-  /** For `suspend`: the last day of the suspension, e.g. `2027-01-31` (it ends at the end of that day, Toronto time). */
+  /** For `suspend`: the last day of the suspension, e.g. `2027-01-31` (it ends at the end of that day, Calgary time). */
   @IsOptional()
   @Rule((v) => {
     if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)))
