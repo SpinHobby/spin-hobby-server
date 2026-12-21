@@ -76,6 +76,24 @@ describe('rate limits', () => {
     }
   });
 
+  it('never answers CSP reports with 429, and they leave the address its allowance', async () => {
+    process.env.RATE_LIMIT_PER_MINUTE = '3';
+    const report = JSON.stringify({
+      'csp-report': {
+        'document-uri': 'https://spinhobby.com/',
+        'violated-directive': 'img-src',
+        'blocked-uri': 'https://x.example/a.png',
+      },
+    });
+    for (let i = 0; i < 40; i++)
+      await http
+        .post('/csp-reports')
+        .set('Content-Type', 'application/csp-report')
+        .send(report)
+        .expect(204);
+    for (let i = 0; i < 3; i++) await http.get('/products').expect(200);
+  });
+
   it('can be switched off', async () => {
     process.env.THROTTLE_DISABLED = 'true';
     try {

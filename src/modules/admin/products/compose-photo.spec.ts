@@ -1,5 +1,5 @@
 import sharp from 'sharp';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { composeOnBackground, hasTransparency, PHOTO_PADDING } from './compose-photo.js';
 
 /** A box-shaped product (opaque blue rectangle) in the middle of a transparent picture, as Gleamshelf cuts a box out. */
@@ -30,6 +30,7 @@ const grey = async (jpeg: Buffer, x: number, y: number) => {
 };
 
 describe('composeOnBackground', () => {
+  afterEach(() => vi.unstubAllEnvs());
   it('fits the product inside the padding, centred, with a soft shadow that fades to nothing (never a dark frame)', async () => {
     const size = 1000;
     const out = await composeOnBackground(await boxCutout(), null, size);
@@ -64,7 +65,22 @@ describe('composeOnBackground', () => {
     ).toBeLessThan(20);
   });
 
+  it('places the product the plain way unless PHOTO_BLEND=on: centred on the background, not moved down', async () => {
+    const back = await sharp({
+      create: { width: 1000, height: 1000, channels: 3, background: { r: 200, g: 180, b: 150 } },
+    })
+      .png()
+      .toBuffer();
+    const out = await composeOnBackground(await boxCutout(), back, 1000);
+    // the box stays in the middle (it is not stood low on the table): the background shows 88% down, where the blended look has the box
+    const low = await grey(out, 500, 870);
+    expect(Math.abs(low[0] - 200) + Math.abs(low[1] - 180) + Math.abs(low[2] - 150)).toBeLessThan(
+      40,
+    );
+  });
+
   it('blends the product into a background: standing low on it, a shadow under it, no outline shadow round it', async () => {
+    vi.stubEnv('PHOTO_BLEND', 'on');
     const back = await sharp({
       create: { width: 1000, height: 1000, channels: 3, background: { r: 200, g: 180, b: 150 } },
     })

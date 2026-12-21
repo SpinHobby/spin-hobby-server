@@ -1,4 +1,6 @@
+import { isProduction, isStaging } from './app.config.js';
 import { env, envList, envNumber } from './env.js';
+import { ownerEmails, staffEmails } from './auth.config.js';
 
 /** Resend API key and the From address. Email is skipped (not an error) when either is missing. */
 export const resendApiKey = () => env('RESEND_API_KEY');
@@ -45,6 +47,37 @@ export const resendMonthlyLimit = () => Math.max(0, envNumber('RESEND_MONTHLY_LI
 export const emailQueueIntervalMinutes = () =>
   Math.max(0, envNumber('EMAIL_QUEUE_INTERVAL_MINUTES', 10));
 
+/** True when ORDER_ALERT_EMAILS switches the shop's "New order #N" email off on purpose (`off`, `false`, `0`, `no` or `none`). */
+export const orderAlertsOff = () =>
+  ['off', 'false', '0', 'no', 'none'].includes(
+    (env('ORDER_ALERT_EMAILS') ?? '').trim().toLowerCase(),
+  );
+
+/**
+ * Who gets the shop's "New order #N" email when a web order is paid. Unset: everyone in OWNER_EMAILS and STAFF_EMAILS. A comma-separated
+ * list: only those addresses. `off` (or `false`, `0`, `no`, `none`): nobody. Addresses are lower-cased and each gets one email.
+ */
+export const orderAlertEmails = (): string[] => {
+  if (orderAlertsOff()) return [];
+  const chosen = env('ORDER_ALERT_EMAILS')?.trim();
+  const list = chosen ? envList('ORDER_ALERT_EMAILS') : [...ownerEmails(), ...staffEmails()];
+  return [...new Set(list.map((e) => e.toLowerCase()).filter((e) => e.includes('@')))];
+};
+
+/**
+ * Who is told about money that needs a person (OrderAlertsService): a payment with no answer from the provider ("Payment unanswered"),
+ * and a payment that arrived after its order was cancelled. ORDER_ALERT_EMAILS when it lists addresses, else everyone in OWNER_EMAILS
+ * and STAFF_EMAILS, even when ORDER_ALERT_EMAILS is `off`: that switches off only the "New order" email, never these, whose items
+ * would otherwise stay held (or be sold twice) with nobody told. EMAIL_ALLOWLIST still applies to every address.
+ */
+export const paymentAlertEmails = (): string[] => {
+  const clean = (list: string[]) => [
+    ...new Set(list.map((e) => e.toLowerCase()).filter((e) => e.includes('@'))),
+  ];
+  const chosen = orderAlertsOff() ? [] : clean(envList('ORDER_ALERT_EMAILS'));
+  return chosen.length ? chosen : clean([...ownerEmails(), ...staffEmails()]);
+};
+
 /**
  * Days after an order ships before its shopper is asked for a review (default 10: long enough to arrive in Canada or the US);
  * 0 turns the request off. Set with REVIEW_REQUEST_DAYS.
@@ -64,4 +97,25 @@ export const winBackOn = () =>
 export const winBackDays = () => {
   const days = envNumber('WIN_BACK_DAYS', 90);
   return Number.isFinite(days) ? Math.max(30, Math.round(days)) : 90;
+};
+
+/**
+ * Whether shoppers may join the shop's email list (`POST /mailing-list`, the website's footer form). `EMAIL_SIGNUP=on` or `off`; on by
+ * default everywhere but the live site, where it is off until the owner switches it on (and has set SHOP_MAILING_ADDRESS). Off, asking
+ * to join is refused; confirming, unsubscribing and the owner's count and export keep working. Staging runs with NODE_ENV=production
+ * too, so it is told apart by APP_ENV.
+ */
+export const emailSignupEnabled = () => {
+  const v = env('EMAIL_SIGNUP');
+  return v ? v === 'on' : !isProduction() || isStaging();
+};
+
+/**
+ * At most this many email-list confirmation emails a day, from every sender together (`MAILING_LIST_DAILY_CONFIRMS`, default 30; 0 sends
+ * none). Past it, asking to join still gets the usual answer, so a bot filling the form with made-up addresses cannot use up Resend's
+ * daily limit, which order emails and sign-in codes share.
+ */
+export const mailingListDailyConfirms = () => {
+  const n = envNumber('MAILING_LIST_DAILY_CONFIRMS', 30);
+  return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 30;
 };

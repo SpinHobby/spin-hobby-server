@@ -22,6 +22,8 @@ describe('checkEnvironment', () => {
       SQUARE_ENVIRONMENT: 'production',
       SQUARE_ACCESS_TOKEN: 'x',
       SQUARE_LOCATION_ID: 'L1',
+      SQUARE_WEBHOOK_SIGNATURE_KEY: 'k',
+      SQUARE_WEBHOOK_URL: 'https://api.example.com/webhooks/square',
       PAYPAL_ENV: 'live',
       SUPABASE_URL: 'https://abc.supabase.co',
       ORDER_HOLD_MINUTES: '45',
@@ -56,6 +58,26 @@ describe('checkEnvironment', () => {
       NODE_ENV: 'production',
       AUTH_DEV_LOGIN: 'true',
     });
-    expect(checkEnvironment().map((p) => p.name)).toEqual(['SQUARE_LOCATION_ID', 'AUTH_DEV_LOGIN']);
+    expect(checkEnvironment().map((p) => p.name)).toEqual([
+      'SQUARE_LOCATION_ID',
+      'SQUARE_WEBHOOK_SIGNATURE_KEY',
+      'AUTH_DEV_LOGIN',
+    ]);
+  });
+
+  it('warns when Square is on but its webhook key or URL is missing, without printing the key', () => {
+    Object.assign(process.env, {
+      SQUARE_ACCESS_TOKEN: 'x',
+      SQUARE_LOCATION_ID: 'L1',
+      SQUARE_WEBHOOK_SIGNATURE_KEY: 'whsec-secret',
+    });
+    const problems = checkEnvironment();
+    expect(problems.map((p) => [p.name, p.fatal])).toEqual([
+      ['SQUARE_WEBHOOK_SIGNATURE_KEY', false],
+    ]);
+    expect(problems[0].message).toContain('SQUARE_WEBHOOK_URL');
+    expect(problems[0].message).not.toContain('whsec-secret');
+    process.env.SQUARE_WEBHOOK_URL = 'https://api.example.com/webhooks/square';
+    expect(checkEnvironment()).toEqual([]);
   });
 });

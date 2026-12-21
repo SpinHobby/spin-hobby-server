@@ -4,6 +4,7 @@ import { createReadStream } from 'node:fs';
 import { open, stat, unlink } from 'node:fs/promises';
 import { crc32 } from 'node:zlib';
 import { AppError, notFound } from '../../../common/errors.js';
+import { shopDay } from '../../../common/shop-day.js';
 import { Db, type Queryable } from '../../../database/db.service.js';
 import type { AppUser } from '../../auth/auth.service.js';
 import { AdminLog } from '../admin-log.service.js';
@@ -20,10 +21,6 @@ import {
   type ReceiptValues,
 } from './receipt-math.js';
 import { API_NAME, FIELDS, parseChanges } from './receipt-values.js';
-
-/** The shop is in Alberta: "today" is the day there. */
-export const shopToday = () =>
-  new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Edmonton' }).format(new Date());
 
 export interface ReceiptRow extends ReceiptValues {
   id: string;
@@ -89,7 +86,7 @@ export class ReceiptsService {
       ),
     ]);
     return {
-      today: shopToday(),
+      today: shopDay(),
       categories: CATEGORIES,
       paymentMethods: PAYMENT_METHODS,
       docTypes: DOC_TYPES,
@@ -133,7 +130,7 @@ export class ReceiptsService {
       this.db.many<ReceiptRow>(`${ROWS} order by r.receipt_date desc nulls first, r.number desc`),
       this.settings(),
     ]);
-    const today = shopToday();
+    const today = shopDay();
     const twins = findDuplicates(rows);
     const byId = new Map(rows.map((r) => [r.id, r]));
     return rows.map((row) => ({

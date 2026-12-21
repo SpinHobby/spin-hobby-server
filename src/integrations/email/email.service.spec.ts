@@ -5,15 +5,21 @@ import { EmailService } from './email.service.js';
 describe('refund email', () => {
   const email = new EmailService();
 
-  it('says a full refund cancels the order', () => {
-    const html = email.refundedHtml(42, 5999, true);
+  it('says a cancelled order was cancelled and refunded, with the amount', () => {
+    const html = email.refundedHtml(42, 5999, 'cancelled');
     expect(html).toContain('#42');
     expect(html).toContain('cancelled and refunded in full');
     expect(html).toContain('$59.99');
   });
 
+  it('says a full refund without a cancel was refunded, never cancelled', () => {
+    const html = email.refundedHtml(42, 5999, 'full');
+    expect(html).toContain('has been refunded in full: <strong>$59.99</strong>');
+    expect(html).not.toContain('cancelled');
+  });
+
   it('gives the amount of a partial refund', () => {
-    const html = email.refundedHtml(42, 1000, false);
+    const html = email.refundedHtml(42, 1000, 'part');
     expect(html).toContain('refunded <strong>$10.00</strong>');
     expect(html).not.toContain('cancelled');
   });
