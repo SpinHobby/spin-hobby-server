@@ -1,17 +1,19 @@
 import { Injectable } from '@nestjs/common';
-import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { open, stat, unlink } from 'node:fs/promises';
-import { crc32 } from 'node:zlib';
 import { AppError, notFound } from '../../../common/errors.js';
 import { shopDay } from '../../../common/shop-day.js';
 import { Db, type Queryable } from '../../../database/db.service.js';
+import type { DriveFile } from '../../../integrations/google-drive/google-drive.client.js';
 import type { AppUser } from '../../auth/auth.service.js';
 import { AdminLog } from '../admin-log.service.js';
-import { MAX_RECEIPT_BYTES, RECEIPT_TYPES, sniffReceipt } from './file-type.js';
+import { MAX_RECEIPT_BYTES } from './file-type.js';
 import { READ_FIELDS, type Reading } from './reading.js';
 import { CATEGORIES, categoryOf, DOC_TYPES, PAYMENT_METHODS } from './receipt-categories.js';
-import { ReceiptFiles } from './receipt-files.service.js';
+import {
+  ReceiptDrive,
+  type FileState,
+  type Fingerprint,
+  type KnownFile,
+} from './receipt-drive.service.js';
 import {
   claimOf,
   findDuplicates,
@@ -22,7 +24,7 @@ import {
 } from './receipt-math.js';
 import { API_NAME, FIELDS, parseChanges } from './receipt-values.js';
 
-export interface ReceiptRow extends ReceiptValues {
+export interface ReceiptRow extends ReceiptValues, KnownFile {
   id: string;
   number: number;
   file_id: string;
@@ -41,8 +43,7 @@ export interface ReceiptRow extends ReceiptValues {
   created_at: string;
   file_name: string;
   mime_type: string;
-  bytes: number;
-  storage_path: string;
+  file_state: FileState;
   crc32: number;
 }
 
@@ -50,24 +51,36 @@ export interface ReceiptRow extends ReceiptValues {
 const ROWS = `select r.id, r.number, r.file_id, r.status, r.exclude_reason, r.doc_type, r.vendor, r.receipt_date, r.currency, r.total_cents,
     r.gst_cents, r.other_tax_cents, r.cad_total_cents, r.payment_method, r.category, r.is_refund, r.business_percent, r.gst_number,
     r.reference, r.note, r.edited_fields, r.not_duplicate_of, r.read_status, r.read_error, (r.reading->>'receiptCount')::int as receipt_count,
-    r.version, r.created_at, f.file_name, f.mime_type, f.bytes, f.storage_path, f.crc32
+    r.version, r.created_at, f.file_name, f.mime_type, f.bytes, f.crc32, f.sha256,
+    f.drive_id, f.drive_revision, f.state as file_state
   from public.receipts r join public.receipt_files f on f.id = r.file_id`;
 
 export const receiptLabel = (number: number) => `R-${String(number).padStart(4, '0')}`;
-const VIEWS = ['all', 'attention', 'confirmed', 'excluded', 'duplicates', 'gst_number'] as const;
+const VIEWS = [
+  'all',
+  'attention',
+  'confirmed',
+  'excluded',
+  'duplicates',
+  'gst_number',
+  'file_problem',
+] as const;
 type View = (typeof VIEWS)[number];
 const PAGE = 100;
 
-export interface UploadedReceipt {
-  path: string;
-  originalname: string;
+/** One look takes in new files for this long, then answers; the page asks again until none are left. */
+const LOOK_MS = 20_000;
+
+interface FileRow extends KnownFile {
+  id: string;
+  state: FileState;
 }
 
 @Injectable()
 export class ReceiptsService {
   constructor(
     private readonly db: Db,
-    private readonly files: ReceiptFiles,
+    private readonly files: ReceiptDrive,
     private readonly log: AdminLog,
   ) {}
 
@@ -75,14 +88,15 @@ export class ReceiptsService {
 
   /** Everything the screen needs once: the choices, the GST settings, and the years there are receipts for. */
   async setup() {
-    const [gst, years, storage] = await Promise.all([
+    const [gst, years, drive] = await Promise.all([
       this.settings(),
       this.db.many<{ year: number }>(
         `select distinct extract(year from receipt_date)::int as year from public.receipts
           where receipt_date is not null order by year desc`,
       ),
-      this.db.one<{ files: number; bytes: number }>(
-        'select count(*)::int as files, coalesce(sum(bytes), 0)::bigint as bytes from public.receipt_files',
+      this.db.one<{ files: number; checked_at: string | null }>(
+        `select (select count(*)::int from public.receipt_files) as files,
+                (select folder_checked_at from public.receipt_settings where id) as checked_at`,
       ),
     ]);
     return {
@@ -92,7 +106,13 @@ export class ReceiptsService {
       docTypes: DOC_TYPES,
       gst,
       years: years.map((y) => y.year),
-      storage,
+      drive: {
+        connected: this.files.isConnected(),
+        folderUrl: this.files.folderUrl(),
+        account: this.files.account(),
+        files: drive?.files ?? 0,
+        checkedAt: drive?.checked_at ?? null,
+      },
       maxBytes: MAX_RECEIPT_BYTES,
     };
   }
@@ -136,7 +156,10 @@ export class ReceiptsService {
     return rows.map((row) => ({
       row,
       missing: missingFields(row),
-      warnings: warningsOf(row, gst, today),
+      warnings: [
+        ...(row.file_state === 'ok' ? [] : [`file_${row.file_state}`]),
+        ...warningsOf(row, gst, today),
+      ],
       claim: claimOf(row, gst),
       duplicates: (twins.get(row.id) ?? []).map((id) => byId.get(id)!),
     }));
@@ -185,7 +208,9 @@ export class ReceiptsService {
       ids: shown.map((e) => e.row.id),
       // a receipt with no date belongs to no year yet, so every year says how many are waiting
       undated: all.filter((e) => !e.row.receipt_date && e.row.status !== 'excluded').length,
-      reading: all.filter((e) => ['waiting', 'reading'].includes(e.row.read_status)).length,
+      reading: all.filter(
+        (e) => e.row.status === 'to_review' && ['waiting', 'reading'].includes(e.row.read_status),
+      ).length,
       summary: summarise(inYear),
     };
   }
@@ -219,59 +244,220 @@ export class ReceiptsService {
   /** The original file. Opening it is logged, like every document in Audit. */
   async file(user: AppUser, id: string) {
     const row = await this.row(id);
-    const body = await this.files.open(row.storage_path);
-    if (!body) throw notFound('The file of this receipt');
-    await this.log.write(user.id, 'receipts.file_viewed', id, { name: row.file_name });
+    const body = await this.open(row);
+    try {
+      await this.log.write(user.id, 'receipts.file_viewed', id, { name: row.file_name });
+    } catch (error) {
+      body.destroy();
+      throw error;
+    }
     return { body, mimeType: row.mime_type, name: row.file_name, bytes: Number(row.bytes) };
   }
 
   // ---- adding -----------------------------------------------------------------------------------------------------------------------
 
-  /**
-   * Takes in one file from this server's disk (never whole in memory). The same file again adds nothing: the answer names the entry it
-   * already has. The working copy on the server's disk is removed either way.
-   */
-  async upload(user: AppUser, file: UploadedReceipt | undefined, fileName: unknown) {
-    if (!file) throw new AppError('Choose a file.');
-    try {
-      const bytes = (await stat(file.path)).size;
-      if (!bytes) throw new AppError('This file is empty.');
-      const mime = sniffReceipt(await headOf(file.path));
-      if (!mime)
-        throw new AppError(
-          'This kind of file is not taken. Use a PDF, JPG, PNG, WebP or HEIC.',
-          415,
-        );
-      const hash = createHash('sha256');
-      let crc = 0;
-      for await (const chunk of createReadStream(file.path) as AsyncIterable<Buffer>) {
-        hash.update(chunk);
-        crc = crc32(chunk, crc);
-      }
-      const sha256 = hash.digest('hex');
-      const known = await this.entryOfFile(sha256);
-      if (known) return { duplicate: true, receipt: known };
+  /** Files that could not be taken in, by version: why, or null when it is worth trying again. Only saves work; lost at a restart. */
+  private readonly trouble = new Map<string, string | null>();
 
-      const path = `${sha256.slice(0, 2)}/${sha256}.${RECEIPT_TYPES[mime]}`;
-      await this.files.save(file.path, path, mime, bytes);
-      const name = cleanName(
-        typeof fileName === 'string' && fileName ? fileName : file.originalname,
+  /**
+   * Looks through the Drive folder: notices files that are gone, changed or back, and takes in new ones, one at a time, for a limited time
+   * (`left` says how many are still waiting; ask again). The same content is never added twice, whatever it is called.
+   */
+  async look(user: AppUser) {
+    const listed = await this.files.list();
+    const known = await this.checkFiles(listed);
+    const ids = new Set(known.map((f) => f.drive_id));
+    const prints = new Set(known.map((f) => f.sha256));
+    const added: { id: string; label: string }[] = [];
+    const copies: { name: string; label: string }[] = [];
+    const refused: { name: string; reason: string }[] = [];
+    const until = Date.now() + LOOK_MS;
+    let left = 0;
+    // a file that gave trouble before goes last, so it can't keep the others waiting for ever
+    const news = listed.filter((f) => !ids.has(f.id));
+    const troubled = (f: DriveFile) => Number(this.trouble.get(versionKey(f)) === null);
+    for (const file of news.sort((a, b) => troubled(a) - troubled(b))) {
+      const name = cleanName(file.name);
+      const isCopy = async (sha256: string) =>
+        copies.push({ name, label: (await this.entryOfFile(sha256))?.label ?? '' });
+      if (file.sha256Checksum && prints.has(file.sha256Checksum)) {
+        await isCopy(file.sha256Checksum);
+        continue;
+      }
+      const reason = this.files.refusal(file) ?? this.trouble.get(versionKey(file));
+      if (reason) {
+        refused.push({ name, reason });
+        continue;
+      }
+      if (Date.now() > until) {
+        left += 1;
+        continue;
+      }
+      try {
+        const print = await this.files.fingerprint(file);
+        const id = await this.addFile(user, file, name, print);
+        if (id) added.push(await this.brief(id));
+        else await isCopy(print.sha256);
+        prints.add(print.sha256);
+      } catch (error) {
+        // one file that can't be read does not stop the others; it is tried again at the next look
+        if (!(error instanceof AppError)) throw error;
+        if (this.trouble.size > 10_000) this.trouble.clear();
+        // wrong kind or too large: stays so until there is another version of it
+        const forGood = error.status === 413 || error.status === 415;
+        this.trouble.set(versionKey(file), forGood ? error.message : null);
+        refused.push({ name, reason: error.message });
+      }
+    }
+    // only a finished look counts: an unfinished one goes on by itself when the page is opened again
+    if (!left)
+      await this.db.exec(
+        `insert into public.receipt_settings (id, folder_checked_at) values (true, now())
+         on conflict (id) do update set folder_checked_at = now()`,
       );
-      const id = await this.db.transaction(async (tx) => {
-        const saved = await this.db.one<{ id: string }>(
-          `insert into public.receipt_files (sha256, crc32, file_name, mime_type, bytes, storage_path, uploaded_by)
-           values ($1, $2, $3, $4, $5, $6, $7) on conflict (sha256) do nothing returning id`,
-          [sha256, crc, name, mime, bytes, path, user.id],
+    return { added, copies, refused, left };
+  }
+
+  /** Compares every file we know with the folder, without adding any. Throws, and changes nothing, when the folder can't be read. */
+  async checkFiles(listed?: DriveFile[]): Promise<FileRow[]> {
+    const now = listed ?? (await this.files.list());
+    const byId = new Map(now.map((f) => [f.id, f]));
+    const bySha = new Map(
+      now.flatMap((f): [string, DriveFile][] => (f.sha256Checksum ? [[f.sha256Checksum, f]] : [])),
+    );
+    const known = await this.db.many<FileRow>(
+      'select id, drive_id, drive_revision, sha256, bytes, state from public.receipt_files',
+    );
+    const taken = new Set(known.map((f) => f.drive_id));
+    for (const f of known) {
+      const state = this.files.stateOf(f, byId.get(f.drive_id));
+      // the same content is in the folder as another file (put there again): that one is the original from now on
+      const twin = state === 'ok' ? undefined : bySha.get(f.sha256);
+      if (twin && !taken.has(twin.id)) {
+        const revision = twin.headRevisionId ?? null;
+        await this.db.exec(
+          `update public.receipt_files set drive_id = $2, drive_revision = $3, state = 'ok' where id = $1`,
+          [f.id, twin.id, revision],
+        );
+        taken.add(twin.id);
+        Object.assign(f, { drive_id: twin.id, drive_revision: revision, state: 'ok' });
+      } else if (state !== f.state) {
+        await this.setFileState(f, state);
+        f.state = state;
+      }
+    }
+    return known;
+  }
+
+  /** The original of an entry; an error that says why when Drive no longer has it as it was added. */
+  async open(row: ReceiptRow) {
+    const { state, body } = await this.files.open(row);
+    // "ok" is only for a look through the folder to say: this file may have been moved out of it, and still open
+    if (state !== 'ok' && state !== row.file_state) await this.setFileState(row, state);
+    if (body) return body;
+    if (state === 'missing')
+      throw new AppError(
+        'This file is not in the receipts folder in Google Drive any more. Put it back there.',
+        404,
+        'file_missing',
+      );
+    throw new AppError(
+      'This file was changed in Google Drive after it was added.',
+      409,
+      'file_changed',
+    );
+  }
+
+  /**
+   * A person looked at the changed file in Drive and says it is the receipt from now on. Its new fingerprint is kept, the old one stays in
+   * the history, and every entry of the file has to be checked again.
+   */
+  async acceptFile(user: AppUser, id: string, version: number) {
+    const row = await this.row(id);
+    if (row.version !== version) throw changedMeanwhile();
+    const now = await this.files.find(row.drive_id);
+    if (!now || this.files.stateOf(row, now) !== 'changed')
+      throw new AppError('This is not a changed file any more. Look in the folder again.', 409);
+    const refused = this.files.refusal(now);
+    if (refused) throw new AppError(refused);
+    const print = await this.files.fingerprint(now);
+    const same = await this.entryOfFile(print.sha256);
+    if (same && print.sha256 !== row.sha256)
+      throw new AppError(`This file is now the same as ${same.label}.`, 409);
+    await this.db.transaction(async (tx) => {
+      const saved = await this.db.one(
+        `update public.receipt_files set sha256 = $2, crc32 = $3, bytes = $4, mime_type = $5, drive_revision = $6, file_name = $7, state = 'ok'
+          where id = $1 and sha256 = $8 returning id`,
+        [
+          row.file_id,
+          print.sha256,
+          print.crc32,
+          print.bytes,
+          print.mimeType,
+          now.headRevisionId ?? null,
+          cleanName(now.name),
+          row.sha256,
+        ],
+        tx,
+      );
+      if (!saved) throw changedMeanwhile();
+      const entries = await this.db.many<ReceiptRow>(
+        `${ROWS} where r.file_id = $1 for update of r`,
+        [row.file_id],
+        tx,
+      );
+      for (const e of entries) {
+        const changes: Record<string, { from: unknown; to: unknown }> = {
+          fingerprint: { from: row.sha256, to: print.sha256 },
+        };
+        // what the computer read, or is reading now, was the old file: only what a person typed stays
+        const cleared = READ_FIELDS.filter((field) => {
+          const from = (e as unknown as Record<string, unknown>)[FIELDS[field].column];
+          if (from === null || e.edited_fields.includes(field)) return false;
+          changes[field] = { from, to: null };
+          return true;
+        }).map((field) => `${FIELDS[field].column} = null, `);
+        await this.db.exec(
+          `update public.receipts set ${cleared.join('')}version = version + 1, confirmed_by = null, confirmed_at = null, reading = null,
+                  lease_until = null, status = case when status = 'confirmed' then 'to_review' else status end,
+                  read_status = case when read_status = 'off' then 'off' else 'waiting' end, read_attempts = 0, read_error = null
+            where id = $1`,
+          [e.id],
           tx,
         );
-        return saved && (await this.insertEntry(saved.id, user, 'uploaded', 'waiting', tx));
-      });
-      // sent twice at the same moment: the other one won
-      if (!id) return { duplicate: true, receipt: (await this.entryOfFile(sha256))! };
-      return { duplicate: false, receipt: await this.brief(id) };
-    } finally {
-      await unlink(file.path).catch(() => undefined);
-    }
+        await this.addHistory(e.id, user, 'file_accepted', changes, tx);
+      }
+    });
+    return this.get(id);
+  }
+
+  private setFileState(file: KnownFile, state: FileState) {
+    return this.db.exec('update public.receipt_files set state = $2 where drive_id = $1', [
+      file.drive_id,
+      state,
+    ]);
+  }
+
+  /** Keeps a new file and makes its first entry; null when the same content (or the same Drive file) was added a moment ago. */
+  private addFile(user: AppUser, file: DriveFile, name: string, print: Fingerprint) {
+    return this.db.transaction(async (tx) => {
+      const saved = await this.db.one<{ id: string }>(
+        `insert into public.receipt_files (sha256, crc32, file_name, mime_type, bytes, drive_id, drive_revision, uploaded_by)
+         values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing returning id`,
+        [
+          print.sha256,
+          print.crc32,
+          name,
+          print.mimeType,
+          print.bytes,
+          file.id,
+          file.headRevisionId ?? null,
+          user.id,
+        ],
+        tx,
+      );
+      return saved && (await this.insertEntry(saved.id, user, 'added', 'waiting', tx));
+    });
   }
 
   /** Another entry from the same file, for a scan with several receipts on it. */
@@ -408,12 +594,7 @@ export class ReceiptsService {
   ) {
     await this.db.transaction(async (tx) => {
       const row = await this.row(id, tx, true);
-      if (version !== null && row.version !== version)
-        throw new AppError(
-          'Someone else, or the computer, changed this entry. Look at the new values and try again.',
-          409,
-          'changed',
-        );
+      if (version !== null && row.version !== version) throw changedMeanwhile();
       const values = work(row);
       const before = row as unknown as Record<string, unknown>;
       const changes: Record<string, unknown> = { ...note };
@@ -484,6 +665,15 @@ export class ReceiptsService {
   }
 }
 
+const versionKey = (f: DriveFile) => `${f.id} ${f.headRevisionId ?? f.modifiedTime}`;
+
+const changedMeanwhile = () =>
+  new AppError(
+    'Someone else, or the computer, changed this entry. Look at the new values and try again.',
+    409,
+    'changed',
+  );
+
 export type Entry = Awaited<ReturnType<ReceiptsService['all']>>[number];
 
 function inView(e: Entry, view: View): boolean {
@@ -499,8 +689,13 @@ function inView(e: Entry, view: View): boolean {
       return e.duplicates.length > 0;
     case 'gst_number':
       return status !== 'excluded' && e.warnings.includes('gst_number');
+    case 'file_problem':
+      return status !== 'excluded' && e.row.file_state !== 'ok';
     case 'attention':
-      return status === 'to_review' || (status === 'confirmed' && e.duplicates.length > 0);
+      return (
+        status === 'to_review' ||
+        (status === 'confirmed' && (e.duplicates.length > 0 || e.row.file_state !== 'ok'))
+      );
   }
 }
 
@@ -540,7 +735,14 @@ function viewOf({ row: r, missing, warnings, claim, duplicates }: Entry) {
     receiptCount: r.receipt_count,
     version: r.version,
     addedAt: r.created_at,
-    file: { name: r.file_name, mimeType: r.mime_type, bytes: Number(r.bytes) },
+    file: {
+      name: r.file_name,
+      mimeType: r.mime_type,
+      bytes: Number(r.bytes),
+      state: r.file_state,
+      // opens only for a Google account the folder is shared with
+      driveUrl: `https://drive.google.com/file/d/${encodeURIComponent(r.drive_id)}/view`,
+    },
     missing,
     warnings,
     claim,
@@ -603,16 +805,6 @@ export function summarise(entries: Entry[]) {
   };
 }
 export const isIncome = (e: Entry) => categoryOf(e.row.category)?.group === 'income';
-
-async function headOf(path: string) {
-  const handle = await open(path, 'r');
-  try {
-    const { buffer, bytesRead } = await handle.read(Buffer.alloc(1024), 0, 1024, 0);
-    return buffer.subarray(0, bytesRead);
-  } finally {
-    await handle.close();
-  }
-}
 
 /** A file name without folders or control characters, at most 200 characters. */
 function cleanName(name: string) {

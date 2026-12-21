@@ -1,12 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { importPKCS8, SignJWT } from 'jose';
+import { Readable } from 'node:stream';
 import { AppError, errorText, notFound } from '../../common/errors.js';
 import { googleServiceAccountJson } from '../../config/google.config.js';
 
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const DRIVE_URL = 'https://www.googleapis.com/drive/v3';
 const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
-const FIELDS = 'id,name,mimeType,parents,size,modifiedTime';
+const FIELDS = 'id,name,mimeType,parents,size,modifiedTime,trashed,sha256Checksum,headRevisionId';
 /** Files larger than this aren't shown in the admin (they'd be slow to pass through the API); open them in Drive. */
 export const MAX_DOWNLOAD_BYTES = 40 * 1024 * 1024;
 export const FOLDER_MIME = 'application/vnd.google-apps.folder';
@@ -19,6 +20,11 @@ export interface DriveFile {
   /** Bytes, as text (Drive's format); absent for Google Docs, Sheets and folders. */
   size?: string;
   modifiedTime: string;
+  trashed?: boolean;
+  /** Of the content; only for uploaded files, and only "if available". */
+  sha256Checksum?: string;
+  /** Names the current content; changes when a new version is put in its place. */
+  headRevisionId?: string;
 }
 
 interface ServiceAccount {
@@ -95,6 +101,23 @@ export class GoogleDriveClient {
     };
   }
 
+  /** An uploaded file's bytes as a stream, for files that must not sit whole in memory. Not for Google Docs. */
+  async open(file: DriveFile): Promise<Readable> {
+    const path = `/files/${encodeURIComponent(file.id)}?alt=media&supportsAllDrives=true`;
+    const response = await this.call(path, 120_000);
+    if (!response.body) throw unreachable();
+    const body = Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]);
+    // Whoever reads it still gets its errors. Without a listener, a download that nobody finishes (the browser was closed) would end the
+    // whole server when its time is up.
+    body.on('error', () => undefined);
+    return body;
+  }
+
+  /** The address folders must be shared with; null when there is no key, or it can't be read. */
+  accountEmail() {
+    return this.account()?.client_email ?? null;
+  }
+
   private account(): ServiceAccount | null {
     const raw = googleServiceAccountJson();
     if (!raw) return null;
@@ -106,22 +129,28 @@ export class GoogleDriveClient {
     }
   }
 
-  private async call(path: string): Promise<Response> {
+  private async call(path: string, timeoutMs = 30_000): Promise<Response> {
     const response = await fetch(`${DRIVE_URL}${path}`, {
       headers: { Authorization: `Bearer ${await this.token()}` },
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(timeoutMs),
     }).catch((error: unknown) => {
       this.logger.warn(`Drive request failed: ${errorText(error)}`);
       throw unreachable();
     });
     if (response.status === 404) throw notFound('Document');
     if (!response.ok) {
-      this.logger.warn(
-        `Drive answered ${response.status}: ${(await response.text()).slice(0, 300)}`,
-      );
-      if (response.status === 401 || response.status === 403)
+      const answer = await response.text().catch(() => '');
+      this.logger.warn(`Drive answered ${response.status}: ${answer.slice(0, 300)}`);
+      if (/accessNotConfigured|SERVICE_DISABLED/.test(answer))
         throw new AppError(
-          "The shop's Google account can't read that. Check the folder is shared with it.",
+          'The Google Drive API is not turned on in the Google Cloud project. Turn it on, wait a few minutes and try again.',
+          502,
+        );
+      // Google also says 403 for "too many requests"
+      const busy = /rateLimitExceeded/i.test(answer);
+      if (!busy && (response.status === 401 || response.status === 403))
+        throw new AppError(
+          `The shop's Google account can't read that. Check the folder is shared with it (${this.accountEmail()}).`,
           502,
         );
       throw unreachable();
@@ -134,7 +163,12 @@ export class GoogleDriveClient {
     if (this.cached && this.cached.expires > Date.now() + 60_000) return this.cached.token;
     const account = this.account();
     if (!account) throw new AppError('Google Drive is not connected.', 503);
-    const key = await importPKCS8(account.private_key, 'RS256');
+    const key = await importPKCS8(account.private_key, 'RS256').catch(() => {
+      throw new AppError(
+        'The key in GOOGLE_SERVICE_ACCOUNT_JSON is not complete. Put the whole JSON file there.',
+        502,
+      );
+    });
     const assertion = await new SignJWT({ scope: SCOPE })
       .setProtectedHeader({
         alg: 'RS256',

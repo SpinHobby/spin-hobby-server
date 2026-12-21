@@ -101,7 +101,7 @@ import { ReceiptsController } from './receipts/receipts.controller.js';
 import { ReceiptReaderController } from './receipts/receipt-reader.controller.js';
 import { ReceiptsService } from './receipts/receipts.service.js';
 import { ReceiptsExportService } from './receipts/receipts-export.service.js';
-import { ReceiptFiles } from './receipts/receipt-files.service.js';
+import { ReceiptDrive } from './receipts/receipt-drive.service.js';
 import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-readers.service.js';
 
 /** The staff/owner admin API: dashboard, products, orders, homepage, categories and merchandise. */
@@ -209,7 +209,7 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     ProductCodesService,
     ReceiptsService,
     ReceiptsExportService,
-    ReceiptFiles,
+    ReceiptDrive,
     ReceiptReadersService,
     ReceiptReaderGuard,
   ],

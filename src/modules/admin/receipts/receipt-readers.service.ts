@@ -13,7 +13,6 @@ import { Db } from '../../../database/db.service.js';
 import { AdminLog } from '../admin-log.service.js';
 import { checkReading } from './reading.js';
 import { CATEGORIES } from './receipt-categories.js';
-import { ReceiptFiles } from './receipt-files.service.js';
 import { ReceiptsService } from './receipts.service.js';
 
 const TOKEN_PREFIX = 'rcpt_';
@@ -35,7 +34,6 @@ export class ReceiptReadersService {
   constructor(
     private readonly db: Db,
     private readonly receipts: ReceiptsService,
-    private readonly files: ReceiptFiles,
     private readonly log: AdminLog,
   ) {}
 
@@ -139,8 +137,9 @@ export class ReceiptReadersService {
     const job = await this.db.one<{ id: string }>(
       `update public.receipts set read_status = 'reading', read_attempts = read_attempts + 1, reader_id = $1,
               lease_until = now() + interval '${LEASE_MINUTES} minutes'
-        where id = (select id from public.receipts where read_status = 'waiting' and status = 'to_review'
-                     order by created_at, number limit 1 for update skip locked)
+        where id = (select r.id from public.receipts r join public.receipt_files f on f.id = r.file_id
+                     where r.read_status = 'waiting' and r.status = 'to_review' and f.state = 'ok'
+                     order by r.lease_until nulls first, r.created_at, r.number limit 1 for update of r skip locked)
         returning id`,
       [readerId],
     );
@@ -156,8 +155,15 @@ export class ReceiptReadersService {
 
   async file(readerId: string, id: string) {
     const row = await this.held(readerId, id);
-    const body = await this.files.open(row.storage_path);
-    if (!body) throw notFound('The file of this receipt');
+    const body = await this.receipts.open(row).catch(async (error: unknown) => {
+      // Google Drive's trouble, not the paper's: no try is used up, and the others go first (`lease_until` is their order)
+      await this.db.exec(
+        `update public.receipts set read_status = 'waiting', read_attempts = greatest(read_attempts - 1, 0), lease_until = now()
+          where id = $1 and read_status = 'reading'`,
+        [id],
+      );
+      throw error;
+    });
     return { body, mimeType: row.mime_type, bytes: Number(row.bytes) };
   }
 
