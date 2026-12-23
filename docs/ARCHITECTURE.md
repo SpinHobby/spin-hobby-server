@@ -287,7 +287,10 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   what it bought. A paid one names the unit and the code it took as theirs instead of "sold out" or "used up", and the
   website ends on the order's confirmation. Without proof the answer is unchanged. A new checkout with the same
   `holdToken` for an item of an order whose payment was recorded late is refused with that quote (`CART_CHANGED`): the
-  website sends the token only until it has heard.
+  website sends the token only until it has heard. A quote sent with `aboutOrder`, the number of the order a tab is
+  still waiting on, also says how that order's payment stands (`QuoteService.ownPayment`: paid, refunded, unpaid or
+  still being checked), however long ago it was made and whatever was ordered since. It answers null without the same
+  proof, and when the shop itself doesn't know.
 - **A declined card frees the item.** When Square refuses the card (error category `PAYMENT_METHOD_ERROR`, or a payment
   answered `FAILED`/`CANCELED`), the order is cancelled (`payment_failed`) and its hold and code use are released, so
   the buyer's next Pay press (a new checkout) gets the item. When the outcome is unknown (a timeout, a 5xx), the order

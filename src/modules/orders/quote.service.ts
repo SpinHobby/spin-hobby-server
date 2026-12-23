@@ -21,7 +21,7 @@ import {
 } from './own-hold.js';
 import { HELD_FOR_CANCELLED } from './held-payment.js';
 import { PAYMENT_RECORDED_AT } from './payment-recorded.js';
-import { CHARGE_UNSURE } from './unsure-charge.js';
+import { CHARGE_UNSURE, EVERY_ATTEMPT_REFUSED } from './unsure-charge.js';
 import {
   PICKUP_OFF_MESSAGE,
   PICKUP_PLACE,
@@ -128,6 +128,12 @@ export interface SettledPayment {
   afterCancel?: true;
 }
 
+/** How the payment of one order the buyer named stands (QuoteService.ownPayment). */
+export interface OwnPayment extends Omit<SettledPayment, 'paid'> {
+  /** `unpaid`: nothing was taken for it, and nothing can be any more. `checking`: a charge of it may still go through. */
+  state: 'paid' | 'refunded' | 'unpaid' | 'checking';
+}
+
 /**
  * A pickup cart priced as a sale in Calgary: Alberta's tax and no courier, whatever province, postal code or courier option came
  * with it. Throws while pickup isn't offered (switch off or no instructions). A shipped cart is returned unchanged.
@@ -192,6 +198,13 @@ const OWN_CHARGING = `select o.id from public.orders o
 const RECOVERED = `exists (select 1 from public.order_events e
     where e.order_id = o.id and e.event_type = 'paid' and e.data ->> 'recovered_by' is not null)`;
 
+/** Its money arrived for this order (`o`) only after it had been cancelled. */
+const AFTER_CANCEL = `exists (select 1 from public.order_events e where e.order_id = o.id and e.event_type = 'paid_after_cancel')`;
+
+/** What the order (`o`) holds, as JSON. */
+const HOLDS = `(select coalesce(json_agg(json_build_object('variationId', oi.square_variation_id, 'quantity', oi.quantity) order by oi.id), '[]')
+  from public.order_items oi where oi.order_id = o.id)`;
+
 /**
  * How the buyer's latest own checkout (by account $1 or the tab's token hash $2) that this quote is about (OWN_ORDER_ABOUT, the same
  * test as OWN_CHARGING's) whose charge was asked for ended, when it was settled in the last $5 minutes (SETTLED_SHOWN_MINUTES). Only that latest one is looked at,
@@ -213,10 +226,9 @@ const OWN_SETTLED = `with latest as (
    order by o.id desc
    limit 1)
 select o.id, o.status, o.paid_at is not null as paid, o.discount_code,
-       exists (select 1 from public.order_events e where e.order_id = o.id and e.event_type = 'paid_after_cancel') as after_cancel,
+       ${AFTER_CANCEL} as after_cancel,
        ${RECOVERED} as recovered,
-       (select coalesce(json_agg(json_build_object('variationId', oi.square_variation_id, 'quantity', oi.quantity) order by oi.id), '[]')
-          from public.order_items oi where oi.order_id = o.id) as items
+       ${HOLDS} as items
   from latest o
  where (${PAYMENT_RECORDED_AT} > now() - make_interval(mins => $5::int)
         and o.status not in ('pending', 'cancelled', 'refunded')
@@ -226,6 +238,30 @@ select o.id, o.status, o.paid_at is not null as paid, o.discount_code,
         and exists (select 1 from public.order_events e
                      where e.order_id = o.id and e.event_type = 'payment_failed'
                        and e.created_at > now() - make_interval(mins => $5::int)))`;
+
+/**
+ * How the payment of order $3 stands, however long ago it was made, when it is the asker's own (by account $1 or the tab's token hash
+ * $2). Unlike OWN_SETTLED, which has to guess which payment a cart is about, the order is named, so neither its age nor a later order
+ * for the same item matters.
+ *  - unpaid only when that is certain: cancelled before any charge was asked for (a cancelled order is never charged:
+ *    OrdersService.beginCapture), or with every charge refused, or after the provider said it holds nothing ('payment_failed', and
+ *    'sold_out' after an attempt), and not found to hold money since.
+ *  - no row for what nobody knows yet: pending with no charge asked for (the browser's request may still be on its way), or cancelled
+ *    while its charge was unsure.
+ */
+const OWN_PAYMENT = `select * from (
+  select o.id, o.status, ${AFTER_CANCEL} as after_cancel, ${HOLDS} as items,
+         case when o.paid_at is not null then case o.status when 'refunded' then 'refunded' else 'paid' end
+              when ${CHARGE_UNSURE} then 'checking'
+              when o.status = 'cancelled' and not ${HELD_FOR_CANCELLED}
+                   and (o.provider_metadata ->> 'capture_started_at' is null or ${EVERY_ATTEMPT_REFUSED}
+                        or exists (select 1 from public.order_events e
+                                    where e.order_id = o.id and e.event_type in ('payment_failed', 'sold_out'))) then 'unpaid'
+         end as state
+    from public.orders o
+   where o.id = $3::bigint
+     and (o.user_id = $1::uuid or o.provider_metadata ->> '${HOLD_TOKEN_HASH}' = $2::text)) p
+ where state is not null`;
 
 /**
  * The asker's own order was just paid for these units (ownSettled): a line that can't be had because that order took it says so,
@@ -384,6 +420,33 @@ export class QuoteService {
       ...(row.paid && row.after_cancel ? { afterCancel: true as const } : {}),
       discountCode: row.discount_code,
       recovered: row.recovered,
+    };
+  }
+
+  /**
+   * How the payment of this order stands, for a buyer who proves it is theirs (OWN_PAYMENT). Null for anyone else, for an order that
+   * doesn't exist, and while the shop itself can't tell: the three answers are the same, so a guessed number learns nothing.
+   */
+  async ownPayment(owner: HoldOwner, orderId: number): Promise<OwnPayment | null> {
+    if (!owner.userId && !owner.holdToken) return null;
+    const row = await this.db.one<{
+      id: number;
+      status: string;
+      after_cancel: boolean;
+      items: { variationId: string; quantity: number }[];
+      state: OwnPayment['state'];
+    }>(OWN_PAYMENT, [
+      owner.userId,
+      owner.holdToken ? holdTokenHash(owner.holdToken) : null,
+      orderId,
+    ]);
+    if (!row) return null;
+    return {
+      orderId: Number(row.id),
+      state: row.state,
+      status: row.status,
+      items: row.items.map((i) => ({ variationId: i.variationId, quantity: Number(i.quantity) })),
+      ...(row.state === 'paid' && row.after_cancel ? { afterCancel: true as const } : {}),
     };
   }
 
