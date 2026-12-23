@@ -93,6 +93,7 @@ const NOT_A_CANCEL = [
   'charge_unanswered_alert',
   'confirmation_emailed',
   'payment_recovered',
+  'payment_held_alert',
 ];
 
 /** The pending orders among $1 that may be cancelled, locked; with $2 false, only those no charge was asked for yet. */
@@ -251,13 +252,30 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
             )?.n ?? 0,
           )
         : 0;
-      const quote = await this.quotes.quote(input, tx, { openCodeUses, releasing: mine });
+      // The tab's earlier payment for one of these items was recorded after its answer was lost, and its page has not heard: the website
+      // stops sending the token once it has. The quote then says so (paymentSettled) instead of the item being charged a second time.
+      const tab = { userId: null, holdToken };
+      const settled = await this.quotes.ownSettled(tab, { variationIds, code }, tx);
+      const alreadyBought =
+        !!settled?.recovered && settled.items.some((i) => variationIds.includes(i.variationId));
+      const quote = await this.quotes.quote(input, tx, {
+        openCodeUses,
+        releasing: mine,
+        ...(alreadyBought ? { owner: tab } : {}),
+      });
       // A code that stopped working since the shopper saw it (expired, used up) changes the price: show them first.
       const lostCode = !!input.discountCode?.trim() && !quote.discount;
       // the courier option the shopper picked isn't offered any more (rates changed): show them the new choices first
       const lostOption =
         !pickup && !!input.shippingOption && quote.shippingOption?.id !== input.shippingOption;
-      if (!quote.lines.length || quote.warnings.length || lostCode || lostOption || elsewhere)
+      if (
+        !quote.lines.length ||
+        quote.warnings.length ||
+        lostCode ||
+        lostOption ||
+        elsewhere ||
+        alreadyBought
+      )
         return { changed: quote };
       await this.cancelPending(tx, mine, 'superseded', {});
       const settings = await this.store.settings(tx);
@@ -416,9 +434,10 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
    * it a moment ago), claims a use of its discount code (refusing, and cancelling the order, when the code is used up or this customer
    * has used a once-per-customer one on another order, so nobody is charged a price that no longer holds), and marks the charge as
    * started so no new checkout cancels it while money may move.
-   * Returns the attempt's capture_started_at (for noteAnsweredFailure).
+   * Returns the attempt's capture_started_at (for noteAnsweredFailure), and whether an earlier one had no definite answer (`again`: the
+   * provider may answer this attempt with that one's payment).
    */
-  async beginCapture(orderId: number): Promise<string> {
+  async beginCapture(orderId: number): Promise<{ startedAt: string; again: boolean }> {
     const outcome = await this.db.transaction(async (tx) => {
       const order = await this.db.one<
         Pick<
@@ -471,15 +490,16 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         }
       }
       // a new attempt: an earlier one with no definite answer is remembered (capture_unsure_since) until the whole order is settled
-      const started = await this.db.one<{ at: string }>(
+      const started = await this.db.one<{ startedAt: string; again: boolean }>(
         `update public.orders
             set provider_metadata = ${BEGIN_ATTEMPT} || jsonb_build_object('code_claimed', $2::boolean)
           where id = $1
-        returning provider_metadata ->> 'capture_started_at' as at`,
+        returning provider_metadata ->> 'capture_started_at' as "startedAt",
+                  provider_metadata ->> 'capture_unsure_since' is not null as again`,
         [orderId, claimed],
         tx,
       );
-      return started!.at;
+      return started!;
     });
     if (outcome instanceof AppError) throw outcome;
     return outcome;

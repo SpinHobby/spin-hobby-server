@@ -6,6 +6,7 @@ import { EmailService } from '../../integrations/email/email.service.js';
 import { orderAlertEmails, orderAlertsOff, paymentAlertEmails } from '../../config/email.config.js';
 import { isStaging } from '../../config/app.config.js';
 import { CHARGE_UNSURE } from './unsure-charge.js';
+import { HELD_FOR_CANCELLED } from './held-payment.js';
 import { ALSO_PAID_IDS, AWAITING_DECISION } from './paid-after-cancel.js';
 import { UNSURE_ELSEWHERE } from './short-stock.js';
 
@@ -44,22 +45,23 @@ const OFF_SQUARE_VARIATIONS = `select distinct oi.square_variation_id
    and o.square_order_id is null and o.status = 'paid' and o.paid_at > now() - interval '30 days'`;
 
 /**
- * The money alerts (a `charge_unanswered_alert` or `paid_after_cancel` event, written `delivered: false`) whose email has not
- * reached every address yet, of the last month (Resend's monthly limit can hold one that long), while they still need a person: a
- * charge still unsure, a late payment not yet refunded or shipped. Events from before delivery was recorded (no `delivered` key)
- * count as delivered. One that was tried and failed waits longer each time (10 minutes after the first try, then 20, 40... at most
- * 4 hours), so a mail service that stays down neither floods it nor the log.
+ * The money alerts (a `charge_unanswered_alert`, `paid_after_cancel` or `payment_held_alert` event, written `delivered: false`) whose
+ * email has not reached every address yet, of the last month (Resend's monthly limit can hold one that long), while they still need a
+ * person: a charge still unsure, a late payment not yet refunded or shipped, money still held for a cancelled order. Events from
+ * before delivery was recorded (no `delivered` key) count as delivered. One that was tried and failed waits longer each time (10
+ * minutes after the first try, then 20, 40... at most 4 hours), so a mail service that stays down neither floods it nor the log.
  */
 const UNDELIVERED_ALERTS = `select e.id
   from public.order_events e
   join public.orders o on o.id = e.order_id
- where e.event_type in ('charge_unanswered_alert', 'paid_after_cancel')
+ where e.event_type in ('charge_unanswered_alert', 'paid_after_cancel', 'payment_held_alert')
    and e.data ->> 'delivered' = 'false'
    and e.created_at > now() - interval '31 days'
    and (e.data ->> 'tried_at' is null
         or (e.data ->> 'tried_at')::timestamptz
            < now() - make_interval(mins => least(5 * power(2, coalesce((e.data ->> 'tries')::int, 0)), 240)::int))
    and case e.event_type when 'charge_unanswered_alert' then ${CHARGE_UNSURE}
+                         when 'payment_held_alert' then ${HELD_FOR_CANCELLED}
                          else o.status::text = any($1::text[]) end
  order by e.id
  limit 50`;
@@ -96,7 +98,7 @@ const LATE_ALERT_OF = `select id from public.order_events
 interface AlertEvent {
   id: number;
   order_id: number;
-  event_type: 'charge_unanswered_alert' | 'paid_after_cancel';
+  event_type: 'charge_unanswered_alert' | 'paid_after_cancel' | 'payment_held_alert';
   data: {
     stage?: 'stuck' | 'reminder';
     sent_to?: string[];
@@ -106,6 +108,13 @@ interface AlertEvent {
     stock_checked?: boolean;
   };
 }
+
+/** What the log calls each alert. */
+const ALERT_NAMES: Record<AlertEvent['event_type'], string> = {
+  charge_unanswered_alert: 'Payment-unanswered',
+  paid_after_cancel: 'Paid-after-cancel',
+  payment_held_alert: 'Payment-to-settle',
+};
 
 /** Logged once per process: alerts are on but nobody is named to get them. */
 let warnedNoRecipients = false;
@@ -189,8 +198,8 @@ export class OrderAlertsService implements OnModuleDestroy {
 
   /**
    * OrdersService.flagUnanswered's hook: every money alert not yet delivered to all of the shop's addresses goes to those it has not
-   * reached ("Payment unanswered" with the payment check's last reason, "Still unanswered", "Paid after it was cancelled"). Best
-   * effort, waited for at most ALERT_WAIT_MS.
+   * reached ("Payment unanswered" with the payment check's last reason, "Still unanswered", "Paid after it was cancelled", "Payment to
+   * settle"). Best effort, waited for at most ALERT_WAIT_MS.
    */
   notifyPending(): Promise<void> {
     return this.bounded(this.deliverAlerts());
@@ -444,8 +453,7 @@ export class OrderAlertsService implements OnModuleDestroy {
       } catch (e) {
         this.logger.warn(`Stock check for order #${orderId} failed: ${errorText(e)}`);
       }
-    const what =
-      alert.event_type === 'paid_after_cancel' ? 'Paid-after-cancel' : 'Payment-unanswered';
+    const what = ALERT_NAMES[alert.event_type];
     const warned = alert.data.warned === true;
     const recipients = paymentAlertEmails();
     const reached = new Set(alert.data.sent_to ?? []);
@@ -453,7 +461,7 @@ export class OrderAlertsService implements OnModuleDestroy {
     if (!recipients.length || (due.length && !this.email.configured)) {
       if (!warned)
         this.logger.warn(
-          `Order #${orderId}: no one could be emailed (${what} alert): ${recipients.length ? 'email is not set up' : 'set OWNER_EMAILS and STAFF_EMAILS'}. It is tried again later${alert.event_type === 'charge_unanswered_alert' ? '; it shows on /health' : ''}.`,
+          `Order #${orderId}: no one could be emailed (${what} alert): ${recipients.length ? 'email is not set up' : 'set OWNER_EMAILS and STAFF_EMAILS'}. It is tried again later${alert.event_type === 'paid_after_cancel' ? '' : '; it shows on /health'}.`,
         );
       await this.db.exec(SETTLE_ALERT, [eventId, false, true]);
       return;
@@ -495,9 +503,14 @@ export class OrderAlertsService implements OnModuleDestroy {
     ]);
     if (!order) return null;
     const staging = isStaging() ? '[Staging] ' : '';
+    const reason = order.provider_metadata?.payment_unknown_reason;
+    if (alert.event_type === 'payment_held_alert')
+      return {
+        subject: `${staging}Payment to settle: order #${orderId} was cancelled`,
+        html: this.email.heldPaymentHtml(order, items, typeof reason === 'string' ? reason : null),
+      };
     if (alert.event_type === 'charge_unanswered_alert') {
       const reminder = alert.data.stage === 'reminder';
-      const reason = order.provider_metadata?.payment_unknown_reason;
       return {
         subject: `${staging}${reminder ? 'Still unanswered' : 'Payment unanswered'}: order #${orderId}, items held`,
         html: this.email.unansweredChargeHtml(order, items, {

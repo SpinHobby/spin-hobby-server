@@ -100,8 +100,9 @@ Resend's free plan allows about 100 emails a day and 3,000 a month (check resend
 - news and reminders (restock alerts, cart reminders, pre-order news) stop at 80% of the limit, leaving the rest for what matters;
 - sign-up codes and order emails (receipts, shipped, refunds) keep going until the limit itself;
 - anything Resend turns away with 429 is queued too;
-- the two emails about money that need a person ("Payment unanswered" and "Paid after it was cancelled") are never queued: until one is
-  really sent it counts as not delivered, and it is written again from the order as it is at the next try;
+- the emails about money that need a person ("Payment unanswered", "Paid after it was cancelled" and "Payment to settle", for a
+  cancelled order the provider still holds money for) are never queued: until one is really sent it counts as not delivered, and it is
+  written again from the order as it is at the next try;
 - every 10 minutes (`EMAIL_QUEUE_INTERVAL_MINUTES`) waiting emails go out while there is room: codes first, then orders, welcome
   emails, news; oldest first within each.
 
