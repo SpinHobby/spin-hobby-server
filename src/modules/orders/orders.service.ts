@@ -762,9 +762,11 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     data: Record<string, unknown>,
     tx: Queryable,
   ) {
+    // (a payment check that found nothing after the cancel only noted so, NOTHING_TAKEN: that is not how it was cancelled)
     const cancel = await this.db.one<{ event_type: string; data: Record<string, unknown> | null }>(
       `select event_type, data from public.order_events
-        where order_id = $1 and event_type <> all ($2::text[]) order by id desc limit 1`,
+        where order_id = $1 and event_type <> all ($2::text[]) and data ->> 'after_cancel' is null
+        order by id desc limit 1`,
       [orderId, NOT_A_CANCEL],
       tx,
     );

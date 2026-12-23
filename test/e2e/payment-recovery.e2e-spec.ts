@@ -525,7 +525,12 @@ describe('the payment check', () => {
       expect((await recovery.run()).released).toBe(1);
       expect((await order(orderId)).provider_metadata.payment_checked_at).toBeTruthy();
       expect((await recovery.run()).checked).toBe(0);
-      expect((await events(orderId)).map((e) => e.event_type)).toEqual(['created', 'expired']);
+      // noted in its history too, once: the buyer's open checkout is told they were not charged
+      expect((await events(orderId)).map((e) => e.event_type)).toEqual([
+        'created',
+        'expired',
+        'payment_failed',
+      ]);
     } finally {
       mock.restore();
     }

@@ -20,9 +20,10 @@
  *    provider finishes it or a person voids it there (the next check then releases it on its own).
  *  - staff cancel counts its STUCK_AFTER_MINUTES from the latest attempt (capture_started_at), not the earliest: that attempt's own
  *    request may still be running. So after a retry the order can be on the alert a few minutes before Cancel is allowed.
- * A cancelled order stays in the payment check for a week from its cancel (UNSETTLED_CHARGE, `cancelled_at`): a payment that still lands
- * then is recorded late, never lost, and the owner and staff are emailed that it was paid after it was cancelled and needs a decision
- * (OrderAlertsService, "Paid after it was cancelled"). A staff-cancelled order leaves the stuck-payment count at once (STUCK).
+ * A cancelled order stays in the payment check until the provider says it took nothing, for a week from its cancel at most
+ * (UNSETTLED_CHARGE, `cancelled_at`). A payment that still lands is recorded late, by the check or, however long after and whatever the
+ * check was told, by the provider's webhook; the owner and staff are emailed that it was paid after it was cancelled and needs a
+ * decision (OrderAlertsService, "Paid after it was cancelled"). A staff-cancelled order leaves the stuck-payment count at once (STUCK).
  *
  * Two keys of provider_metadata carry the attempts (OrdersService.beginCapture, noteAnsweredFailure):
  *  - capture_answered_for: the latest attempt (capture_started_at) was refused for certain (squareRefusedForCertain);
