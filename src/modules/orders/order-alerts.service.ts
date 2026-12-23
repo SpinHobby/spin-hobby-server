@@ -48,8 +48,8 @@ const OFF_SQUARE_VARIATIONS = `select distinct oi.square_variation_id
  * The money alerts (a `charge_unanswered_alert`, `paid_after_cancel` or `payment_held_alert` event, written `delivered: false`) whose
  * email has not reached every address yet, of the last month (Resend's monthly limit can hold one that long), while they still need a
  * person: a charge still unsure, a late payment not yet refunded or shipped, money still held for a cancelled order. Events from
- * before delivery was recorded (no `delivered` key) count as delivered. One that was tried and failed waits longer each time (10 minutes after the first try, then 20, 40... at most
- * 4 hours), so a mail service that stays down neither floods it nor the log.
+ * before delivery was recorded (no `delivered` key) count as delivered. One that was tried and failed waits longer each time (10
+ * minutes after the first try, then 20, 40... at most 4 hours), so a mail service that stays down neither floods it nor the log.
  */
 const UNDELIVERED_ALERTS = `select e.id
   from public.order_events e
