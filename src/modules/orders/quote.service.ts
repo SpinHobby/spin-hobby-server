@@ -19,6 +19,7 @@ import {
   holdTokenHash,
   type HoldOwner,
 } from './own-hold.js';
+import { HELD_FOR_CANCELLED } from './held-payment.js';
 import { PAYMENT_RECORDED_AT } from './payment-recorded.js';
 import { CHARGE_UNSURE } from './unsure-charge.js';
 import {
@@ -199,7 +200,7 @@ const RECOVERED = `exists (select 1 from public.order_events e
  *    the charge itself never told the browser. Proven by the tab's token (the website forgets it once a payment is answered), or, for
  *    a match by account alone, by the payment having been recorded by the payment check or a provider webhook (`recovered_by` in the
  *    'paid' event, PaymentRecoveryService.settle), so an ordinary earlier purchase of the same item is never reported as news.
- *  - not paid: cancelled with a 'payment_failed' event, the provider having taken nothing for it.
+ *  - not paid: cancelled with a 'payment_failed' event, the provider having taken nothing for it (and not found to hold money since).
  * Anything else is no row: still pending, or cancelled while its charge was still unsure (by staff, OrdersService.cancelUnpaid, or
  * by the hold before the unsure-charge rule, 'expired': nobody knows yet whether it was paid), or an ordinary purchase.
  */
@@ -220,7 +221,7 @@ select o.id, o.status, o.paid_at is not null as paid, o.discount_code,
         and o.status not in ('pending', 'cancelled', 'refunded')
         and (o.provider_metadata ->> '${HOLD_TOKEN_HASH}' = $2::text
              or ${RECOVERED}))
-    or (o.status = 'cancelled' and o.paid_at is null
+    or (o.status = 'cancelled' and o.paid_at is null and not ${HELD_FOR_CANCELLED}
         and exists (select 1 from public.order_events e
                      where e.order_id = o.id and e.event_type = 'payment_failed'
                        and e.created_at > now() - make_interval(mins => $5::int)))`;

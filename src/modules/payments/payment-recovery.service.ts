@@ -10,6 +10,7 @@ import {
   paymentRecoveryAfterMinutes,
   paymentRecoveryIntervalMinutes,
 } from '../../config/payments.config.js';
+import { NOTE_HELD } from '../orders/held-payment.js';
 import { OrdersService, type ChargeAtProvider } from '../orders/orders.service.js';
 import { SquareOrderCloser } from './square-order-closer.service.js';
 import { testPaymentsActive } from './test-payments.js';
@@ -61,12 +62,12 @@ const NOTHING_TAKEN = `with checked as (
 /**
  * When the provider was last asked about the order, whatever it said (orders the check keeps asking about take turns), and, when it
  * gave no definite answer, why ($2), whether it said the payment is still in progress ($3: staff cancel waits for it then,
- * OrdersService.cancelUnpaid) and whether only a person can settle it ($4). $3 and $4 null (the provider could not be asked) keep what
- * its last real answer said: one failed lookup must never let staff cancel a payment the provider still has in progress, nor hide why a
- * person is needed.
+ * OrdersService.cancelUnpaid), whether only a person can settle it ($4) and whether it still holds money for it then ($5, NOTE_HELD
+ * writes when that began). $3, $4 and $5 null (the provider could not be asked) keep what its last real answer said: one failed lookup
+ * must never let staff cancel a payment the provider still has in progress, nor hide why a person is needed.
  */
 const MARK_ASKED = `update public.orders
-    set provider_metadata = provider_metadata
+    set provider_metadata = (case when $5::boolean is false then provider_metadata - 'payment_held_since' else provider_metadata end)
       || jsonb_build_object('payment_asked_at', now(),
            'payment_unknown_reason',
              case when $4::boolean is null and (provider_metadata ->> 'payment_needs_person')::boolean
@@ -89,13 +90,15 @@ type Verdict =
   | { kind: 'none' }
   /**
    * Still in progress (`inProgress`: the provider may still complete it), or an answer only a person can settle (`needsPerson`: it holds
-   * a payment that does not match the order, or one already refunded there): asked again next time.
+   * a payment that does not match the order, or one already refunded there; `holdsMoney`: not all of it was returned): asked again
+   * next time.
    */
   | ({ kind: 'unknown' } & Unknown);
 interface Unknown {
   reason: string;
   inProgress?: boolean;
   needsPerson?: boolean;
+  holdsMoney?: boolean;
 }
 
 /** What a completed payment in hand means for its order. */
@@ -197,6 +200,7 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
           'a test payment: no provider to ask',
           null,
           null,
+          null,
         ]);
         continue;
       }
@@ -211,6 +215,7 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
         await this.db.exec(MARK_ASKED, [
           order.id,
           'the payment provider could not be asked',
+          null,
           null,
           null,
         ]);
@@ -229,7 +234,9 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
       unknown?.reason ?? null,
       !!unknown?.inProgress,
       !!unknown?.needsPerson,
+      !!unknown?.holdsMoney,
     ]);
+    if (unknown?.holdsMoney) await this.db.exec(NOTE_HELD, [orderId]);
   }
 
   /**
@@ -250,6 +257,7 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
         kind: 'unknown',
         reason: personReason(order),
         needsPerson: true,
+        holdsMoney: !!order.provider_metadata?.payment_held_since,
       };
     return verdict;
   }
@@ -365,12 +373,14 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
         kind: 'unknown',
         reason: 'the Square payment was refunded in Square',
         needsPerson: true,
+        holdsMoney: refunded < Number(amount?.amount),
       };
     if (Number(amount?.amount) !== Number(order.total_cents) || amount?.currency !== 'CAD')
       return {
         kind: 'unknown',
         reason: `Square took ${dollars(amount?.amount)} ${amount?.currency} for a ${dollars(order.total_cents)} CAD order`,
         needsPerson: true,
+        holdsMoney: true,
       };
     return {
       kind: 'paid',
@@ -399,6 +409,7 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
         kind: 'unknown',
         reason: 'the PayPal payment was refunded in PayPal',
         needsPerson: true,
+        holdsMoney: true,
       };
     if (done) return this.paypalVerdict(order, paypalOrderId, done);
     if (captures.some((c) => c.status === 'PENDING'))
@@ -412,6 +423,7 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
             kind: 'unknown',
             reason: `a PayPal capture with status ${other.status}`,
             needsPerson: /REFUNDED$/.test(String(other.status)),
+            holdsMoney: other.status === 'PARTIALLY_REFUNDED',
           }
         : { kind: 'none' };
     }
@@ -432,6 +444,7 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
         kind: 'unknown',
         reason: `PayPal captured ${dollars(cents(amount?.value))} ${amount?.currency_code} for a ${dollars(order.total_cents)} CAD order`,
         needsPerson: true,
+        holdsMoney: true,
       };
     return {
       kind: 'paid',
