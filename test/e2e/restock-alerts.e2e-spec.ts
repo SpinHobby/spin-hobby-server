@@ -77,6 +77,19 @@ describe("a shopper's restock alerts", () => {
     expect(await productIds(staff)).toEqual(['BDG1']);
   });
 
+  it('stays with the account that set it when someone else types the same email', async () => {
+    await notifyMe('BDG1_V');
+    await notifyMe('BDG1_V', staff);
+    expect(await productIds(staff)).toEqual([]);
+    expect(await productIds()).toEqual(['BDG1']);
+  });
+
+  it('joins the account when a shopper who asked as a guest asks again signed in', async () => {
+    await notifyMe('BDG1_V', null);
+    await notifyMe('BDG1_V');
+    expect(await productIds()).toEqual(['BDG1']);
+  });
+
   it('is only for signed-in customers', async () => {
     await http.get('/alerts/mine').expect(401);
     await http.delete(`/alerts/${randomUUID()}`).expect(401);

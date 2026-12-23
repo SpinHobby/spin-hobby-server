@@ -12,7 +12,10 @@ type AlertRow = StorefrontProductRow & { alert_id: string };
 export class RestockAlertService {
   constructor(private readonly db: Db) {}
 
-  /** Signing up again re-arms an alert that was already sent. */
+  /**
+   * Signing up again re-arms an alert that was already sent. An alert that belongs to an account stays with it: anyone can type
+   * someone else's email here, and taking the alert over would let them cancel it.
+   */
   async subscribe(email: string, variationId: string, userId: string | null) {
     const variation = await this.db.one(
       'select 1 from public.catalog_variations where square_variation_id = $1',
@@ -22,7 +25,7 @@ export class RestockAlertService {
     await this.db.exec(
       `insert into public.stock_alerts (email, square_variation_id, user_id, notified_at)
        values ($1, $2, $3, null)
-       on conflict (email, square_variation_id) do update set user_id = coalesce(excluded.user_id, stock_alerts.user_id), notified_at = null`,
+       on conflict (email, square_variation_id) do update set user_id = coalesce(stock_alerts.user_id, excluded.user_id), notified_at = null`,
       [email, variationId, userId],
     );
   }
