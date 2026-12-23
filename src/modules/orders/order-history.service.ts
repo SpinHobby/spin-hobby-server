@@ -6,13 +6,16 @@ import { atLeast } from '../auth/roles.js';
 import { localPickupInstructions } from '../../config/pickup.config.js';
 import { isPickup, type OrderDeliveryColumns } from './delivery.js';
 import { withoutHoldHash } from './own-hold.js';
-import type { OrderRow, OrderWithDetails } from '../../database/rows.js';
+import type { OrderWithDetails } from '../../database/rows.js';
 import {
-  BUYER_ORDER_COLUMNS,
+  buyerAfterCancel,
   buyerEvents,
+  buyerListOrder,
   buyerOrder,
   buyerRefundedCents,
   buyerStage,
+  PAST_CHECKOUT,
+  type OrderWithHistory,
 } from './buyer-view.js';
 
 /** Looking up orders as the customer who placed them (or as staff). */
@@ -28,12 +31,16 @@ export const EVENTS_AS_JSON = `coalesce((select json_agg(e order by e.created_at
 export class OrderHistoryService {
   constructor(private readonly db: Db) {}
 
-  /** All of a customer's orders, newest first. */
-  list(userId: string) {
-    return this.db.many<Partial<OrderRow>>(
-      `select ${BUYER_ORDER_COLUMNS.join(', ')} from public.orders where user_id = $1 order by created_at desc`,
+  /** All of a customer's orders past checkout, newest first, each with where it stands (buyer-view.ts). */
+  async list(userId: string) {
+    const orders = await this.db.many<OrderWithHistory>(
+      `select o.*, ${EVENTS_AS_JSON}
+         from public.orders o
+        where o.user_id = $1 and ${PAST_CHECKOUT}
+        order by o.created_at desc`,
       [userId],
     );
+    return orders.map(buyerListOrder);
   }
 
   /**
@@ -91,14 +98,14 @@ export class OrderHistoryService {
   }
 
   /**
-   * An order past checkout (not pending) by its number and email (any capitals). `recent` (the confirmation page) only one that was
-   * actually paid, placed within the last day: an abandoned checkout is cancelled without being paid and has nothing to confirm.
+   * An order past checkout (PAST_CHECKOUT) by its number and email (any capitals). `recent` (the confirmation page) only one with a
+   * payment time, placed within the last day.
    */
   private async findAsGuest(orderId: number, email: string, recent: boolean) {
     const order = await this.db.one<OrderWithDetails>(
       `select o.*, ${ITEMS_AS_JSON}, ${EVENTS_AS_JSON}
          from public.orders o
-        where o.id = $1 and lower(o.billing_email) = $2 and o.status <> 'pending'
+        where o.id = $1 and lower(o.billing_email) = $2 and ${PAST_CHECKOUT}
           and (not $3::boolean or (o.paid_at is not null and o.created_at > now() - interval '1 day'))`,
       [orderId, email.toLowerCase(), recent],
     );
@@ -115,6 +122,8 @@ export class OrderHistoryService {
       status: order.status,
       // the order's stage by the admin's rule (buyer-view.ts): cancelled, ready for pickup, picked up...
       stage: buyerStage(order),
+      // paid after it had been cancelled, and its items still being checked: the pages promise no packing or pickup yet
+      afterCancel: buyerAfterCancel(order),
       createdAt: order.created_at,
       shippingMethod: order.shipping_method,
       // 'pickup' for an order collected in Calgary: the status page words it as a pickup (no tracking, no shipping)

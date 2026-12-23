@@ -628,7 +628,7 @@ describe('the proof stays with the tab', () => {
         await http
           .get('/orders/lookup')
           .query({ order: first.orderId, email: 'secret@example.com' })
-          .expect(200),
+          .expect(404), // superseded before it was paid: not an order to its buyer
         await http
           .get(`/admin/orders/${second.orderId}`)
           .set('Authorization', owner.auth)

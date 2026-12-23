@@ -4,7 +4,15 @@ import { OrdersService } from './orders.service.js';
 
 /** OrdersService with nothing behind it: only its timers are under test. */
 const service = () =>
-  new OrdersService({} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
+  new OrdersService(
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+  );
 
 const saved = { ...process.env };
 afterEach(() => {
@@ -65,9 +73,17 @@ describe('OrdersService.flagUnanswered', () => {
     } as unknown as Db;
     const notifyPending = async () => void ran.push('send');
     const none = {} as never;
-    await new OrdersService(db, none, none, none, none, {
-      notifyPending,
-    } as never).flagUnanswered();
+    await new OrdersService(
+      db,
+      none,
+      none,
+      none,
+      none,
+      {
+        notifyPending,
+      } as never,
+      none,
+    ).flagUnanswered();
     expect(ran).toEqual([
       expect.stringContaining('pg_advisory_xact_lock'),
       expect.stringContaining('insert into public.order_events'),
