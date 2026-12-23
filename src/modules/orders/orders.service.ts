@@ -93,6 +93,7 @@ const NOT_A_CANCEL = [
   'charge_unanswered_alert',
   'confirmation_emailed',
   'payment_recovered',
+  'payment_held_alert',
 ];
 
 /** The pending orders among $1 that may be cancelled, locked; with $2 false, only those no charge was asked for yet. */

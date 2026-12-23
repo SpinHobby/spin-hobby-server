@@ -54,6 +54,15 @@ const pickupBox = (instructions: string | null | undefined) =>
   instructions
     ? `<div style="margin:0 0 18px;padding:14px 16px;border-radius:12px;background:${EMAIL_COLORS.bg}"><p style="margin:0 0 6px"><strong>How pickup works</strong></p><p style="margin:0">${multiline(instructions)}</p></div>`
     : '';
+/** An order's items in an email to the shop: each name with its quantity. */
+const itemRows = (items: Pick<OrderItemRow, 'name' | 'quantity'>[]) =>
+  items
+    .map(
+      (i) =>
+        `<tr><td style="padding:4px 12px 4px 0">${escape(i.name)}</td>` +
+        `<td style="padding:4px 0;white-space:nowrap">× ${escape(i.quantity)}</td></tr>`,
+    )
+    .join('');
 /** The email's links to the website, tagged with utm_source=email and the kind of email (see utm.ts). */
 const tagged = (medium: EmailMedium, html: string) => tagEmailLinks(html, site(), medium);
 /**
@@ -687,13 +696,6 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   ) {
     const C = EMAIL_COLORS;
     const provider = order.provider === 'paypal' ? 'PayPal' : 'Square';
-    const rows = items
-      .map(
-        (i) =>
-          `<tr><td style="padding:4px 12px 4px 0">${escape(i.name)}</td>` +
-          `<td style="padding:4px 0;white-space:nowrap">× ${escape(i.quantity)}</td></tr>`,
-      )
-      .join('');
     const how =
       options.cancelledBy === 'staff'
         ? options.chargeUnanswered
@@ -714,7 +716,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       short +
       `<p>${provider} took <strong>${money(order.total_cents)} CAD</strong> for web order <strong>#${escape(order.id)}</strong>, ` +
       `which had already been cancelled ${how}. Its items were back on sale in between, so they may have been sold again.</p>` +
-      `<table style="border-collapse:collapse">${rows}</table>` +
+      `<table style="border-collapse:collapse">${itemRows(items)}</table>` +
       also +
       `<p><strong>It needs a decision today:</strong> if the units are still here, ship it as usual. If they are not, or the buyer ` +
       `paid twice, refund it in the admin. The buyer's receipt says we are checking the items and will email either tracking or a refund.</p>` +
@@ -735,13 +737,6 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   ) {
     const C = EMAIL_COLORS;
     const provider = order.provider === 'paypal' ? 'PayPal' : 'Square';
-    const rows = items
-      .map(
-        (i) =>
-          `<tr><td style="padding:4px 12px 4px 0">${escape(i.name)}</td>` +
-          `<td style="padding:4px 0;white-space:nowrap">× ${escape(i.quantity)}</td></tr>`,
-      )
-      .join('');
     const what = options.needsPerson
       ? `${provider} has a payment for it, but the shop does not record it by itself. Look the order up in ${provider} and settle it there: refund what is left of it, or agree with the buyer. ` +
         `Then press Cancel order in the admin to put the items back on sale: cancelling refunds nothing.`
@@ -751,13 +746,34 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       `<p>The charge for web order <strong>#${escape(order.id)}</strong> (<strong>${money(order.total_cents)} CAD</strong>) has ` +
       (options.needsPerson ? 'needed a person ' : `had no answer from ${provider} `) +
       `${options.reminder ? 'for a day now' : 'for more than 15 minutes'}. ${options.needsPerson ? 'These' : 'The buyer may or may not have paid, so these'} items stay held and off sale:</p>` +
-      `<table style="border-collapse:collapse">${rows}</table>` +
+      `<table style="border-collapse:collapse">${itemRows(items)}</table>` +
       (options.reason
         ? `<p><strong>Last payment check:</strong> ${escape(options.reason)}.</p>`
         : '') +
       `<p><strong>What to do:</strong> ${what}</p>` +
       emailButton(`${site()}/admin#Orders/${order.id}`, `Open order #${order.id} in Admin`) +
       `<p style="font-size:12px;color:${C.muted}">You get this once when a payment goes unanswered, and once more if it is still unanswered a day later.</p>`
+    );
+  }
+
+  /**
+   * "Payment to settle" to the owner and staff (OrderAlertsService.deliverAlerts): the provider holds money for a cancelled order that the
+   * shop never records by itself (orders/held-payment.ts); `reason` is what the provider said.
+   */
+  heldPaymentHtml(
+    order: Pick<OrderRow, 'id' | 'total_cents' | 'provider'>,
+    items: Pick<OrderItemRow, 'name' | 'quantity'>[],
+    reason: string | null,
+  ) {
+    const C = EMAIL_COLORS;
+    const provider = order.provider === 'paypal' ? 'PayPal' : 'Square';
+    return (
+      `<p>Web order <strong>#${escape(order.id)}</strong> (<strong>${money(order.total_cents)} CAD</strong>) was cancelled, but ${provider} still holds money for it. The shop does not record this payment by itself, and the items are not held:</p>` +
+      `<table style="border-collapse:collapse">${itemRows(items)}</table>` +
+      (reason ? `<p><strong>Last payment check:</strong> ${escape(reason)}.</p>` : '') +
+      `<p><strong>What to do:</strong> look the order up in ${provider} and refund what is left of the payment there, or agree with the buyer.</p>` +
+      emailButton(`${site()}/admin#Orders/${order.id}`, `Open order #${order.id} in Admin`) +
+      `<p style="font-size:12px;color:${C.muted}">You get this once for each cancelled order.</p>`
     );
   }
 

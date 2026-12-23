@@ -271,7 +271,9 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   503 and taken again when the provider sends it again.
 - **Only a person settles some answers.** A payment of another amount, or one already refunded at the provider, is never
   recorded as an ordinary paid order: the admin and the alert email say what the provider holds (`needs_person`). No
-  webhook or retry overrides that.
+  webhook or retry overrides that. When the order is cancelled and the provider still holds some of the money, the owner
+  and staff get one "Payment to settle" email and `/health` counts the order until the provider says the rest was
+  returned, for a month at most (`orders/held-payment.ts`).
 - **A Square payment recorded after the fact is dated when Square took it** (`paid_at`; `payment_recorded_at` in its
   metadata is when the shop learned of it), so a stock count Square sent in between is known to include the sale.
 - **A refund puts back what the payment took.** A hand-entered unit that was already gone when the payment arrived is

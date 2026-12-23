@@ -5,6 +5,7 @@ import { MANUAL_ID_PREFIX } from '../../src/modules/catalog/manual-id.js';
 import { OrderAlertsService } from '../../src/modules/orders/order-alerts.service.js';
 import { OrdersService } from '../../src/modules/orders/orders.service.js';
 import { PaymentRecoveryService } from '../../src/modules/payments/payment-recovery.service.js';
+import { StuckPaymentsService } from '../../src/modules/payments/stuck-payments.service.js';
 import { CartReminderService } from '../../src/modules/reminders/cart-reminder.service.js';
 import { mockFetch, seedProduct } from '../support/harness.js';
 import { address, startShop } from '../support/shop.js';
@@ -928,5 +929,81 @@ describe('a hand-entered unit freed while a paid order still waits for one', () 
     );
     await cancelPaid(sold[0]);
     expect(await stockOf(item)).toBe(1);
+  });
+});
+
+describe('money the provider holds for a cancelled order', () => {
+  const stuck = () => shop.app.get(StuckPaymentsService).report();
+  const subject = (id: number) => `Payment to settle: order #${id} was cancelled`;
+  const about = (mail: { to: string; subject: string; html: string }[], id: number) =>
+    toShop(mail).filter((m) => m.subject === subject(id));
+  const tellShop = () => withProviders({}, () => orders.flagUnanswered());
+
+  it.each([
+    ['another amount', 'the check', { amount_money: { amount: 1234, currency: 'CAD' } }, /12\.34/],
+    ['another amount', 'a webhook', { amount_money: { amount: 1234, currency: 'CAD' } }, /12\.34/],
+    ['a part refund', 'the check', { refunded_money: { amount: 100 } }, /refunded in Square/],
+    ['a part refund', 'a webhook', { refunded_money: { amount: 100 } }, /refunded in Square/],
+  ])('reaches the shop once and /health: %s, found by %s', async (_what, by, more, words) => {
+    process.env.PAYMENT_RECOVERY_INTERVAL_MINUTES = '2';
+    const before = (await stuck()).stuck;
+    const item = await product(1, 'manual');
+    const { orderId, holdToken } = await unsure(item);
+    await cancel(orderId);
+    if (by === 'a webhook') {
+      await withProviders({}, () => recovery.run());
+      expect((await detail(orderId)).cancelled_unanswered.nothing_taken_at).toBeTruthy();
+    }
+    const paid = await payment(orderId, more);
+    const found = () =>
+      by === 'a webhook'
+        ? withProviders({}, () => paymentWebhook(paid))
+        : withProviders({ list: [paid] }, () => recovery.run());
+    await found();
+    expect(await stuck()).toMatchObject({ ok: false, stuck: before + 1 });
+    expect((await stuck()).warning).toContain('cancelled');
+    expect((await detail(orderId)).cancelled_unanswered).toMatchObject({
+      needs_person: true,
+      nothing_taken_at: null,
+      watching: true,
+    });
+    expect((await quote(item, holdToken)).paymentSettled).toBeNull();
+    const [told, ...more_] = about(await tellShop(), orderId);
+    expect(told.html).toMatch(words);
+    expect(more_).toEqual([]);
+
+    await found();
+    expect(about(await tellShop(), orderId)).toEqual([]);
+    expect(await events(orderId, 'payment_held_alert')).toHaveLength(1);
+
+    // refunded in full there since: nothing is left to settle, also when the list does not show the payment at first
+    await withProviders({}, () => recovery.run());
+    expect((await stuck()).stuck).toBe(before + 1);
+    await withProviders({ list: [refundInSquare(paid)] }, () => recovery.run());
+    expect((await stuck()).stuck).toBe(before);
+    expect((await row(orderId)).status).toBe('cancelled');
+  });
+
+  it('says so for PayPal too', async () => {
+    await provider('paypal');
+    const { orderId, capture } = await unsurePayPal(await product(1, 'manual'));
+    await cancel(orderId);
+    const paypalOrder = paypalHolds({ ...capture, status: 'PARTIALLY_REFUNDED' });
+    await withProviders({ paypalOrder }, () => recovery.run());
+    expect(about(await tellShop(), orderId)).toHaveLength(1);
+    await withProviders({ paypalOrder: paypalHolds({ ...capture, status: 'REFUNDED' }) }, () =>
+      recovery.run(),
+    );
+    expect((await row(orderId)).provider_metadata.payment_held_since).toBeUndefined();
+  });
+
+  it('is not news when it was all returned, or before the order is cancelled', async () => {
+    const { orderId } = await unsure(await product(1, 'manual'));
+    const paid = await payment(orderId, { amount_money: { amount: 1234, currency: 'CAD' } });
+    await withProviders({ list: [paid] }, () => recovery.run());
+    expect(await events(orderId, 'payment_held_alert')).toEqual([]);
+    await cancel(orderId);
+    await withProviders({ list: [refundInSquare(paid)] }, () => recovery.run());
+    expect(await events(orderId, 'payment_held_alert')).toEqual([]);
   });
 });
