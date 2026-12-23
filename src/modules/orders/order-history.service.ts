@@ -8,6 +8,7 @@ import { isPickup, type OrderDeliveryColumns } from './delivery.js';
 import { withoutHoldHash } from './own-hold.js';
 import type { OrderWithDetails } from '../../database/rows.js';
 import {
+  buyerAfterCancel,
   buyerEvents,
   buyerListOrder,
   buyerOrder,
@@ -121,6 +122,8 @@ export class OrderHistoryService {
       status: order.status,
       // the order's stage by the admin's rule (buyer-view.ts): cancelled, ready for pickup, picked up...
       stage: buyerStage(order),
+      // paid after it had been cancelled, and its items still being checked: the pages promise no packing or pickup yet
+      afterCancel: buyerAfterCancel(order),
       createdAt: order.created_at,
       shippingMethod: order.shipping_method,
       // 'pickup' for an order collected in Calgary: the status page words it as a pickup (no tracking, no shipping)

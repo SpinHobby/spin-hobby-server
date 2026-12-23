@@ -9,6 +9,10 @@
 /** The order statuses in which a payment after a cancel still waits for that decision (paid, not shipped, not refunded). */
 export const AWAITING_DECISION = ['paid', 'fulfilled', 'preorder_reserved'];
 
+/** Whether an order paid after a cancel still waits for that decision: neither shipped nor refunded. */
+export const awaitsDecision = (order: { status: string; shipped_at?: string | null }) =>
+  AWAITING_DECISION.includes(order.status) && !order.shipped_at;
+
 /**
  * Other orders the same buyer (`o`'s email) paid for any of `o`'s items within a week of it, as a JSON array of order numbers: the
  * buyer may have paid twice.
