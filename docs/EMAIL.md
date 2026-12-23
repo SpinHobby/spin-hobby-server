@@ -181,8 +181,9 @@ A shopper can follow a maker or a character from a product's page for products n
 - **Series cannot be followed for new arrivals yet**: series alerts are spin-hobby-server#160.
 - At most one email a day per address (24 hours from the last one), however many makers and characters it follows. The day is taken
   before sending, so a crash or two servers during a deploy never send two.
-- The first round after it is switched on records what the shop already has and announces nothing. After that a product is news once: the
-  first time it can be bought (in stock, priced, with a photo, not hidden), if it was listed in the last 14 days. So neither a restock
+- The very first round records what the shop already has and announces nothing. (Switched off and on again later, it does send what was
+  listed in the meantime, up to 14 days back.) After that first round a product is news once: the first time it can be
+  bought (in stock, priced, with a photo, not hidden), if it was listed in the last 14 days. So neither a restock
   of an old listing nor a pre-order from months ago that has now arrived is sent. A product hidden or sold before the email goes is
   left out.
 - It never queues (`queue: false`): near Resend's limit for news, or when Resend answers "wait" (429), the round stops and the products
@@ -223,9 +224,9 @@ link to New arrivals (`win-back.service.ts`, run by the reminders scheduler ever
 - A signed-in customer's addresses count as one person: an open or recent order, a win-back email, or a stop under any address of the
   same account counts for all of them.
 - A stop is for good. Every stop link (cart reminder `/reminders/stop`, review request `/reviews/stop`, win-back `/win-back/stop`)
-  writes the address and the time to `marketing_stops`, which nothing clears. Ticking the cart-reminder box later clears `email_opt_outs` (cart
-  reminders and review requests come again: a new yes to those) but never brings this email back. The migration copies everyone in
-  `email_opt_outs` into `marketing_stops`. That copy cannot reach anyone who said stop and then ticked the cart box before this
+  writes the address and the time to `marketing_stops`, which nothing clears. Ticking the cart-reminder box later clears
+  `email_opt_outs` (cart reminders and review requests come again: a new yes to those) but never brings this email back. The
+  migration copies everyone in `email_opt_outs` into `marketing_stops`. That copy cannot reach anyone who said stop and then ticked the cart box before this
   shipped: the cart box already took them out of `email_opt_outs`, so their stop is not carried over. The win-back stop link
   also stops review requests and cart reminders. Emails about an order
   still come.
