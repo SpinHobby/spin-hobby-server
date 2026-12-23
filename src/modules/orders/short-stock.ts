@@ -1,10 +1,13 @@
+import { STOCK_FLAGGED } from './paid-after-cancel.js';
 import { CHARGE_UNSURE } from './unsure-charge.js';
 
 /*
  * Hand-entered units a payment bought that the shop no longer had. The shop's own count is the only one for them, so recording a payment
  * takes its units off (OrdersService.recordPayment), never below zero: a payment that arrives after its units were sold again takes fewer
  * than it bought. The `check_stock` event written with the payment keeps what was left at that moment, which is what a refund may put
- * back (OrderRefundsService). Square-stocked units are checked against Square's count instead (OrderAlertsService.checkStock).
+ * back (OrderRefundsService). A unit a refund frees goes first to a paid order that was short of it and has not shipped, before it goes on
+ * sale (MOVE_TO_WAITING, a `stock_moved` event on both orders). Square-stocked units are checked against Square's count instead
+ * (OrderAlertsService.checkStock).
  */
 
 /** The `source` of the `check_stock` event written with a payment: an ordinary one, or one that arrived after its order was cancelled. */
@@ -48,5 +51,60 @@ const LEFT_AT_PAYMENT = (order: string, variation: string) => `(select (i ->> 'i
       and i ->> 'variation_id' = ${variation}
     order by e.id limit 1)`;
 
-/** The units of order $1's lines (`it`, grouped by variation) that its payment really took off the stock. */
-export const UNITS_TAKEN = `least(sum(it.quantity), ${LEFT_AT_PAYMENT('$1', 'it.square_variation_id')})::int`;
+/** Units of `variation` that restocks moved to `order` from others (or, below 0, from it to others). */
+const MOVED = (
+  order: string,
+  variation: string,
+) => `(select coalesce(sum((i ->> 'quantity')::int), 0)
+     from public.order_events e
+     cross join lateral jsonb_array_elements(e.data -> 'items') i
+    where e.order_id = ${order} and e.event_type = 'stock_moved' and i ->> 'variation_id' = ${variation})`;
+
+/**
+ * The units of the lines (`it`, grouped by variation) of `order` that it has: what its payment really took off the stock, and what
+ * restocks have moved to it or from it since. That is what refunding it frees.
+ */
+export const UNITS_OF = (order: string) =>
+  `(least(sum(it.quantity), ${LEFT_AT_PAYMENT(order, 'it.square_variation_id')})
+    + ${MOVED(order, 'it.square_variation_id')})::int`;
+
+/** Locks the stock of order $1's lines, so two refunds that free the same unit take turns. */
+export const LOCK_STOCK_OF = `select 1 from public.inventory_snapshots
+  where square_variation_id in (select square_variation_id from public.order_items where order_id = $1)
+  order by square_variation_id
+    for update`;
+
+/**
+ * Order $1 frees its hand-entered units (a refund that restocks): those that paid, unshipped orders ($2, AWAITING_DECISION) are still
+ * short of move to them, the oldest order first, instead of going on sale. Run under LOCK_STOCK_OF, before UNITS_OF is put back.
+ */
+export const MOVE_TO_WAITING = `with freed as (
+    select it.square_variation_id as variation_id, ${UNITS_OF('$1')} as quantity
+      from public.order_items it
+      join public.catalog_products p on p.square_item_id = it.square_item_id and p.source = 'manual'
+      join public.inventory_snapshots s on s.square_variation_id = it.square_variation_id and s.quantity is not null
+     where it.order_id = $1 and not it.is_preorder
+     group by it.square_variation_id),
+  waiting as (
+    select o.id as order_id, it.square_variation_id as variation_id, sum(it.quantity) - ${UNITS_OF('o.id')} as short
+      from public.orders o
+      join public.order_items it on it.order_id = o.id
+     where o.id <> $1 and it.square_variation_id in (select variation_id from freed) and not it.is_preorder
+       and o.status::text = any($2::text[]) and o.shipped_at is null and ${STOCK_FLAGGED}
+     group by o.id, it.square_variation_id),
+  queue as (
+    select w.order_id, w.variation_id, w.short, f.quantity as freed,
+           sum(w.short) over (partition by w.variation_id order by w.order_id) - w.short as before
+      from waiting w
+      join freed f on f.variation_id = w.variation_id
+     where w.short > 0),
+  moved as (
+    select order_id, variation_id, least(short, freed - before)::int as quantity from queue where freed > before)
+  insert into public.order_events (order_id, event_type, data)
+  select order_id, 'stock_moved', jsonb_build_object('from_order', $1::bigint,
+           'items', jsonb_build_array(jsonb_build_object('variation_id', variation_id, 'quantity', quantity)))
+    from moved
+  union all
+  select $1::bigint, 'stock_moved', jsonb_build_object('to_order', order_id,
+           'items', jsonb_build_array(jsonb_build_object('variation_id', variation_id, 'quantity', -quantity)))
+    from moved`;

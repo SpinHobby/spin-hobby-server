@@ -857,3 +857,76 @@ describe('a retry that gets Square’s first payment back', () => {
     expect((await row(id)).provider_metadata.payment_recorded_at).toBeUndefined();
   });
 });
+
+describe('a hand-entered unit freed while a paid order still waits for one', () => {
+  const cancelPaid = (id: number) =>
+    withProviders({}, () =>
+      http.post(`/admin/orders/${id}/cancel`).set('Authorization', owner.auth).send({}).expect(200),
+    );
+  /** An order for `quantity`, cancelled while unanswered, whose payment arrives after the stock was sold to others. */
+  const latePaid = async (item: string, others: number, quantity = 1) => {
+    const { orderId } = await unsure(item, BUYER, quantity);
+    await cancel(orderId);
+    const sold: number[] = [];
+    for (let i = 0; i < others; i++) sold.push((await buy(item, `other${i}@example.com`)).id);
+    await withProviders({}, async () => paymentWebhook(await payment(orderId)));
+    expect((await detail(orderId)).stock_short).toBe(true);
+    return { orderId, sold };
+  };
+
+  it('goes to that order, and back on sale only once that order is refunded too', async () => {
+    const item = await product(1, 'manual');
+    const { orderId, sold } = await latePaid(item, 1);
+    await cancelPaid(sold[0]);
+    expect(await stockOf(item)).toBe(0);
+    await intent(item, 'third@example.com').expect(409);
+    expect(await events(orderId, 'stock_moved')).toEqual([
+      { from_order: sold[0], items: [{ variation_id: item, quantity: 1 }] },
+    ]);
+    expect(await events(sold[0], 'stock_moved')).toEqual([
+      { to_order: orderId, items: [{ variation_id: item, quantity: -1 }] },
+    ]);
+    expect((await events(sold[0], 'restocked'))[0].items).toEqual([
+      { square_variation_id: item, quantity: 0 },
+    ]);
+    await cancelPaid(orderId);
+    expect(await stockOf(item)).toBe(1);
+  });
+
+  it('goes back on sale once every waiting order has its units', async () => {
+    const item = await product(3, 'manual');
+    const { sold } = await latePaid(item, 3, 2);
+    for (const [i, left] of [0, 0, 1].entries()) {
+      await cancelPaid(sold[i]);
+      expect(await stockOf(item)).toBe(left);
+    }
+  });
+
+  it('goes to the older of two waiting orders first', async () => {
+    const item = await product(1, 'manual');
+    const first = await unsure(item, 'first@example.com');
+    await cancel(first.orderId);
+    const second = await unsure(item, 'second@example.com');
+    await cancel(second.orderId);
+    const { id: sold } = await buy(item, 'third@example.com');
+    for (const { orderId } of [second, first])
+      await withProviders({}, async () => paymentWebhook(await payment(orderId)));
+    await cancelPaid(sold);
+    expect(await events(first.orderId, 'stock_moved')).toHaveLength(1);
+    expect(await events(second.orderId, 'stock_moved')).toEqual([]);
+    await cancelPaid(first.orderId);
+    expect(await events(second.orderId, 'stock_moved')).toHaveLength(1);
+    expect(await stockOf(item)).toBe(0);
+  });
+
+  it('goes back on sale when the order that was short has shipped', async () => {
+    const item = await product(1, 'manual');
+    const { orderId, sold } = await latePaid(item, 1);
+    await pglite.query(
+      "update public.orders set status = 'shipped', shipped_at = now() where id = $1",
+      [orderId],
+    );
+    await cancelPaid(sold[0]);
+    expect(await stockOf(item)).toBe(1);
+  });
+});
