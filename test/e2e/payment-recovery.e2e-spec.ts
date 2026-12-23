@@ -5,6 +5,7 @@ import { OrdersService } from '../../src/modules/orders/orders.service.js';
 import { PaymentRecoveryService } from '../../src/modules/payments/payment-recovery.service.js';
 import { mockFetch, seedProduct } from '../support/harness.js';
 import { address, startShop } from '../support/shop.js';
+import { squarePayments } from '../support/square-payments.js';
 
 /*
  * No lost payments: every call to Square and PayPal has a time limit, and a charge whose answer was lost (a timeout, a restart, the
@@ -52,6 +53,7 @@ const hang = (init: RequestInit | undefined) =>
   );
 const later = <T>(value: T, ms = 30) => new Promise<T>((r) => setTimeout(() => r(value), ms));
 
+const atSquare = squarePayments();
 /** Square and Resend: `charge` answers the payment call, `list` the payments listed for the recovery check. */
 const square = (options: {
   charge?: (init: RequestInit | undefined) => unknown;
@@ -59,6 +61,7 @@ const square = (options: {
 }) =>
   mockFetch({
     '/v2/orders': () => ({ order: { id: `SQ-${unique()}` } }),
+    '/v2/payments/': atSquare.lookup,
     '/v2/payments': (init, url) =>
       init?.method === 'GET'
         ? (options.list?.(init, url) ?? { payments: [] })
@@ -118,13 +121,13 @@ const chargedAgo = (id: number, minutes: number) =>
 /** A Square payment for an order, as Square lists it or sends it in a webhook. */
 const squarePayment = async (orderId: number, status = 'COMPLETED', id = `PAY-${unique()}`) => {
   const row = await order(orderId);
-  return {
+  return atSquare.hold({
     id,
     status,
     order_id: row.square_order_id,
     amount_money: { amount: Number(row.total_cents), currency: 'CAD' },
     receipt_url: 'https://sq/receipt',
-  };
+  });
 };
 
 /** A Square checkout whose charge got no answer: the buyer was told the outcome is unknown, and the order waits. */
@@ -765,10 +768,14 @@ describe('PayPal', () => {
 
   it("records a capture from PayPal's PAYMENT.CAPTURE.COMPLETED webhook", async () => {
     process.env.PAYPAL_WEBHOOK_ID = 'WH-1';
-    const mock = paypal(() => ({ status: 'COMPLETED' }));
+    let total = 0;
+    const mock = paypal(() => ({
+      status: 'COMPLETED',
+      purchase_units: [{ payments: { captures: [capture('CAP-WH', total)] } }],
+    }));
     try {
       const { orderId, paypalOrderId } = await lostCapture(await oneOff());
-      const total = Number((await order(orderId)).total_cents);
+      total = Number((await order(orderId)).total_cents);
       const event = {
         id: `WH-EVT-${unique()}`,
         event_type: 'PAYMENT.CAPTURE.COMPLETED',

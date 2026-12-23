@@ -416,9 +416,10 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
    * it a moment ago), claims a use of its discount code (refusing, and cancelling the order, when the code is used up or this customer
    * has used a once-per-customer one on another order, so nobody is charged a price that no longer holds), and marks the charge as
    * started so no new checkout cancels it while money may move.
-   * Returns the attempt's capture_started_at (for noteAnsweredFailure).
+   * Returns the attempt's capture_started_at (for noteAnsweredFailure), and whether an earlier one had no definite answer (`again`: the
+   * provider may answer this attempt with that one's payment).
    */
-  async beginCapture(orderId: number): Promise<string> {
+  async beginCapture(orderId: number): Promise<{ startedAt: string; again: boolean }> {
     const outcome = await this.db.transaction(async (tx) => {
       const order = await this.db.one<
         Pick<
@@ -471,15 +472,16 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         }
       }
       // a new attempt: an earlier one with no definite answer is remembered (capture_unsure_since) until the whole order is settled
-      const started = await this.db.one<{ at: string }>(
+      const started = await this.db.one<{ startedAt: string; again: boolean }>(
         `update public.orders
             set provider_metadata = ${BEGIN_ATTEMPT} || jsonb_build_object('code_claimed', $2::boolean)
           where id = $1
-        returning provider_metadata ->> 'capture_started_at' as at`,
+        returning provider_metadata ->> 'capture_started_at' as "startedAt",
+                  provider_metadata ->> 'capture_unsure_since' is not null as again`,
         [orderId, claimed],
         tx,
       );
-      return started!.at;
+      return started!;
     });
     if (outcome instanceof AppError) throw outcome;
     return outcome;

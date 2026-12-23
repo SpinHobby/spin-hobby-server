@@ -265,8 +265,13 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   a week from its cancel at most. A payment that still lands is recorded late, by the check or by the provider's signed
   webhook (whatever the check was told before), marked in the admin and emailed to the owner and staff as "Paid after it
   was cancelled" for a decision (`orders/paid-after-cancel.ts`). A completed payment that is not recorded is logged.
+- **A webhook or a retry is not the last word.** What a payment webhook carries, or what the payment key gives back to a
+  repeated attempt, can be older than a refund made since, so the provider is asked for the payment as it is now
+  before it is recorded (`PaymentRecoveryService.paymentNow`). A webhook whose payment could not be recorded is answered
+  503 and taken again when the provider sends it again.
 - **Only a person settles some answers.** A payment of another amount, or one already refunded at the provider, is never
-  recorded as an ordinary paid order: the admin and the alert email say what the provider holds (`needs_person`).
+  recorded as an ordinary paid order: the admin and the alert email say what the provider holds (`needs_person`). No
+  webhook or retry overrides that.
 - **A Square payment recorded after the fact is dated when Square took it** (`paid_at`; `payment_recorded_at` in its
   metadata is when the shop learned of it), so a stock count Square sent in between is known to include the sale.
 - **A refund puts back what the payment took.** A hand-entered unit that was already gone when the payment arrived is

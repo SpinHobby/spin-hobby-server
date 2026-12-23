@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { errorText } from '../../common/errors.js';
+import { AppError, errorText } from '../../common/errors.js';
 import type { ExternalJson } from '../../common/external-json.js';
 import { Db } from '../../database/db.service.js';
 import type { OrderRow } from '../../database/rows.js';
@@ -99,7 +99,7 @@ interface Unknown {
 }
 
 /** What a completed payment in hand means for its order. */
-type PaymentVerdict = Exclude<Verdict, { kind: 'none' }>;
+export type PaymentVerdict = Exclude<Verdict, { kind: 'none' }>;
 
 export type RecoveryOutcome = 'recovered' | 'released' | 'unknown';
 export interface RecoverySummary {
@@ -120,6 +120,13 @@ const startedAt = (order: Order) => {
 };
 const cents = (value: unknown) => Math.round(Number(value) * 100);
 const dollars = (value: unknown) => `$${(Number(value) / 100).toFixed(2)}`;
+/** The provider said the order's payment is one only a person can settle (the check's MARK_ASKED). */
+const leftToPerson = (order: Order) => order.provider_metadata?.payment_needs_person === true;
+/** Why, in the provider's last real answer. */
+const personReason = (order: Order) => {
+  const reason = order.provider_metadata?.payment_unknown_reason;
+  return typeof reason === 'string' ? reason : 'a person must settle it';
+};
 /** When Square captured the payment (its stock count includes the sale from then on), or null when it does not say. */
 const takenAt = (payment: ExternalJson): string | null => {
   const at = payment.card_details?.card_payment_timeline?.captured_at ?? payment.created_at;
@@ -133,7 +140,8 @@ const takenAt = (payment: ExternalJson): string | null => {
  * order. A completed payment is recorded through OrdersService.markPaid, the same path as a live answer (stock, receipt, the shop's
  * alert), which only ever records it once; a provider holding no payment lets the order go, as a declined card does. Anything else
  * is left as it is and asked again. A provider's payment webhook is a second way to learn of a completed payment, and the only one
- * once the check has stopped asking. Safe to run twice, in two processes at once and across a restart: every write is conditional
+ * once the check has stopped asking; what it carries may be older than a refund made there since, so the provider is asked before it is
+ * recorded (paymentNow). Safe to run twice, in two processes at once and across a restart: every write is conditional
  * on the order's current state.
  */
 @Injectable()
@@ -193,27 +201,35 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
         continue;
       }
       summary.checked++;
-      let unknown: Unknown | null = null;
-      let answered = true;
+      let outcome: Awaited<ReturnType<typeof this.check>>;
       try {
-        const outcome = await this.check(order);
-        summary[outcome.kind]++;
-        if (outcome.kind === 'unknown') unknown = outcome;
+        outcome = await this.check(order);
       } catch (e) {
         summary.unknown++;
-        answered = false;
-        unknown = { reason: 'the payment provider could not be asked' };
         this.logger.warn(`Payment check for order #${order.id} failed: ${errorText(e)}`);
+        // no real answer: what the last one said is kept
+        await this.db.exec(MARK_ASKED, [
+          order.id,
+          'the payment provider could not be asked',
+          null,
+          null,
+        ]);
+        continue;
       }
-      await this.db.exec(MARK_ASKED, [
-        order.id,
-        unknown?.reason ?? null,
-        // a real answer (paid, nothing there, or no definite answer) says these two; a failed lookup keeps the last ones
-        answered ? !!unknown?.inProgress : null,
-        answered ? !!unknown?.needsPerson : null,
-      ]);
+      summary[outcome.kind]++;
+      await this.noteAnswer(order.id, outcome.kind === 'unknown' ? outcome : null);
     }
     return summary;
+  }
+
+  /** Records a real answer of the provider about the order: paid or nothing there (null), or why it is not definite. */
+  private async noteAnswer(orderId: number, unknown: Unknown | null) {
+    await this.db.exec(MARK_ASKED, [
+      orderId,
+      unknown?.reason ?? null,
+      !!unknown?.inProgress,
+      !!unknown?.needsPerson,
+    ]);
   }
 
   /**
@@ -224,8 +240,44 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
     return (await this.ask(order)).kind;
   }
 
-  private ask(order: Order): Promise<Verdict> {
-    return order.provider === 'square' ? this.askSquare(order) : this.askPayPal(order);
+  private async ask(order: Order): Promise<Verdict> {
+    const verdict = await (order.provider === 'square'
+      ? this.askSquare(order)
+      : this.askPayPal(order));
+    // the provider has shown a payment for it before (a webhook can come ahead of Square's payment list), so "nothing" is not true yet
+    if (verdict.kind === 'none' && leftToPerson(order))
+      return {
+        kind: 'unknown',
+        reason: personReason(order),
+        needsPerson: true,
+      };
+    return verdict;
+  }
+
+  /**
+   * What a completed payment the provider told of (a webhook, or the answer to a repeated attempt, which is its first answer given back)
+   * means for the order now: that news may be older than a refund made there since, so the provider is asked again. An order it left to a
+   * person stays with them, whatever the news. Throws when the provider can't be asked or does not show the payment as completed.
+   */
+  async paymentNow(order: Order, paymentId: string): Promise<PaymentVerdict> {
+    const verdict =
+      order.provider === 'square'
+        ? await this.askSquarePayment(order, paymentId)
+        : await this.askPayPal(order);
+    if (verdict.kind === 'unknown' && verdict.needsPerson) {
+      await this.noteAnswer(order.id, verdict);
+      return verdict;
+    }
+    if (verdict.kind !== 'paid')
+      throw new AppError(`The provider does not show payment ${paymentId} as completed yet.`, 503);
+    if (leftToPerson(order))
+      return { kind: 'unknown', reason: personReason(order), needsPerson: true };
+    return verdict;
+  }
+
+  private async askSquarePayment(order: Order, paymentId: string): Promise<Verdict> {
+    const { payment } = await this.square.get(`/v2/payments/${encodeURIComponent(paymentId)}`);
+    return payment?.status === 'COMPLETED' ? this.squareVerdict(order, payment) : { kind: 'none' };
   }
 
   private async check(
@@ -305,14 +357,15 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
   }
 
   private squareVerdict(order: Order, payment: ExternalJson): PaymentVerdict {
+    const amount = payment.amount_money;
     // Square keeps a refunded payment COMPLETED: money already returned is never an ordinary paid order
-    if (Number(payment.refunded_money?.amount) > 0)
+    const refunded = Number(payment.refunded_money?.amount ?? 0);
+    if (refunded > 0)
       return {
         kind: 'unknown',
         reason: 'the Square payment was refunded in Square',
         needsPerson: true,
       };
-    const amount = payment.amount_money;
     if (Number(amount?.amount) !== Number(order.total_cents) || amount?.currency !== 'CAD')
       return {
         kind: 'unknown',
@@ -334,10 +387,19 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
     if (typeof paypalOrderId !== 'string' || !paypalOrderId)
       return { kind: 'unknown', reason: 'no PayPal order to look up' };
     const found = await this.paypal.getOrder(paypalOrderId);
-    const captures = ((found.purchase_units ?? []) as ExternalJson[]).flatMap(
-      (u) => (u.payments?.captures ?? []) as ExternalJson[],
-    );
+    const listed = (kind: 'captures' | 'refunds') =>
+      ((found.purchase_units ?? []) as ExternalJson[]).flatMap(
+        (u) => (u.payments?.[kind] ?? []) as ExternalJson[],
+      );
+    const captures = listed('captures');
     const done = captures.find((c) => c.status === 'COMPLETED');
+    // a refund on its way leaves its capture COMPLETED until it is done
+    if (done && listed('refunds').some((r) => r.status !== 'FAILED' && r.status !== 'CANCELLED'))
+      return {
+        kind: 'unknown',
+        reason: 'the PayPal payment was refunded in PayPal',
+        needsPerson: true,
+      };
     if (done) return this.paypalVerdict(order, paypalOrderId, done);
     if (captures.some((c) => c.status === 'PENDING'))
       return { kind: 'unknown', reason: 'the PayPal capture is pending', inProgress: true };
@@ -419,9 +481,7 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
     const order = await this.db.one<Order>(BY_SQUARE_ORDER, [payment.order_id]);
     // a sale made in Square itself, not on the website
     if (!order) return false;
-    return this.fromWebhook(order, String(payment.id), 'square_webhook', () =>
-      this.squareVerdict(order, payment),
-    );
+    return this.fromWebhook(order, String(payment.id), 'square_webhook');
   }
 
   /** PayPal's PAYMENT.CAPTURE.COMPLETED webhook (its resource is the capture). Returns whether it recorded a payment. */
@@ -430,21 +490,17 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
     if (capture?.status !== 'COMPLETED' || typeof paypalOrderId !== 'string') return false;
     const order = await this.db.one<Order>(BY_PAYPAL_ORDER, [paypalOrderId]);
     if (!order) return false;
-    return this.fromWebhook(order, String(capture.id), 'paypal_webhook', () =>
-      this.paypalVerdict(order, paypalOrderId, capture),
-    );
+    return this.fromWebhook(order, String(capture.id), 'paypal_webhook');
   }
 
-  /** Records a webhook's completed payment for one of our orders, or logs why it was not recorded. */
-  private async fromWebhook(
-    order: Order,
-    paymentId: string,
-    via: Via,
-    judge: () => PaymentVerdict,
-  ): Promise<boolean> {
+  /**
+   * Records a webhook's completed payment for one of our orders, or logs why it was not recorded. Throws when that could not be settled
+   * (paymentNow, a failed write), so the provider sends it again (WebhooksService).
+   */
+  private async fromWebhook(order: Order, paymentId: string, via: Via): Promise<boolean> {
     let recorded = order.provider_payment_id;
     if (!recorded) {
-      const verdict = judge();
+      const verdict = await this.paymentNow(order, paymentId);
       if (verdict.kind === 'unknown')
         return this.notRecorded(order.id, paymentId, via, verdict.reason);
       if (await this.settle(order.id, verdict, via)) return true;

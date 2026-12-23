@@ -118,6 +118,21 @@ export class PaymentsService {
   }
 
   /**
+   * When Square took the payment a repeated attempt was answered with (null for PayPal, whose payments carry no such date here). That
+   * answer is the provider's first one, given back by the payment key, and the money may have been returned there since, so it is recorded
+   * only if it still stands (PaymentRecoveryService.paymentNow). Otherwise, or when that can't be asked, the buyer is told it is still
+   * being checked: the payment check records it, or a person settles it.
+   */
+  private async takenAtFirst(order: OrderRow, paymentId: string): Promise<string | null> {
+    const now = await this.recovery.paymentNow(order, paymentId).catch((e: unknown) => {
+      this.logger.warn(`Order #${order.id}: could not look its payment up: ${errorText(e)}`);
+      return null;
+    });
+    if (now?.kind !== 'paid') throw unconfirmed(order.provider === 'paypal' ? 'PayPal' : 'Square');
+    return now.takenAt;
+  }
+
+  /**
    * PayPal definitely refused the capture (a declined funding source, a refused transaction, a capture DECLINED or FAILED, an order it
    * never completed): no money moved, so the order is cancelled at once, its item and code use are freed, and the buyer can pay again
    * (a new checkout). Never for an unknown outcome (a timeout, a network error, a 5xx): that order keeps its hold for the payment check.
@@ -202,7 +217,7 @@ export class PaymentsService {
     if (alreadyPaid(order)) return { orderId: order.id, status: order.status };
     await this.refuseLongUnsure(order);
     await this.orders.assertCapturable(order, this.askProvider(order));
-    await this.orders.beginCapture(order.id);
+    const { again } = await this.orders.beginCapture(order.id);
 
     // PayPal-Request-Id spin-hobby-capture-{orderId}: a retried capture returns the first one, never a second charge.
     let result;
@@ -225,6 +240,7 @@ export class PaymentsService {
       captureId,
       result.links?.find((l: { rel?: string; href?: string }) => l.rel === 'self')?.href ?? null,
       { paypal_order_id: paypalOrderId, capture_id: captureId },
+      again ? await this.takenAtFirst(order, captureId) : null,
     );
     return { orderId: order.id, status };
   }
@@ -257,7 +273,7 @@ export class PaymentsService {
       await this.orders.releaseBeforeCapture(order.id, { reason: 'square_order_failed' });
       throw error;
     }
-    const startedAt = await this.orders.beginCapture(order.id);
+    const { startedAt, again } = await this.orders.beginCapture(order.id);
     // Double charges are impossible because one order has exactly one payment key, spin-hobby-payment-{orderId}, whatever happens:
     //  - a retry of the same order (a double click, a timeout tried again) returns Square's first answer instead of charging again;
     //  - a declined order is cancelled below, so trying again means a new checkout, a new order and so a new key; the old order can
@@ -320,6 +336,7 @@ export class PaymentsService {
       payment.payment.id,
       payment.payment.receipt_url ?? null,
       { square_order_id: squareOrderId, payment_id: payment.payment.id },
+      again ? await this.takenAtFirst(order, payment.payment.id) : null,
     );
     return { orderId: order.id, status };
   }
