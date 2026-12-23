@@ -1,6 +1,7 @@
 import type { OrderEventRow, OrderItemRow, OrderWithDetails } from '../../database/rows.js';
 import { orderStage, stageFacts, type OrderStage } from '../admin/orders/order-stage.js';
 import type { OrderDeliveryColumns } from './delivery.js';
+import { awaitsDecision } from './paid-after-cancel.js';
 
 /*
  * What a buyer may read of their own order: GET /orders and /orders/:id (signed in) and the guest lookup's summary all go through
@@ -8,7 +9,7 @@ import type { OrderDeliveryColumns } from './delivery.js';
  * review email's stop token, restock marks, who did each step and each step's internal data.
  */
 
-/** An order with its history: what the buyer's stage and refunds are read from. */
+/** An order with its history: what the buyer's stage, refunds and after-cancel fact are read from. */
 export type OrderWithHistory = Omit<OrderWithDetails, 'order_items'>;
 
 /**
@@ -155,12 +156,23 @@ export function buyerStage(order: OrderWithHistory): OrderStage {
   ).stage;
 }
 
+/**
+ * The payment arrived after the order had been cancelled and the shop is still checking its items (paid-after-cancel.ts): the buyer's
+ * pages then promise neither packing nor a pickup, as the receipt email does. A pickup order marked ready has been checked, though
+ * its status stays 'paid'. Only the fact goes out, never the event or its data.
+ */
+export const buyerAfterCancel = (order: OrderWithHistory) =>
+  awaitsDecision(order) &&
+  order.order_events.some((e) => e.event_type === 'paid_after_cancel') &&
+  !order.order_events.some((e) => e.event_type === 'pickup_ready');
+
 /** An order as its buyer reads it in their list (GET /orders): its columns and where it stands. */
 export function buyerListOrder(order: OrderWithHistory) {
   return {
     ...pick(order, BUYER_ORDER_COLUMNS),
     stage: buyerStage(order),
     refunded_cents: buyerRefundedCents(order.order_events),
+    after_cancel: buyerAfterCancel(order),
   };
 }
 

@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { shopDayOf } from '../../src/common/shop-time.js';
+import { OrdersService } from '../../src/modules/orders/orders.service.js';
 import { mockFetch, seedProduct } from '../support/harness.js';
 import { address, startShop } from '../support/shop.js';
 
@@ -7,7 +8,8 @@ import { address, startShop } from '../support/shop.js';
  * One stage for an order everywhere (order-stage.ts): the admin's list and drawer, the CSV export, the packing slip and the buyer's own
  * order page agree for a pickup order (to pick up, ready, collected), a cancelled order, a fully refunded one and a partly refunded one,
  * and offer only the actions that fit. Also: "Put items back on sale" only for refunds the refund tools recorded, the cancel email
- * says cancelled and refunded with the amount, and sales by source takes refunds off.
+ * says cancelled and refunded with the amount, and sales by source takes refunds off. And what the buyer's answers say of an order paid
+ * after it was cancelled.
  */
 const shop = await startShop();
 afterAll(shop.close);
@@ -248,6 +250,70 @@ describe('a checkout let go before payment', () => {
     const html = await slip(id);
     expect(html).toContain('Cancelled before payment: do not pack.');
     expect(html).not.toContain('refunded');
+  });
+});
+
+describe('an order paid after it was cancelled', () => {
+  /** Staff cancel the unpaid checkout, then its payment still arrives. */
+  const paidLate = async (delivery: 'ship' | 'pickup') => {
+    const id = await buy(delivery, false);
+    await post(`/admin/orders/${id}/cancel`, { requestKey: `stage-test-late-${id}` }).expect(200);
+    await shop.app.get(OrdersService).markPaid(id, `LATE-PAY-${id}`, null, {});
+    return id;
+  };
+  /** The after-cancel fact in each of the buyer's answers, which carry nothing else of the event. */
+  const told = async (id: number) => {
+    const guest = { order: id, email: BUYER };
+    const own = await http.get(`/orders/${id}`).set('Authorization', shopper.auth).expect(200);
+    const lookup = await http.get('/orders/lookup').query(guest).expect(200);
+    const confirmation = await http.get('/orders/confirmation').query(guest).expect(200);
+    const row = await mine(id);
+    expect(JSON.stringify([own.body, lookup.body, confirmation.body, row])).not.toMatch(
+      /LATE-PAY|paid_after_cancel|cancelled_by|charge_unanswered|payment_id/,
+    );
+    return {
+      confirmation: confirmation.body.order.afterCancel,
+      lookup: lookup.body.order.afterCancel,
+      own: own.body.order.after_cancel,
+      list: row.after_cancel,
+    };
+  };
+  const everyAnswer = (fact: boolean) => ({
+    confirmation: fact,
+    lookup: fact,
+    own: fact,
+    list: fact,
+  });
+
+  it('says so to the buyer until it ships', async () => {
+    const id = await paidLate('ship');
+    expect(await told(id)).toEqual(everyAnswer(true));
+    await post(`/admin/orders/${id}/ship`, { trackingNumber: 'X1', carrier: 'UPS' }).expect(200);
+    expect(await told(id)).toEqual(everyAnswer(false));
+  });
+
+  it("says so for a pickup, with its instructions, until it is ready (its status stays 'paid')", async () => {
+    const id = await paidLate('pickup');
+    expect(await told(id)).toEqual(everyAnswer(true));
+    const confirmation = await http
+      .get('/orders/confirmation')
+      .query({ order: id, email: BUYER })
+      .expect(200);
+    expect(confirmation.body.order.pickup.instructions).toContain('123 Example St NW');
+    await post(`/admin/orders/${id}/pickup-ready`).expect(200);
+    expect((await detail(id)).status).toBe('paid');
+    expect(await told(id)).toEqual(everyAnswer(false));
+  });
+
+  it('stops saying so once it is cancelled and refunded', async () => {
+    const id = await paidLate('ship');
+    await post(`/admin/orders/${id}/cancel`, { requestKey: `stage-test-back-${id}` }).expect(200);
+    expect(await told(id)).toEqual(everyAnswer(false));
+    expect(await buyerStage(id)).toBe('cancelled');
+  });
+
+  it('never says so of an order that was paid in time', async () => {
+    expect(await told(await buy())).toEqual(everyAnswer(false));
   });
 });
 

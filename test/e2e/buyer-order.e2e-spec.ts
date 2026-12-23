@@ -18,7 +18,7 @@ const paid = (
 ).rows[0].id;
 
 /** Where the order stands, worked out from its history by the admin's rules (buyer-view.ts), next to its stored columns. */
-const STANDING = ['stage', 'refunded_cents'];
+const STANDING = ['stage', 'refunded_cents', 'after_cancel'];
 const get = (id: number, auth: string) =>
   http.get(`/orders/${id}`).set('Authorization', auth).expect(200);
 const lookupSteps = async (id: number) =>
