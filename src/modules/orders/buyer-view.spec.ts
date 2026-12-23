@@ -107,6 +107,7 @@ describe('buyerOrder', () => {
     expect(Object.keys(order)).toEqual([
       ...BUYER_ORDER_COLUMNS,
       'stage',
+      'refunded_cents',
       'order_items',
       'order_events',
     ]);

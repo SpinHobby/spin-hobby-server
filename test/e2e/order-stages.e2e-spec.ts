@@ -127,6 +127,10 @@ const slips = async (ids: number[]) =>
       .set(as)
       .expect(200)
   ).text;
+const mine = async (id: number) =>
+  (await http.get('/orders').set('Authorization', shopper.auth).expect(200)).body.items.find(
+    (o: { id: number }) => o.id === id,
+  );
 const buyerStage = async (id: number) => {
   const own = (await http.get(`/orders/${id}`).set('Authorization', shopper.auth).expect(200)).body;
   const found = (await http.get('/orders/lookup').query({ order: id, email: BUYER }).expect(200))
@@ -134,6 +138,7 @@ const buyerStage = async (id: number) => {
   const signedIn = (own.order ?? own).stage as string;
   const guest = (found.order ?? found).stage as string;
   expect(guest).toBe(signedIn);
+  expect((await mine(id)).stage).toBe(signedIn);
   return signedIn;
 };
 
@@ -265,6 +270,7 @@ describe('refunds', () => {
       csv: 'To ship',
       buyer: 'to_ship',
     });
+    expect((await mine(id)).refunded_cents).toBe(500);
 
     await post(`/admin/orders/${id}/refund`, {
       restock: false,

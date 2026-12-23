@@ -3,10 +3,19 @@ import { orderStage, stageFacts, type OrderStage } from '../admin/orders/order-s
 import type { OrderDeliveryColumns } from './delivery.js';
 
 /*
- * What a buyer may read of their own order: GET /orders/:id (signed in) and the guest lookup's summary both go through here, so
- * the two views agree. Everything left out is the shop's own: the payment provider's ids and receipt, its internal metadata, the
+ * What a buyer may read of their own order: GET /orders and /orders/:id (signed in) and the guest lookup's summary all go through
+ * here, so the views agree. Everything left out is the shop's own: the payment provider's ids and receipt, its internal metadata, the
  * review email's stop token, restock marks, who did each step and each step's internal data.
  */
+
+/** An order with its history: what the buyer's stage and refunds are read from. */
+export type OrderWithHistory = Omit<OrderWithDetails, 'order_items'>;
+
+/**
+ * An order (`o`) that got past checkout: paid at some time, or in a status only a paid order reaches. A checkout that was never paid
+ * (still open, or let go when the buyer tried again) is not an order to its buyer.
+ */
+export const PAST_CHECKOUT = `(o.paid_at is not null or o.status not in ('pending', 'cancelled'))`;
 
 /**
  * The steps of an order a buyer is told about. Everything else in its history is the shop's own (the stock check with its counts, a
@@ -136,21 +145,29 @@ export const buyerRefundedCents = (events: OrderEventRow[]) =>
  * on the shelf is 'ready_for_pickup', a collected one 'picked_up', and an order the shop cancelled is 'cancelled' though its
  * status is 'refunded'. The buyer's page words each one for the buyer.
  */
-export function buyerStage(order: OrderWithDetails): OrderStage {
+export function buyerStage(order: OrderWithHistory): OrderStage {
   return orderStage(
     {
-      ...(order as OrderWithDetails & OrderDeliveryColumns),
+      ...(order as OrderWithHistory & OrderDeliveryColumns),
       refunded_cents: buyerRefundedCents(order.order_events),
     },
     stageFacts(order.order_events),
   ).stage;
 }
 
-/** One order with its items and history as its buyer may read it (GET /orders/:id for a customer). */
-export function buyerOrder(order: OrderWithDetails) {
+/** An order as its buyer reads it in their list (GET /orders): its columns and where it stands. */
+export function buyerListOrder(order: OrderWithHistory) {
   return {
     ...pick(order, BUYER_ORDER_COLUMNS),
     stage: buyerStage(order),
+    refunded_cents: buyerRefundedCents(order.order_events),
+  };
+}
+
+/** One order with its items and history as its buyer may read it (GET /orders/:id for a customer). */
+export function buyerOrder(order: OrderWithDetails) {
+  return {
+    ...buyerListOrder(order),
     order_items: order.order_items.map((i) => pick(i, BUYER_ITEM_COLUMNS)),
     order_events: buyerEvents(order.order_events),
   };
