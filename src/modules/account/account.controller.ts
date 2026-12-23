@@ -6,6 +6,7 @@ import {
   Headers,
   HttpCode,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Put,
@@ -13,6 +14,9 @@ import {
 import { ApiTags } from '@nestjs/swagger';
 import { Access, CurrentUser } from '../auth/access.js';
 import { AuthService, type AppUser } from '../auth/auth.service.js';
+import { notFound } from '../../common/errors.js';
+import { AccountAddressesService } from './account-addresses.service.js';
+import { AddressDto } from './dto/address.dto.js';
 import { AddWishlistDto } from './dto/add-wishlist.dto.js';
 import { CreateAlertDto } from './dto/create-alert.dto.js';
 import { ProfileDto, SaveAddressDto } from './dto/profile.dto.js';
@@ -24,7 +28,10 @@ import { ItemRequestService } from './item-request.service.js';
 import { RestockAlertService } from './restock-alert.service.js';
 import { WishlistService } from './wishlist.service.js';
 
-/** A signed-in customer's own data: profile, wishlist and restock alerts (order history is in the orders module). */
+/** An `:id` that isn't a UUID can't be anyone's: the same 404 as an unknown one (the database would refuse the text with a 500). */
+const uuidOf = (what: string) => new ParseUUIDPipe({ exceptionFactory: () => notFound(what) });
+
+/** A signed-in customer's own data: profile, saved addresses, wishlist and restock alerts (order history is in the orders module). */
 @ApiTags('Account')
 @Controller()
 export class AccountController {
@@ -34,6 +41,7 @@ export class AccountController {
     private readonly alerts: RestockAlertService,
     private readonly requests: ItemRequestService,
     private readonly profiles: ProfileService,
+    private readonly addresses: AccountAddressesService,
   ) {}
 
   /** The signed-in person's profile and role. */
@@ -65,6 +73,50 @@ export class AccountController {
   @Access('user')
   async saveAddress(@CurrentUser() user: AppUser, @Body() dto: SaveAddressDto) {
     return { success: true, address: await this.profiles.saveAddress(user.id, dto) };
+  }
+
+  /** The customer's saved addresses: the default first, then newest first. */
+  @Get('account/addresses')
+  @Access('user')
+  async listAddresses(@CurrentUser() user: AppUser) {
+    return { success: true, addresses: await this.addresses.list(user.id) };
+  }
+
+  /** Saves another address. The first one becomes the default. */
+  @Post('account/addresses')
+  @HttpCode(200)
+  @Access('user')
+  async addAddress(@CurrentUser() user: AppUser, @Body() dto: AddressDto) {
+    return { success: true, address: await this.addresses.add(user.id, dto) };
+  }
+
+  /** Replaces one of the customer's addresses. The default stays the default. */
+  @Put('account/addresses/:id')
+  @Access('user')
+  async replaceAddress(
+    @CurrentUser() user: AppUser,
+    @Param('id', uuidOf('Address')) id: string,
+    @Body() dto: AddressDto,
+  ) {
+    return { success: true, address: await this.addresses.replace(user.id, id, dto) };
+  }
+
+  /** Deletes one of the customer's addresses. After the default, the newest one left becomes the default. */
+  @Delete('account/addresses/:id')
+  @Access('user')
+  async removeAddress(@CurrentUser() user: AppUser, @Param('id', uuidOf('Address')) id: string) {
+    await this.addresses.remove(user.id, id);
+    return { success: true };
+  }
+
+  /** Makes one address the default, which checkout fills in. */
+  @Put('account/addresses/:id/default')
+  @Access('user')
+  async makeDefaultAddress(
+    @CurrentUser() user: AppUser,
+    @Param('id', uuidOf('Address')) id: string,
+  ) {
+    return { success: true, address: await this.addresses.makeDefault(user.id, id) };
   }
 
   /** Changes the signed-in person's own name, and returns the user as `/auth/me` would. */
