@@ -68,6 +68,13 @@ export const UNITS_OF = (order: string) =>
   `(least(sum(it.quantity), ${LEFT_AT_PAYMENT(order, 'it.square_variation_id')})
     + ${MOVED(order, 'it.square_variation_id')})::int`;
 
+/** The orders that order $1's freed units went to (MOVE_TO_WAITING), with how many each got; none when all went on sale. */
+export const MOVED_FROM = `select (e.data ->> 'to_order')::bigint as "orderId", -sum((i ->> 'quantity')::int)::int as quantity
+  from public.order_events e
+  cross join lateral jsonb_array_elements(e.data -> 'items') i
+ where e.order_id = $1 and e.event_type = 'stock_moved' and e.data ->> 'to_order' is not null
+ group by 1 order by 1`;
+
 /** Locks the stock of order $1's lines, so two refunds that free the same unit take turns. */
 export const LOCK_STOCK_OF = `select 1 from public.inventory_snapshots
   where square_variation_id in (select square_variation_id from public.order_items where order_id = $1)
