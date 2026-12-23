@@ -45,7 +45,7 @@ const EXPIRED_MESSAGE = 'This checkout expired. Please check out again.';
 const SOLD_OUT_MESSAGE =
   'Sorry, an item in your order has just sold. You have not been charged. Please review your cart and check out again.';
 const CHECKING_MESSAGE =
-  "An item in your order may have just sold, and we're still checking whether your earlier payment attempt went through. Please don't pay again yet: if it did, we'll email your receipt; if it didn't, you won't be charged and the order is cancelled within a few minutes.";
+  "An item in your order may have just sold, and we're still checking whether your earlier payment attempt went through. Please don't pay again yet. The check usually takes 5 to 10 minutes, but it can take longer: if it went through, we'll email your receipt; if it didn't, you haven't been charged and the order will be cancelled.";
 /** The same status as PaymentsService's "couldn't confirm your payment in time": the outcome of an earlier attempt is not known yet. */
 const stillChecking = () => new AppError(CHECKING_MESSAGE, 504, 'PAYMENT_UNCONFIRMED');
 /** A new checkout while the buyer's own earlier one is still being charged (QuoteService.ownCharging): the same status as above. */

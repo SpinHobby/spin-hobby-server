@@ -58,11 +58,12 @@ export const squareDeclined = (error: unknown) =>
 
 /**
  * The charge ran out of time, so whether money moved is not known yet: the order keeps its hold, and PaymentRecoveryService asks the
- * provider within minutes, recording the payment (the buyer's receipt goes out) or letting the order go.
+ * provider every few minutes, recording the payment (the buyer's receipt goes out) or letting the order go. With no definite answer the
+ * wait lasts until staff cancel it (unsure-charge.ts), so the text promises no time.
  */
 const unconfirmed = (provider: 'Square' | 'PayPal') =>
   new AppError(
-    `We couldn't confirm your payment in time. Please don't pay again yet: we're checking with ${provider} and will email your receipt if it went through. If it didn't, the item is released within a few minutes.`,
+    `We couldn't confirm your payment in time. Please don't pay again yet: we're checking with ${provider}, which usually takes 5 to 10 minutes, but it can take longer. If it went through, we'll email your receipt. If it didn't, you haven't been charged and the item will be released.`,
     504,
     'PAYMENT_UNCONFIRMED',
   );
