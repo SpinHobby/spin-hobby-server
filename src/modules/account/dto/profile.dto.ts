@@ -94,12 +94,12 @@ export class ProfileDto {
 }
 
 /** A name the checkout needs (who the parcel is for): required, at most 80 characters. */
-const requiredName = (label: string) => (v: unknown) => {
+export const requiredName = (label: string) => (v: unknown) => {
   const name = optionalName(v);
   if (!name) throw new AppError(`Enter the ${label}.`);
   return name;
 };
-const requiredAddress = (v: unknown) => {
+export const requiredAddress = (v: unknown) => {
   const a = addressValue(v);
   if (!a) throw new AppError('Enter the street address.');
   return a;
