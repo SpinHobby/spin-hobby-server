@@ -5,6 +5,7 @@ import { MANUAL_ID_PREFIX } from '../../src/modules/catalog/manual-id.js';
 import { OrderAlertsService } from '../../src/modules/orders/order-alerts.service.js';
 import { OrdersService } from '../../src/modules/orders/orders.service.js';
 import { PaymentRecoveryService } from '../../src/modules/payments/payment-recovery.service.js';
+import { CartReminderService } from '../../src/modules/reminders/cart-reminder.service.js';
 import { mockFetch, seedProduct } from '../support/harness.js';
 import { address, startShop } from '../support/shop.js';
 
@@ -397,6 +398,22 @@ describe('a recovered sale does not count against itself', () => {
     expect(after.recentPaid).toContain(orderId);
     const paidAt = Date.parse((await row(orderId)).paid_at);
     expect(Date.now() - paidAt).toBeGreaterThan(14 * 60_000);
+  });
+
+  it('sends no cart reminder for it, also when the cart was saved again after the money was taken', async () => {
+    const item = await product(2, 'square');
+    const email = 'reloaded@example.com';
+    const { orderId } = await unsure(item, email);
+    const paid = await payment(orderId, {}, 15 * 60);
+    await http
+      .post('/checkout/cart-reminder')
+      .send({ email, lines: [{ variationId: item, quantity: 1 }] })
+      .expect(200);
+    await withProviders({ list: [paid] }, () => recovery.run());
+    const mail = await withProviders({}, () =>
+      shop.app.get(CartReminderService).sendDue(new Date(Date.now() + 4 * 3_600_000)),
+    );
+    expect(mail.filter((m) => m.to === email)).toEqual([]);
   });
 });
 

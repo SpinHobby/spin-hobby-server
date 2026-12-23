@@ -77,9 +77,8 @@ export function everyAttemptRefused(meta: Record<string, unknown> | null | undef
  * 'stuck' once it is on the stuck-payment alert ($1 minutes since UNSURE_SINCE), stage 'reminder' $2 minutes after the 'stuck' email
  * first reached someone (its `first_sent_at`; an event from before delivery was recorded counts from when it was written) if still
  * unsettled. So an order first seen late gets one email and the reminder a day after it, and a first email held up by a mail outage
- * or by nobody being named is never followed at once by the reminder. A second pass finds the
- * event already there; two processes run it one after the other (the lock in OrdersService.flagUnanswered), since neither would see
- * the other's uncommitted event.
+ * or by nobody being named is never followed at once by the reminder. A second pass finds the event already there; two processes run
+ * it one after the other (the lock in OrdersService.flagUnanswered), since neither would see the other's uncommitted event.
  */
 export const RECORD_UNANSWERED_ALERTS = `insert into public.order_events (order_id, event_type, data)
   select o.id, 'charge_unanswered_alert', jsonb_build_object('stage', s.stage, 'delivered', false)
