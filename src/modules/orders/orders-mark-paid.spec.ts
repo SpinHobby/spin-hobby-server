@@ -40,6 +40,7 @@ describe('OrdersService.markPaid, a late payment past its code limit', () => {
       { configured: false } as never,
       { earnForOrder: async () => undefined } as never,
       { notifyPaid: async () => undefined, notifyPaidAfterCancel: async () => undefined } as never,
+      {} as never,
     );
     expect(await orders.markPaid(7, 'SQ-LATE', null, {})).toEqual({ status: 'paid', first: true });
     const lines = warn.mock.calls.map((c) => String(c[0]));
