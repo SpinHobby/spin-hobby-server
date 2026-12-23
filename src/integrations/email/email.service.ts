@@ -126,7 +126,7 @@ export const senderLine = () =>
  */
 export function unsubscribeHeaders(html: string): Record<string, string> | undefined {
   const m =
-    /https?:\/\/[^"'\s<>]+\/(?:reminders|follows|reviews|win-back|mailing-list)\/stop\?token=[0-9a-f-]{36}/i.exec(
+    /https?:\/\/[^"'\s<>]+\/(?:reminders|follows|arrival-follows|reviews|win-back|mailing-list)\/stop\?token=[0-9a-f-]{36}/i.exec(
       html.replace(/&amp;/g, '&'),
     );
   return m
@@ -473,6 +473,33 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
         `<p>Pre-orders are reserved now and ship on release.</p>` +
         emailButton(`${site()}/pre-orders`, 'See all pre-orders') +
         `<p style="font-size:12px">You're getting this because you asked for news about ${follows.map((f) => escape(f.name)).join(', ')}. ${stops}. ${senderLine()}</p>`,
+    );
+  }
+
+  /**
+   * New arrivals from the makers and characters someone follows: the products, how many more there are, a link that stops all of these
+   * emails (first, so the mail app's own Unsubscribe button uses it) and one for each follow.
+   */
+  arrivalNewsHtml(
+    products: StorefrontProductRow[],
+    more: number,
+    follows: { name: string; token: string }[],
+    token: string,
+  ) {
+    const stop = (t: string, text: string) =>
+      `<a href="${escape(`${api()}/arrival-follows/stop?token=${t}`)}">${text}</a>`;
+    const stops = [
+      stop(token, 'Stop all new-arrivals emails'),
+      ...follows.map((f) => stop(f.token, `Stop news about ${escape(f.name)}`)),
+    ].join(' · ');
+    return tagged(
+      'arrival_news',
+      `<p>New in stock at Spin Hobby from what you follow:</p>` +
+        `<table style="border-collapse:collapse">${products.map((p) => productRow(p)).join('')}</table>` +
+        (more ? `<p>And ${more} more.</p>` : '') +
+        `<p>Most of what we sell is one of a kind, so what's here today may be gone next week.</p>` +
+        emailButton(`${site()}/new-arrivals`, 'See everything new') +
+        `<p style="font-size:12px">You're getting this because you asked for news about ${follows.map((f) => escape(f.name)).join(', ')}. We send it at most once a day. ${stops}. ${senderLine()}</p>`,
     );
   }
 
