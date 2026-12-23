@@ -17,6 +17,8 @@ const paid = (
   )
 ).rows[0].id;
 
+/** Where the order stands, worked out from its history by the admin's rules (buyer-view.ts), next to its stored columns. */
+const STANDING = ['stage', 'refunded_cents'];
 const get = (id: number, auth: string) =>
   http.get(`/orders/${id}`).set('Authorization', auth).expect(200);
 const lookupSteps = async (id: number) =>
@@ -47,9 +49,8 @@ async function cancelledCheckout(reason: string) {
 describe("a buyer's own order", () => {
   it('returns only the listed fields to its buyer: no payment ids, no staff-only columns', async () => {
     const order = (await get(paid, shopper.auth)).body.order;
-    // plus the order's stage, by the admin's rule (order-stage.ts), so the buyer's page and the shop agree
     expect(Object.keys(order).sort()).toEqual(
-      [...BUYER_ORDER_COLUMNS, 'stage', 'order_items', 'order_events'].sort(),
+      [...BUYER_ORDER_COLUMNS, ...STANDING, 'order_items', 'order_events'].sort(),
     );
     expect(order).toMatchObject({ id: paid, status: 'paid', billing_email: 'fan@example.com' });
     for (const column of [
@@ -85,7 +86,8 @@ describe("a buyer's own order", () => {
     const mine = (await http.get('/orders').set('Authorization', shopper.auth).expect(200)).body
       .items;
     expect(mine.length).toBeGreaterThan(0);
-    for (const o of mine) expect(Object.keys(o).sort()).toEqual([...BUYER_ORDER_COLUMNS].sort());
+    for (const o of mine)
+      expect(Object.keys(o).sort()).toEqual([...BUYER_ORDER_COLUMNS, ...STANDING].sort());
     expect(JSON.stringify(mine)).not.toMatch(/CAP-1|PP-1|pp\/receipt/);
   });
 
@@ -106,7 +108,7 @@ describe("a buyer's own order", () => {
   });
 
   it.each(['sold_out', 'code_used_up', 'payment_failed'])(
-    "shows a checkout cancelled for %s as one plain 'cancelled' step, the same as the guest lookup",
+    "shows a checkout cancelled for %s as one plain 'cancelled' step, and neither the list nor the guest lookup has it",
     async (reason) => {
       const id = await cancelledCheckout(reason);
       const order = (await get(id, shopper.auth)).body.order;
@@ -116,7 +118,11 @@ describe("a buyer's own order", () => {
         ['cancelled', null, {}],
       ]);
       expect(JSON.stringify(order)).not.toMatch(new RegExp(`${reason}|ONCE-A|declined|SQ-|secret`));
-      expect(await lookupSteps(id)).toEqual(['created', 'cancelled']);
+      const { items } = (await http.get('/orders').set('Authorization', shopper.auth).expect(200))
+        .body;
+      expect(items.map((o: any) => o.id)).toContain(paid);
+      expect(items.map((o: any) => o.id)).not.toContain(id);
+      await http.get('/orders/lookup').query({ order: id, email: 'fan@example.com' }).expect(404);
 
       // staff still read the reason and its data
       const asStaff = (await get(id, staff.auth)).body.order;

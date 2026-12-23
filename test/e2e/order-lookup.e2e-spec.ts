@@ -43,11 +43,18 @@ describe('guest order lookup', () => {
     expect(wrongEmail.body.error).toMatch(/couldn't find an order/);
   });
 
-  it('skips checkouts that were never paid', async () => {
+  it.each(['pending', 'cancelled'])('skips a %s checkout that was never paid', async (status) => {
     const { rows } = await pglite.query<{ id: number }>(
-      "insert into public.orders (status, provider, subtotal_cents, shipping_cents, tax_cents, total_cents, shipping_method, billing_email, billing_address, shipping_address) values ('pending', 'square', 100, 0, 0, 100, 'standard', 'fan@example.com', '{}', '{}') returning id",
+      "insert into public.orders (status, provider, subtotal_cents, shipping_cents, tax_cents, total_cents, shipping_method, billing_email, billing_address, shipping_address) values ($1, 'square', 100, 0, 0, 100, 'standard', 'fan@example.com', '{}', '{}') returning id",
+      [status],
     );
     await lookup(rows[0].id, 'fan@example.com').expect(404);
+  });
+
+  it('finds an order that was cancelled after it was paid', async () => {
+    await pglite.query("update public.orders set status = 'cancelled' where id = $1", [first.id]);
+    const res = await lookup(first.id, 'fan@example.com').expect(200);
+    expect(res.body.order).toMatchObject({ status: 'cancelled', stage: 'cancelled' });
   });
 
   it('refuses bad input', async () => {
