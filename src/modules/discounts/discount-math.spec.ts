@@ -10,6 +10,7 @@ const rule = (over: Partial<DiscountRule> = {}): DiscountRule => ({
   ends_at: null,
   max_uses: null,
   uses: 0,
+  once_per_customer: false,
   active: true,
   ...over,
 });
@@ -17,12 +18,14 @@ const NOW = Date.parse('2026-10-29T12:00:00Z');
 
 describe('applyDiscount', () => {
   it('takes a percentage off the goods, rounded to the cent', () => {
-    expect(applyDiscount(rule(), 4999, NOW)).toEqual({ cents: 500, message: null });
+    expect(applyDiscount(rule(), 4999, { now: NOW })).toEqual({ cents: 500, message: null });
   });
 
   it('takes a fixed amount off, never more than the goods', () => {
-    expect(applyDiscount(rule({ kind: 'amount', value: 1500 }), 4000, NOW).cents).toBe(1500);
-    expect(applyDiscount(rule({ kind: 'amount', value: 1500 }), 900, NOW).cents).toBe(900);
+    expect(applyDiscount(rule({ kind: 'amount', value: 1500 }), 4000, { now: NOW }).cents).toBe(
+      1500,
+    );
+    expect(applyDiscount(rule({ kind: 'amount', value: 1500 }), 900, { now: NOW }).cents).toBe(900);
   });
 
   it.each([
@@ -33,7 +36,23 @@ describe('applyDiscount', () => {
     [rule({ max_uses: 3, uses: 3 }), 'That code has been used up.'],
     [rule({ min_subtotal_cents: 5000 }), 'That code needs an order of $50.00 or more.'],
   ])('refuses %#', (r, message) => {
-    expect(applyDiscount(r, 4000, NOW)).toEqual({ cents: 0, message });
+    expect(applyDiscount(r, 4000, { now: NOW })).toEqual({ cents: 0, message });
+  });
+
+  it('refuses a buyer who has used a once-per-customer code, whatever else would stop them', () => {
+    const once = (over: Partial<DiscountRule> = {}) => rule({ once_per_customer: true, ...over });
+    const message = (r: DiscountRule, usedByBuyer: boolean) =>
+      applyDiscount(r, 4000, { usedByBuyer, now: NOW }).message;
+    expect(message(once(), false)).toBeNull();
+    expect(message(once(), true)).toBe("You've already used this code.");
+    // a bigger cart wouldn't help them, and it was they who used it up
+    expect(message(once({ min_subtotal_cents: 5000 }), true)).toBe(
+      "You've already used this code.",
+    );
+    expect(message(once({ max_uses: 1, uses: 1 }), true)).toBe("You've already used this code.");
+    // a code that works for nobody says that first
+    expect(message(once({ active: false }), true)).toBe("That code isn't valid.");
+    expect(message(once({ ends_at: '2026-10-29T11:59:59Z' }), true)).toBe('That code has expired.');
   });
 
   it('reads codes however they are typed', () => {

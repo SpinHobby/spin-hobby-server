@@ -303,6 +303,83 @@ describe('Sign-ups from gleamshelf.com', () => {
     ]);
   });
 
+  describe('when someone writes in to stop news or to be deleted', () => {
+    const UNKNOWN = '00000000-0000-4000-8000-000000000000';
+    const as = (who: { auth: string }) => ({ Authorization: who.auth });
+    const rows = async () =>
+      (
+        await pglite.query<{ id: string; email: string }>(
+          'select * from public.gleamshelf_signups order by email',
+        )
+      ).rows;
+    /** Another shop's sign-up with news, beside the one from Corner Cards that must stay as it is. */
+    const newSignup = async () => {
+      await http
+        .post('/gleamshelf/signups')
+        .send(signup({ email: 'leaving@shop.example', shopName: 'Leaving Shop' }))
+        .expect(200);
+      return (await rows()).find((r) => r.email === 'leaving@shop.example')!;
+    };
+
+    it('lets only the owner do either', async () => {
+      const { id } = await newSignup();
+      const before = await rows();
+      const calls = [
+        () => http.post(`/gleamshelf/signups/${id}/stop-news`),
+        () => http.delete(`/gleamshelf/signups/${id}`),
+      ];
+      for (const call of calls) {
+        await call().expect(401);
+        await call().set(as(shopper)).expect(403);
+        await call().set(as(staff)).expect(403);
+        // the sign-up form's own site may post the form, not manage the list
+        await call().set(as(owner)).set({ Origin: 'https://gleamshelf.com' }).expect(403);
+      }
+      expect(await rows()).toEqual(before);
+    });
+
+    it('stops news for one sign-up: no news, no consent words, the rest of the row kept', async () => {
+      const leaving = await newSignup();
+      const others = (await rows()).filter((r) => r.id !== leaving.id);
+      const stop = () =>
+        http.post(`/gleamshelf/signups/${leaving.id}/stop-news`).set(as(owner)).expect(200);
+      expect((await stop()).body).toEqual({ stopped: true });
+      const after = await rows();
+      expect(after.find((r) => r.id === leaving.id)).toEqual({
+        ...leaving,
+        news: false,
+        consent_text: null,
+      });
+      expect(after.filter((r) => r.id !== leaving.id)).toEqual(others);
+      // asking twice is not an error
+      await stop();
+      expect(await rows()).toEqual(after);
+    });
+
+    it('deletes one sign-up for good, and that address may sign up again', async () => {
+      const leaving = await newSignup();
+      const others = (await rows()).filter((r) => r.id !== leaving.id);
+      const remove = () => http.delete(`/gleamshelf/signups/${leaving.id}`).set(as(owner));
+      expect((await remove().expect(200)).body).toEqual({ deleted: true });
+      expect(await rows()).toEqual(others);
+      await remove().expect(404);
+
+      const again = await newSignup();
+      expect(again.id).not.toBe(leaving.id);
+      await http.delete(`/gleamshelf/signups/${again.id}`).set(as(owner)).expect(200);
+    });
+
+    it('answers 404 for a sign-up that is not there and 400 for a malformed id, and sends no email', async () => {
+      const before = await rows();
+      await http.post(`/gleamshelf/signups/${UNKNOWN}/stop-news`).set(as(owner)).expect(404);
+      await http.delete(`/gleamshelf/signups/${UNKNOWN}`).set(as(owner)).expect(404);
+      await http.post('/gleamshelf/signups/not-an-id/stop-news').set(as(owner)).expect(400);
+      await http.delete('/gleamshelf/signups/not-an-id').set(as(owner)).expect(400);
+      expect(await rows()).toEqual(before);
+      expect((await pglite.query('select * from public.email_queue')).rows).toEqual([]);
+    });
+  });
+
   it('answers gleamshelf.com on the sign-up form only', async () => {
     const site = { Origin: 'https://gleamshelf.com' };
     const ok = await http.post('/gleamshelf/signups').set(site).send(signup()).expect(200);

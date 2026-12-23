@@ -13,6 +13,7 @@ import {
   paymentAlertIntervalMinutes,
 } from '../../config/orders.config.js';
 import { normalizeCode } from '../discounts/discount-math.js';
+import { DiscountsService } from '../discounts/discounts.service.js';
 import { OrderAlertsService, type StockIssue } from './order-alerts.service.js';
 import { pickupContact, type OrderDeliveryColumns } from './delivery.js';
 import { localPickupInstructions } from '../../config/pickup.config.js';
@@ -53,6 +54,8 @@ const stillChecking = () => new AppError(CHECKING_MESSAGE, 504, 'PAYMENT_UNCONFI
 const ownStillChecking = () => new AppError(OWN_CHECKING_MESSAGE, 504, 'PAYMENT_UNCONFIRMED');
 const usedUpMessage = (code: string) =>
   `The code ${code} has just been used up, so this order can't be paid at the price you saw. You have not been charged. Please check out again.`;
+const oncePerCustomerMessage = (code: string) =>
+  `The code ${code} works once per customer and is already on another order of yours, so this order can't be paid at the price you saw. You have not been charged. Please check out again without the code.`;
 
 /**
  * What the payment provider holds for an order whose charge was already asked for: the money (`paid`), certainly nothing (`none`), or
@@ -119,6 +122,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     private readonly email: EmailService,
     private readonly rewards: RewardsService,
     private readonly alerts: OrderAlertsService,
+    private readonly discounts: DiscountsService,
   ) {}
 
   onModuleInit() {
@@ -190,6 +194,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     input = {
       ...input,
       userId: user?.id ?? null,
+      email: details.email,
       postalCode: typeof ship.postalCode === 'string' ? ship.postalCode : input.postalCode,
       city: typeof ship.city === 'string' ? ship.city.slice(0, 80) : input.city,
       country,
@@ -408,16 +413,20 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Call right before asking a provider for money. Atomically: checks the order is still pending (a newer checkout may have replaced
-   * it a moment ago), claims a use of its discount code (refusing, and cancelling the order, when the code is used up, so nobody is
-   * charged a price that no longer holds), and marks the charge as started so no new checkout cancels it while money may move.
+   * it a moment ago), claims a use of its discount code (refusing, and cancelling the order, when the code is used up or this customer
+   * has used a once-per-customer one on another order, so nobody is charged a price that no longer holds), and marks the charge as
+   * started so no new checkout cancels it while money may move.
    * Returns the attempt's capture_started_at (for noteAnsweredFailure).
    */
   async beginCapture(orderId: number): Promise<string> {
     const outcome = await this.db.transaction(async (tx) => {
       const order = await this.db.one<
-        Pick<OrderRow, 'status' | 'discount_code' | 'provider_metadata'>
+        Pick<
+          OrderRow,
+          'status' | 'discount_code' | 'provider_metadata' | 'billing_email' | 'user_id'
+        >
       >(
-        'select status, discount_code, provider_metadata from public.orders where id = $1 for update',
+        'select status, discount_code, provider_metadata, billing_email, user_id from public.orders where id = $1 for update',
         [orderId],
         tx,
       );
@@ -427,14 +436,30 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         return new AppError('This order can no longer be captured.', 409);
       let claimed = order.provider_metadata?.code_claimed === true;
       if (order.discount_code && !claimed) {
-        const code = await this.db.one<{ max_uses: number | null; uses: number }>(
-          'select max_uses, uses from public.discount_codes where code = $1 for update',
+        // locked, so two orders of one customer can't both pass the once-per-customer check
+        const code = await this.db.one<{
+          max_uses: number | null;
+          uses: number;
+          once_per_customer: boolean;
+        }>(
+          'select max_uses, uses, once_per_customer from public.discount_codes where code = $1 for update',
           [order.discount_code],
           tx,
         );
         if (code && code.max_uses != null && Number(code.uses) >= Number(code.max_uses)) {
           await this.cancelPending(tx, [orderId], 'code_used_up', { code: order.discount_code });
           return new AppError(usedUpMessage(order.discount_code), 409, 'DISCOUNT_USED_UP');
+        }
+        const buyer = { email: order.billing_email, userId: order.user_id };
+        if (
+          code?.once_per_customer &&
+          (await this.discounts.usedBy(order.discount_code, buyer, tx, orderId))
+        ) {
+          await this.cancelPending(tx, [orderId], 'code_used_up', {
+            code: order.discount_code,
+            once_per_customer: true,
+          });
+          return new AppError(oncePerCustomerMessage(order.discount_code), 409, 'DISCOUNT_USED_UP');
         }
         if (code) {
           await this.db.exec(

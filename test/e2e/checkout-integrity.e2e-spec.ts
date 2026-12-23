@@ -69,11 +69,9 @@ const events = async (id: number) =>
       [id],
     )
   ).rows.map((e) => e.event_type);
-// the steps the buyer reads for an order (the guest lookup, the same list as their signed-in view)
-const buyerSteps = async (id: number) =>
-  (
-    await http.get('/orders/lookup').query({ order: id, email: 'fan@example.com' }).expect(200)
-  ).body.order.events.map((e: any) => e.type);
+// a checkout that was never paid is not an order to its buyer: the guest lookup doesn't find it
+const notFoundByBuyer = (id: number) =>
+  http.get('/orders/lookup').query({ order: id, email: 'fan@example.com' }).expect(404);
 const usesOf = async (code: string) =>
   (await pglite.query<any>('select uses from public.discount_codes where code = $1', [code]))
     .rows[0].uses;
@@ -220,7 +218,7 @@ describe('a failed payment frees the item', () => {
       expect(refused.body.error).toContain('You have not been charged');
       expect((await order(first.body.orderId)).status).toBe('cancelled');
       expect(await events(first.body.orderId)).toEqual(['created', 'payment_failed']);
-      expect(await buyerSteps(first.body.orderId)).toEqual(['created', 'cancelled']);
+      await notFoundByBuyer(first.body.orderId);
 
       // in between, the item is still there for them
       expect((await quote('DECL_V').expect(200)).body.warnings).toEqual([]);
@@ -395,7 +393,7 @@ describe('stock is re-checked before every charge', () => {
     }
     expect((await order(mine.body.orderId)).status).toBe('cancelled');
     expect(await events(mine.body.orderId)).toEqual(['created', 'sold_out']);
-    expect(await buyerSteps(mine.body.orderId)).toEqual(['created', 'cancelled']);
+    await notFoundByBuyer(mine.body.orderId);
   });
 });
 
@@ -443,7 +441,7 @@ describe('a code with one use', () => {
     expect(await usesOf('ONCE-B')).toBe(1);
     expect((await order(slow.body.orderId)).status).toBe('cancelled');
     expect(await events(slow.body.orderId)).toEqual(['created', 'code_used_up']);
-    expect(await buyerSteps(slow.body.orderId)).toEqual(['created', 'cancelled']);
+    await notFoundByBuyer(slow.body.orderId);
   });
 
   it('gives the use back when the card is declined', async () => {

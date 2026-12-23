@@ -1,4 +1,13 @@
-import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  ParseUUIDPipe,
+  Post,
+} from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { RateLimit } from '../../common/guards/rate-limit.guard.js';
 import { Access } from '../auth/access.js';
@@ -24,5 +33,20 @@ export class GleamshelfSignupsController {
   @Access('owner')
   signups() {
     return this.usage.signups();
+  }
+
+  /** For someone who wrote in to stop news: they keep their place for the download. */
+  @Post(':id/stop-news')
+  @HttpCode(200)
+  @Access('owner')
+  stopNews(@Param('id', ParseUUIDPipe) id: string) {
+    return this.usage.stopSignupNews(id);
+  }
+
+  /** For someone who wrote in to be deleted. The whole row goes and cannot be brought back. */
+  @Delete(':id')
+  @Access('owner')
+  remove(@Param('id', ParseUUIDPipe) id: string) {
+    return this.usage.deleteSignup(id);
   }
 }

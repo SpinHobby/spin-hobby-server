@@ -316,6 +316,11 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   `max_uses`, and marks the order `code_claimed`. If the code is used up by then (an older checkout whose hold had
   lapsed, or one from before this rule), the order is cancelled (`code_used_up`) and the buyer is told
   (`DISCOUNT_USED_UP`) **without being charged**: nobody pays a price they did not see.
+- **"One use per customer"** (`once_per_customer`, off unless the owner turns it on for a code): the quote refuses the code
+  ("You've already used this code.") when a paid order with it has the same email (in any capitals) or the same
+  signed-in account. A refunded order still counts, as it does in `uses`; unpaid and cancelled ones don't. With no email yet
+  and nobody signed in, the code applies. It is asked again when the checkout is created (`CART_CHANGED`) and by
+  `beginCapture` before the charge (`DISCOUNT_USED_UP`), where another order of theirs whose charge is under way counts too.
 - A cancelled order (declined, replaced, sold out, expired) gives its claimed use back.
 - **A read-only check of the counts** (`CodeUsesCheckService`): an order that crosses a deploy or a rollback between the old
   way of counting (when paid) and this one can leave a count one off. At start-up the log names every code whose `uses`
