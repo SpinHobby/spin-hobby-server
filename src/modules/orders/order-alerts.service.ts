@@ -7,6 +7,7 @@ import { orderAlertEmails, orderAlertsOff, paymentAlertEmails } from '../../conf
 import { isStaging } from '../../config/app.config.js';
 import { CHARGE_UNSURE } from './unsure-charge.js';
 import { ALSO_PAID_IDS, AWAITING_DECISION } from './paid-after-cancel.js';
+import { UNSURE_ELSEWHERE } from './short-stock.js';
 
 /**
  * How long a payment (or a Square webhook) waits for the shop's alert before answering. It normally takes a database query and one
@@ -78,6 +79,9 @@ const MARK_SENT = `update public.order_events
     set data = jsonb_set(data, '{sent_to}', coalesce(data -> 'sent_to', '[]'::jsonb) || to_jsonb($2::text))
       || case when data ->> 'first_sent_at' is null then jsonb_build_object('first_sent_at', now()) else '{}'::jsonb end
   where id = $1`;
+/** The late payment's stock was looked at (checkStock), so a second try of its email does not flag it again. */
+const MARK_STOCK_CHECKED = `update public.order_events
+    set data = data || jsonb_build_object('stock_checked', true) where id = $1`;
 /** The alert's pass is over: whether it reached every address, whether its failure was logged (once), and when it was tried. */
 const SETTLE_ALERT = `update public.order_events
     set data = (data - 'sending_at') || jsonb_build_object('delivered', $2::boolean, 'warned', $3::boolean)
@@ -99,6 +103,7 @@ interface AlertEvent {
     warned?: boolean;
     cancelled_by?: 'staff' | 'hold' | 'other';
     charge_unanswered?: boolean;
+    stock_checked?: boolean;
   };
 }
 
@@ -111,6 +116,10 @@ let warnedNoRecipients = false;
  * count catches up with it (paid after synced_at). Except that Square's count never catches up with an order paid without a Square order
  * (PayPal, a test payment), so one of those counts until it is shipped (paid in the last 30 days, as in UNSHIPPED_ORDERS_FOR).
  * Hand-entered products are left out: the website is their only seller, and markPaid takes their sale off the snapshot itself.
+ *
+ * Two things beside those: `square_count`, the last count Square's webhook gave since the order was paid (the snapshot is floored at 0,
+ * so only this still shows that more were sold than there were), and, for a payment that arrived after a cancel ($2), `unsure`, the
+ * units other unsure orders hold: the unit was free in between, and their money may still arrive for it.
  */
 const STOCK_AFTER_PAYMENT = `select it.square_variation_id, min(it.name) as name, sum(it.quantity)::int as quantity, s.quantity as in_stock,
        (select coalesce(sum(oi.quantity), 0)::int
@@ -119,12 +128,21 @@ const STOCK_AFTER_PAYMENT = `select it.square_variation_id, min(it.name) as name
          where oi.square_variation_id = it.square_variation_id and not oi.is_preorder
            and o.paid_at is not null and o.status not in ('pending', 'cancelled', 'refunded')
            and (s.synced_at is null or o.paid_at > s.synced_at
-                or (o.square_order_id is null and o.status = 'paid' and o.paid_at > now() - interval '30 days'))) as sold_since
+                or (o.square_order_id is null and o.status = 'paid' and o.paid_at > now() - interval '30 days'))) as sold_since,
+       (select (c.count ->> 'quantity')::numeric::int
+          from public.webhook_events w
+          cross join lateral jsonb_path_query(w.payload, '$.data.object.inventory_counts[*]') as c(count)
+         where w.provider = 'square' and w.event_type = 'inventory.count.updated' and w.received_at >= mine.paid_at
+           and c.count ->> 'catalog_object_id' = it.square_variation_id
+           and coalesce(c.count ->> 'state', 'IN_STOCK') = 'IN_STOCK'
+         order by w.received_at desc limit 1) as square_count,
+       case when $2::boolean then ${UNSURE_ELSEWHERE('$1', 'it.square_variation_id')} else 0 end as unsure
   from public.order_items it
+  join public.orders mine on mine.id = it.order_id
   join public.inventory_snapshots s on s.square_variation_id = it.square_variation_id and s.quantity is not null
   left join public.catalog_products p on p.square_item_id = it.square_item_id
  where it.order_id = $1 and not it.is_preorder and coalesce(p.source, 'square') = 'square'
- group by it.square_variation_id, s.quantity, s.synced_at
+ group by it.square_variation_id, s.quantity, s.synced_at, mine.paid_at
  order by 1`;
 
 /** A line of a just-paid order whose unit the stock snapshot says may already be gone. */
@@ -133,7 +151,8 @@ export interface StockIssue {
   name: string;
   quantity: number;
   inStock: number;
-  soldOnlineSince: number;
+  /** Units of paid web orders the count may not show yet (never for a hand-entered unit, whose count is the shop's own). */
+  soldOnlineSince?: number;
   /** Square's own count, when it is what showed the problem (from its webhook). */
   squareCount?: number;
   /** Units paid on the website outside Square (PayPal, a test payment) that Square's count leaves out, when there are any. */
@@ -164,8 +183,8 @@ export class OrderAlertsService implements OnModuleDestroy {
   ) {}
 
   /** OrdersService.markPaid's hook, the first time an order is paid: afterPaid, waited for at most ALERT_WAIT_MS. */
-  notifyPaid(orderId: number): Promise<void> {
-    return this.bounded(this.afterPaid(orderId));
+  notifyPaid(orderId: number, short: StockIssue[] = []): Promise<void> {
+    return this.bounded(this.afterPaid(orderId, short));
   }
 
   /**
@@ -178,7 +197,7 @@ export class OrderAlertsService implements OnModuleDestroy {
   }
 
   /**
-   * OrdersService.markPaid's hook for a payment that arrived after its order was cancelled, instead of notifyPaid: the stock check, then
+   * OrdersService.markPaid's hook for a payment that arrived after its order was cancelled, instead of notifyPaid: the stock check and
    * one "Paid after it was cancelled: order #N needs a decision" email to the owner and staff (with the stock warning when a unit is
    * gone), never the plain "New order" one. Waited for at most ALERT_WAIT_MS.
    */
@@ -245,10 +264,11 @@ export class OrderAlertsService implements OnModuleDestroy {
     clearTimeout(timer);
   }
 
-  async afterPaid(orderId: number): Promise<void> {
-    let issues: StockIssue[] = [];
+  /** `short`: the hand-entered units recordPayment already found (and recorded) missing. */
+  async afterPaid(orderId: number, short: StockIssue[] = []): Promise<void> {
+    let issues = short;
     try {
-      issues = await this.checkStock(orderId);
+      issues = [...short, ...(await this.checkStock(orderId))];
     } catch (e) {
       this.logger.warn(`Stock check for order #${orderId} failed: ${errorText(e)}`);
     }
@@ -259,24 +279,34 @@ export class OrderAlertsService implements OnModuleDestroy {
     }
   }
 
-  /** Compares the order's lines with the stock snapshot and records a `check_stock` event when a unit may be gone. */
-  async checkStock(orderId: number): Promise<StockIssue[]> {
+  /**
+   * Compares the order's lines with the stock snapshot and records a `check_stock` event when a unit may be gone. `late`: the payment
+   * arrived after its order was cancelled, so another unsure order may be waiting for the same unit.
+   */
+  async checkStock(orderId: number, late = false): Promise<StockIssue[]> {
     const rows = await this.db.many<{
       square_variation_id: string;
       name: string;
       quantity: number;
       in_stock: number;
       sold_since: number;
-    }>(STOCK_AFTER_PAYMENT, [orderId]);
+      square_count: number | null;
+      unsure: number;
+    }>(STOCK_AFTER_PAYMENT, [orderId, late]);
     const issues = rows
-      .filter((r) => Number(r.sold_since) > Number(r.in_stock))
       .map((r) => ({
         variationId: r.square_variation_id,
         name: r.name,
         quantity: Number(r.quantity),
         inStock: Number(r.in_stock),
         soldOnlineSince: Number(r.sold_since),
-      }));
+        ...(Number(r.in_stock) === 0 && Number(r.square_count) < 0
+          ? { squareCount: Number(r.square_count) }
+          : {}),
+        unsure: Number(r.unsure),
+      }))
+      .filter((i) => i.soldOnlineSince + i.unsure > (i.squareCount ?? i.inStock))
+      .map(({ unsure: _, ...issue }) => issue);
     if (!issues.length) return [];
     this.logger.warn(
       `Order #${orderId} may have bought units that are already gone: ${issues.map((i) => i.variationId).join(', ')}.`,
@@ -289,6 +319,7 @@ export class OrderAlertsService implements OnModuleDestroy {
         quantity: i.quantity,
         in_stock: i.inStock,
         sold_online_since: i.soldOnlineSince,
+        ...(i.squareCount === undefined ? {} : { square_count: i.squareCount }),
       })),
     );
     return issues;
@@ -373,11 +404,6 @@ export class OrderAlertsService implements OnModuleDestroy {
 
   async afterPaidLate(orderId: number): Promise<void> {
     try {
-      await this.checkStock(orderId);
-    } catch (e) {
-      this.logger.warn(`Stock check for order #${orderId} failed: ${errorText(e)}`);
-    }
-    try {
       const alert = await this.db.one<{ id: number }>(LATE_ALERT_OF, [orderId]);
       if (alert) await this.deliver(Number(alert.id));
     } catch (e) {
@@ -411,6 +437,13 @@ export class OrderAlertsService implements OnModuleDestroy {
     const alert = await this.db.one<AlertEvent>(CLAIM_ALERT, [eventId]);
     if (!alert) return; // delivered meanwhile, or another pass is sending it
     const orderId = Number(alert.order_id);
+    if (alert.event_type === 'paid_after_cancel' && !alert.data.stock_checked)
+      try {
+        await this.checkStock(orderId, true);
+        await this.db.exec(MARK_STOCK_CHECKED, [eventId]);
+      } catch (e) {
+        this.logger.warn(`Stock check for order #${orderId} failed: ${errorText(e)}`);
+      }
     const what =
       alert.event_type === 'paid_after_cancel' ? 'Paid-after-cancel' : 'Payment-unanswered';
     const warned = alert.data.warned === true;

@@ -56,9 +56,11 @@ const SHIPPABLE = ['paid', 'preorder_reserved', 'fulfilled'];
 
 /** How far back the "new" badge looks past its last read, for a payment that commits just after it (see newPaid). */
 const PAYMENT_GRACE = '30 seconds';
+/** When the shop learned an order (`o`) was paid: paid_at, except for a payment recorded after the fact (OrdersService.markPaid). */
+const PAID_NEWS_AT = `coalesce((o.provider_metadata ->> 'payment_recorded_at')::timestamptz, o.paid_at)`;
 /** The orders paid within PAYMENT_GRACE of now, at most 100: what a read has already shown (the badge's `seen` next time). */
 const RECENT_PAID_SQL = `(select coalesce(array_agg(r.id order by r.id), '{}'::int[]) from (
-    select id from public.orders where paid_at > now() - interval '${PAYMENT_GRACE}' order by paid_at desc limit 100) r)`;
+    select o.id from public.orders o where ${PAID_NEWS_AT} > now() - interval '${PAYMENT_GRACE}' order by ${PAID_NEWS_AT} desc limit 100) r)`;
 
 /** Looking at and shipping customers' orders (refunds and cancels: OrderRefundsService). */
 @Injectable()
@@ -131,14 +133,14 @@ export class AdminOrdersService {
    * clock now (the next `since`) and the orders paid just before it (`recentPaid`, the next `seen`). Without `since` the count is 0:
    * the admin has just started looking.
    *
-   * An order's paid_at is when its payment transaction began, so one that commits just after a read can carry a time before that
+   * An order counts from when its payment transaction began, so one that commits just after a read can carry a time before that
    * read's `asOf`. The count therefore looks PAYMENT_GRACE further back and leaves out the orders already `seen` then.
    */
   async newPaid(since?: string, seen: number[] = []) {
     const row = await this.db.one<{ count: number; as_of: string; recent: number[] }>(
-      `select (select count(*)::int from public.orders
-                where $1::timestamptz is not null and paid_at > $1::timestamptz - interval '${PAYMENT_GRACE}'
-                  and not (id = any($2::int[]))) as count,
+      `select (select count(*)::int from public.orders o
+                where $1::timestamptz is not null and ${PAID_NEWS_AT} > $1::timestamptz - interval '${PAYMENT_GRACE}'
+                  and not (o.id = any($2::int[]))) as count,
               now() as as_of, ${RECENT_PAID_SQL} as recent`,
       [since ?? null, seen],
     );

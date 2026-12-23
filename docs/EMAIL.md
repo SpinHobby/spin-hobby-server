@@ -80,7 +80,8 @@ says `[Staging]`, so nobody packs a tester's order.
 with the stock count Square keeps fresh. If the paid web orders now outnumber what is left (a unit sold at the booth while the buyer
 was paying, or a late payment for an order whose hold had run out), the order gets a `check_stock` event in its history and the
 email starts with a "Check stock before packing" box naming the items (its subject starts with "Check stock:"), so someone can count
-the shelf and contact the buyer the same day. How fresh that count is shows on `GET /health` under `checks.squareStock`.
+the shelf and contact the buyer the same day. Hand-entered units, whose only count is the shop's own, are checked as the payment is
+recorded; for a payment that arrives after its order was cancelled, units another unanswered order holds count as gone. How fresh that count is shows on `GET /health` under `checks.squareStock`.
 
 Square's webhook often arrives a little after the buyer has paid, so a booth sale can be missed by the check above. When a later
 webhook says Square's count for a unit has gone below zero (more sold than it had), the newest paid, unshipped web orders for that
