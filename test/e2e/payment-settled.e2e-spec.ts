@@ -37,13 +37,20 @@ const cart = (variationId: string, code?: string) => ({
   province: 'AB',
   ...(code ? { discountCode: code } : {}),
 });
-type Who = { email?: string; auth?: string; code?: string; holdToken?: string };
+type Who = {
+  email?: string;
+  auth?: string;
+  code?: string;
+  holdToken?: string;
+  aboutOrder?: number;
+};
 const quote = (variationId: string, who: Who = {}) => {
   const req = http.post('/cart/quote');
   if (who.auth) req.set('Authorization', who.auth);
   return req.send({
     ...cart(variationId, who.code),
     ...(who.holdToken ? { holdToken: who.holdToken } : {}),
+    ...(who.aboutOrder ? { aboutOrder: who.aboutOrder } : {}),
   });
 };
 const intent = (variationId: string, who: Who = {}) => {
@@ -420,5 +427,129 @@ describe('an older settled order never answers for a payment that is still unkno
       // B's payment is still unknown: A's confirmation is never shown for it
       expect(q.paymentSettled).toBeNull();
     }
+  });
+});
+
+describe('a buyer who asks about one order by its number', () => {
+  const about = async (item: string, who: Who) =>
+    (await quote(item, who).expect(200)).body.aboutOrder;
+  /** Everything that happened to the order happened two days ago. */
+  const longAgo = async (id: number) => {
+    await pglite.query(
+      `update public.orders set created_at = created_at - interval '2 days', paid_at = paid_at - interval '2 days',
+              provider_metadata = provider_metadata - 'payment_recorded_at' where id = $1`,
+      [id],
+    );
+    await pglite.query(
+      "update public.order_events set created_at = created_at - interval '2 days' where order_id = $1",
+      [id],
+    );
+  };
+  const cancelByStaff = async (id: number) => {
+    await chargedAgo(id, 31);
+    expect(await shop.app.get(OrdersService).cancelUnpaid(id, 'staff')).toEqual({
+      cancelled: true,
+    });
+  };
+
+  it('is told how it ended, however long ago and whatever they ordered since', async () => {
+    const buyer = await signUp(pglite, `named-${unique()}@example.com`);
+    for (const who of [{}, { auth: buyer.auth }] as Who[]) {
+      const { variationId: item } = await oneOff(5);
+      const first = await unsureCharge(item, who);
+      const named: Who = { holdToken: first.holdToken, ...who, aboutOrder: first.orderId };
+      const order = { orderId: first.orderId, items: [{ variationId: item, quantity: 1 }] };
+      expect(await about(item, named)).toEqual({ ...order, state: 'checking', status: 'pending' });
+
+      await chargedAgo(first.orderId, 6);
+      expect((await paymentCheck(first.orderId, true)).recovered).toBe(1);
+      await longAgo(first.orderId);
+      const later = await unsureCharge(item, { auth: buyer.auth });
+      const told = (await quote(item, named).expect(200)).body;
+      expect(told.paymentSettled).toBeNull(); // what a quote says by itself is only news, and only of the latest
+      expect(told.aboutOrder).toEqual({ ...order, state: 'paid', status: 'paid' });
+      expect(await about(item, { auth: buyer.auth, aboutOrder: later.orderId })).toMatchObject({
+        orderId: later.orderId,
+        state: 'checking',
+      });
+
+      await pglite.query("update public.orders set status = 'refunded' where id = $1", [
+        first.orderId,
+      ]);
+      expect(await about(item, named)).toEqual({ ...order, state: 'refunded', status: 'refunded' });
+      await cancelByStaff(later.orderId); // leaves nothing of this account being checked for the next round
+    }
+  });
+
+  it('is told that nothing was taken only once that is certain', async () => {
+    const { variationId: item } = await oneOff(9);
+    const none = { state: 'unpaid', status: 'cancelled' };
+
+    // the provider says it took nothing
+    const checked = await unsureCharge(item, {});
+    const aboutChecked = { holdToken: checked.holdToken, aboutOrder: checked.orderId };
+    await chargedAgo(checked.orderId, 6);
+    await paymentCheck(checked.orderId, false);
+    await longAgo(checked.orderId);
+    expect(await about(item, aboutChecked)).toMatchObject(none);
+    // ...and then turns out to hold money for it after all
+    await pglite.query(
+      `update public.orders set provider_metadata = provider_metadata
+         || jsonb_build_object('payment_held_since', now()) where id = $1`,
+      [checked.orderId],
+    );
+    expect(await about(item, aboutChecked)).toBeNull();
+
+    // the charge never reached the shop: it still may, until the checkout is let go
+    const unasked = (await intent(item).expect(200)).body;
+    const aboutUnasked = { holdToken: unasked.holdToken, aboutOrder: unasked.orderId };
+    expect(await about(item, aboutUnasked)).toBeNull();
+    await pglite.query(
+      "update public.orders set created_at = now() - interval '2 hours' where id = $1",
+      [unasked.orderId],
+    );
+    await shop.app.get(OrdersService).expireStale();
+    expect(await about(item, aboutUnasked)).toMatchObject(none);
+    await pay(unasked.orderId).expect(409); // which can then no longer be charged
+
+    // staff let it go with its charge unanswered: nobody knows
+    const unknown = await unsureCharge(item, {});
+    await cancelByStaff(unknown.orderId);
+    expect(
+      await about(item, { holdToken: unknown.holdToken, aboutOrder: unknown.orderId }),
+    ).toBeNull();
+  });
+
+  it('is told that an order was paid after its cancel', async () => {
+    const { variationId: item } = await oneOff(2);
+    const first = await unsureCharge(item, {});
+    await cancelByStaff(first.orderId);
+    expect((await paymentCheck(first.orderId, true)).recovered).toBe(1);
+    expect(
+      await about(item, { holdToken: first.holdToken, aboutOrder: first.orderId }),
+    ).toMatchObject({ state: 'paid', afterCancel: true });
+  });
+
+  it('learns nothing without the proof, not even that the order exists', async () => {
+    const rival = await signUp(pglite, `named-rival-${unique()}@example.com`);
+    const { variationId: item } = await oneOff(5);
+    const paid = await unsureCharge(item, {});
+    await chargedAgo(paid.orderId, 6);
+    expect((await paymentCheck(paid.orderId, true)).recovered).toBe(1);
+    const checking = await unsureCharge(item, {});
+    const NO_SUCH_ORDER = 999_999_999;
+    for (const other of [{}, { holdToken: strangerToken() }, { auth: rival.auth }] as Who[]) {
+      const unasked = (await quote(item, other).expect(200)).body;
+      expect(unasked).not.toHaveProperty('aboutOrder');
+      for (const aboutOrder of [paid.orderId, checking.orderId, NO_SUCH_ORDER])
+        expect((await quote(item, { ...other, aboutOrder }).expect(200)).body).toEqual({
+          ...unasked,
+          aboutOrder: null,
+        });
+    }
+    // the proof of one order says nothing of another
+    expect(
+      await about(item, { holdToken: checking.holdToken, aboutOrder: paid.orderId }),
+    ).toBeNull();
   });
 });
