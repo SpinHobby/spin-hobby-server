@@ -77,6 +77,7 @@ const everyPriceEmail = (p: StorefrontProductRow) => ({
   reminder: email.cartReminderHtml([{ product: p, quantity: 1 }], token),
   win_back: email.winBackHtml([p], token),
   preorder_news: email.preorderNewsHtml([p], [{ kind: 'all', name: 'all', token }]),
+  arrival_news: email.arrivalNewsHtml([p], 0, [{ name: 'Taito', token }], token),
   request: email.requestAnswerHtml(p.name, true, null, p),
 });
 
