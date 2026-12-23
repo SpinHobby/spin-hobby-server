@@ -865,10 +865,15 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
    * (OrderAlertsService.deliverAlerts). Runs on its own timer (PAYMENT_ALERT_INTERVAL_MINUTES). Returns the orders newly due.
    */
   async flagUnanswered(): Promise<number[]> {
-    const due = await this.db.many<{ order_id: number; stage: 'stuck' | 'reminder' }>(
-      RECORD_UNANSWERED_ALERTS,
-      [STUCK_AFTER_MINUTES, UNANSWERED_REMINDER_HOURS * 60],
-    );
+    const due = await this.db.transaction(async (tx) => {
+      // one process at a time: a second one looks only once the first has committed, and finds its events there
+      await this.db.exec("select pg_advisory_xact_lock(hashtext('payment-alerts'))", [], tx);
+      return this.db.many<{ order_id: number; stage: 'stuck' | 'reminder' }>(
+        RECORD_UNANSWERED_ALERTS,
+        [STUCK_AFTER_MINUTES, UNANSWERED_REMINDER_HOURS * 60],
+        tx,
+      );
+    });
     for (const { order_id, stage } of due)
       this.logger.warn(
         `Order #${Number(order_id)}: its charge has had no answer from the payment provider ${stage === 'reminder' ? `for more than ${UNANSWERED_REMINDER_HOURS} hours` : `for ${STUCK_AFTER_MINUTES} minutes`}; its unit stays held. Look it up in Square or PayPal.`,

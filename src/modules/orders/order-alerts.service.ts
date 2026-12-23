@@ -43,18 +43,18 @@ const OFF_SQUARE_VARIATIONS = `select distinct oi.square_variation_id
    and o.square_order_id is null and o.status = 'paid' and o.paid_at > now() - interval '30 days'`;
 
 /**
- * The money alerts (a `charge_unanswered_alert` or `paid_after_cancel` event, written `delivered: false`) whose email has not reached
- * every address yet, of the last week, while they still need a person: a charge still unsure, a late payment not yet refunded or
- * shipped. Events from before delivery was recorded (no `delivered` key) count as delivered. One that was tried and failed waits
- * longer each time (10 minutes after the first try, then 20, 40... at most 4 hours), so a mail service that stays down neither
- * floods it nor the log.
+ * The money alerts (a `charge_unanswered_alert` or `paid_after_cancel` event, written `delivered: false`) whose email has not
+ * reached every address yet, of the last month (Resend's monthly limit can hold one that long), while they still need a person: a
+ * charge still unsure, a late payment not yet refunded or shipped. Events from before delivery was recorded (no `delivered` key)
+ * count as delivered. One that was tried and failed waits longer each time (10 minutes after the first try, then 20, 40... at most
+ * 4 hours), so a mail service that stays down neither floods it nor the log.
  */
 const UNDELIVERED_ALERTS = `select e.id
   from public.order_events e
   join public.orders o on o.id = e.order_id
  where e.event_type in ('charge_unanswered_alert', 'paid_after_cancel')
    and e.data ->> 'delivered' = 'false'
-   and e.created_at > now() - interval '7 days'
+   and e.created_at > now() - interval '31 days'
    and (e.data ->> 'tried_at' is null
         or (e.data ->> 'tried_at')::timestamptz
            < now() - make_interval(mins => least(5 * power(2, coalesce((e.data ->> 'tries')::int, 0)), 240)::int))
@@ -403,7 +403,9 @@ export class OrderAlertsService implements OnModuleDestroy {
   /**
    * Sends one money alert to every address of paymentAlertEmails() it has not reached yet, recording each address it reaches. When it
    * reaches nobody (no address, email not set up, every send failed) it stays undelivered and is tried again on the next pass; that
-   * is logged once per alert, not on every pass.
+   * is logged once per alert, not on every pass. An email Resend has no room for is not queued: it has reached nobody, and the next try
+   * words it from the order as it is then. For a late payment the stock is checked first, by whichever pass took the alert, so its one
+   * email always carries the warning.
    */
   private async deliver(eventId: number): Promise<void> {
     const alert = await this.db.one<AlertEvent>(CLAIM_ALERT, [eventId]);
@@ -430,10 +432,10 @@ export class OrderAlertsService implements OnModuleDestroy {
     }
     let failed = 0;
     for (const to of due) {
-      const sent = await this.email
-        .send(to, message!.subject, message!.html, 'order')
-        .catch(() => false);
-      if (sent) {
+      const outcome = await this.email
+        .deliver(to, message!.subject, message!.html, 'order', { queue: false })
+        .catch(() => 'failed' as const);
+      if (outcome === 'sent') {
         reached.add(to);
         await this.db.exec(MARK_SENT, [eventId, to]);
       } else failed++;
