@@ -251,13 +251,30 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
             )?.n ?? 0,
           )
         : 0;
-      const quote = await this.quotes.quote(input, tx, { openCodeUses, releasing: mine });
+      // The tab's earlier payment for one of these items was recorded after its answer was lost, and its page has not heard: the website
+      // stops sending the token once it has. The quote then says so (paymentSettled) instead of the item being charged a second time.
+      const tab = { userId: null, holdToken };
+      const settled = await this.quotes.ownSettled(tab, { variationIds, code }, tx);
+      const alreadyBought =
+        !!settled?.recovered && settled.items.some((i) => variationIds.includes(i.variationId));
+      const quote = await this.quotes.quote(input, tx, {
+        openCodeUses,
+        releasing: mine,
+        ...(alreadyBought ? { owner: tab } : {}),
+      });
       // A code that stopped working since the shopper saw it (expired, used up) changes the price: show them first.
       const lostCode = !!input.discountCode?.trim() && !quote.discount;
       // the courier option the shopper picked isn't offered any more (rates changed): show them the new choices first
       const lostOption =
         !pickup && !!input.shippingOption && quote.shippingOption?.id !== input.shippingOption;
-      if (!quote.lines.length || quote.warnings.length || lostCode || lostOption || elsewhere)
+      if (
+        !quote.lines.length ||
+        quote.warnings.length ||
+        lostCode ||
+        lostOption ||
+        elsewhere ||
+        alreadyBought
+      )
         return { changed: quote };
       await this.cancelPending(tx, mine, 'superseded', {});
       const settings = await this.store.settings(tx);

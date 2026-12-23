@@ -279,9 +279,11 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
 - **The buyer's open checkout learns how an unsure payment ended.** For a buyer who proves the order is theirs (the
   tab's `holdToken` or their account), `POST /cart/quote` carries `paymentChecking` while their charge is unsure, then
   `paymentSettled` (`QuoteService.ownSettled`, about the latest of their orders this quote is about, and only that
-  one) for a day once it is settled: which order, paid or not, and what it
-  bought. A paid one names the unit and the code it took as theirs instead of "sold out" or "used up", and the website
-  ends on the order's confirmation. Without proof the answer is unchanged.
+  one) for a day once it is settled (a payment recorded late: once the shop recorded it): which order, paid or not, and
+  what it bought. A paid one names the unit and the code it took as theirs instead of "sold out" or "used up", and the
+  website ends on the order's confirmation. Without proof the answer is unchanged. A new checkout with the same
+  `holdToken` for an item of an order whose payment was recorded late is refused with that quote (`CART_CHANGED`): the
+  website sends the token only until it has heard.
 - **A declined card frees the item.** When Square refuses the card (error category `PAYMENT_METHOD_ERROR`, or a payment
   answered `FAILED`/`CANCELED`), the order is cancelled (`payment_failed`) and its hold and code use are released, so
   the buyer's next Pay press (a new checkout) gets the item. When the outcome is unknown (a timeout, a 5xx), the order
