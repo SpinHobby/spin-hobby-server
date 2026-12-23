@@ -3,7 +3,15 @@ import { OrdersService } from './orders.service.js';
 
 /** OrdersService with nothing behind it: only its timers are under test. */
 const service = () =>
-  new OrdersService({} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
+  new OrdersService(
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+  );
 
 const saved = { ...process.env };
 afterEach(() => {
