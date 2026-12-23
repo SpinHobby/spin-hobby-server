@@ -393,6 +393,12 @@ describe('the orders export', () => {
       createdAt: '2025-02-10T18:00:00Z',
     });
 
+    // a payment the shop learned of two days later still counts on the day it was taken, and says when it was recorded
+    await pglite.query(
+      `update public.orders set provider_metadata = '{"payment_recorded_at": "2025-02-12T18:00:00Z"}' where id = $1`,
+      [lateEvening],
+    );
+
     const { res, text } = await csvOf('2025-02-10', '2025-02-10');
     expect(res.headers['content-type']).toMatch(/^text\/csv/);
     expect(res.headers['content-disposition']).toContain(
@@ -404,7 +410,7 @@ describe('the orders export', () => {
       .trimEnd()
       .split('\r\n');
     expect(rows[0]).toBe(
-      'Order,Paid (Calgary time),Status,Buyer,Destination,Items,Subtotal,Discount,Shipping,Tax,Total,Refunded,Currency,Payment provider,Payment ID,Carrier,Tracking',
+      'Order,Paid (Calgary time),Status,Buyer,Destination,Items,Subtotal,Discount,Shipping,Tax,Total,Refunded,Currency,Payment provider,Payment ID,Carrier,Tracking,Recorded (Calgary time)',
     );
     expect(rows).toHaveLength(1 + EXPORT_BATCH + 20 + 1);
     const ids = rows.slice(1).map((r) => Number(r.split(',')[0]));
@@ -416,7 +422,7 @@ describe('the orders export', () => {
     const late = rows.find((r) => r.startsWith(`${lateEvening},`))!;
     expect(late).toBe(
       `${lateEvening},2025-02-10 23:59,Shipped,"'=HYPERLINK(""http://x"") Lee, Jr.","Austin, TX, US",1 × Rem 1/7 Scale Figure; 2 × Can Badge Set,` +
-        '20.00,2.50,15.00,1.13,33.63,0.00,CAD,PayPal,,Canada Post,TRACK-1',
+        '20.00,2.50,15.00,1.13,33.63,0.00,CAD,PayPal,,Canada Post,TRACK-1,2025-02-12 11:00',
     );
     // the next day's export has the order paid at midnight
     expect((await csvOf('2025-02-11', '2025-02-11')).text).toContain(

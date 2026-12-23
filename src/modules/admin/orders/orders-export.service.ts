@@ -6,6 +6,7 @@ import { shopInstantSql } from '../../../common/shop-time.js';
 import { Db } from '../../../database/db.service.js';
 import type { AddressJson, OrderRow } from '../../../database/rows.js';
 import { isPickup, type OrderDeliveryColumns } from '../../orders/delivery.js';
+import { PAYMENT_RECORDED_AT } from '../../orders/payment-recorded.js';
 import { REFUND_TOTALS_AS_JSON, STAGE_FACTS_AS_JSON } from './order-refunds.service.js';
 import { orderStage, type StageFacts } from './order-stage.js';
 
@@ -22,7 +23,7 @@ const EXPORT_BATCH_SQL = `select o.id, o.paid_at, o.status, o.provider, o.provid
        o.subtotal_cents, o.discount_cents, o.shipping_cents, o.tax_cents, o.total_cents, o.carrier, o.tracking_number,
        o.shipping_address, o.billing_address, o.delivery_method,
        coalesce((select string_agg(i.quantity || ' × ' || i.name, '; ' order by i.id) from public.order_items i where i.order_id = o.id), '') as items,
-       o.shipped_at, o.restocked_at, ${REFUND_TOTALS_AS_JSON}, ${STAGE_FACTS_AS_JSON}
+       o.shipped_at, o.restocked_at, ${PAYMENT_RECORDED_AT} as recorded_at, ${REFUND_TOTALS_AS_JSON}, ${STAGE_FACTS_AS_JSON}
   from public.orders o
  where o.paid_at >= ${shopInstantSql('$1::date::timestamp')}
    and o.paid_at < ${shopInstantSql('($2::date + 1)::timestamp')}
@@ -53,6 +54,8 @@ type ExportRow = Pick<
     refunded_cents: number;
     shipped_at: string | null;
     restocked_at: string | null;
+    /** When the shop learned of the payment: later than paid_at for one recorded after the fact, so a past period can gain a sale. */
+    recorded_at: string;
   };
 
 const HEADER = [
@@ -73,6 +76,7 @@ const HEADER = [
   'Payment ID',
   'Carrier',
   'Tracking',
+  'Recorded (Calgary time)',
 ];
 
 /** Cents as dollars, "1234.50", from whole numbers only (no floating point). */
@@ -134,6 +138,7 @@ function csvLine(o: ExportRow) {
     csvCell(o.provider_payment_id),
     csvCell(o.carrier),
     csvCell(o.tracking_number),
+    csvCell(shopDateTime(o.recorded_at)),
   ].join(',');
 }
 

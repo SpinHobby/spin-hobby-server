@@ -265,18 +265,29 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   a week from its cancel at most. A payment that still lands is recorded late, by the check or by the provider's signed
   webhook (whatever the check was told before), marked in the admin and emailed to the owner and staff as "Paid after it
   was cancelled" for a decision (`orders/paid-after-cancel.ts`). A completed payment that is not recorded is logged.
+- **A webhook or a retry is not the last word.** What a payment webhook carries, or what the payment key gives back to a
+  repeated attempt, can be older than a refund made since, so the provider is asked for the payment as it is now
+  before it is recorded (`PaymentRecoveryService.paymentNow`). A webhook whose payment could not be recorded is answered
+  503 and taken again when the provider sends it again.
 - **Only a person settles some answers.** A payment of another amount, or one already refunded at the provider, is never
-  recorded as an ordinary paid order: the admin and the alert email say what the provider holds (`needs_person`).
+  recorded as an ordinary paid order: the admin and the alert email say what the provider holds (`needs_person`). No
+  webhook or retry overrides that. When the order is cancelled and the provider still holds some of the money, the owner
+  and staff get one "Payment to settle" email and `/health` counts the order until the provider says the rest was
+  returned, for a month at most (`orders/held-payment.ts`).
 - **A Square payment recorded after the fact is dated when Square took it** (`paid_at`; `payment_recorded_at` in its
   metadata is when the shop learned of it), so a stock count Square sent in between is known to include the sale.
 - **A refund puts back what the payment took.** A hand-entered unit that was already gone when the payment arrived is
-  noted in the order's `check_stock` event, and the refund does not put it on sale (`orders/short-stock.ts`).
+  noted in the order's `check_stock` event, and the refund does not put it on sale. A unit it does free goes first to a
+  paid, unshipped order that was short of it (a `stock_moved` event on both), and only then on sale
+  (`orders/short-stock.ts`).
 - **The buyer's open checkout learns how an unsure payment ended.** For a buyer who proves the order is theirs (the
   tab's `holdToken` or their account), `POST /cart/quote` carries `paymentChecking` while their charge is unsure, then
   `paymentSettled` (`QuoteService.ownSettled`, about the latest of their orders this quote is about, and only that
-  one) for a day once it is settled: which order, paid or not, and what it
-  bought. A paid one names the unit and the code it took as theirs instead of "sold out" or "used up", and the website
-  ends on the order's confirmation. Without proof the answer is unchanged.
+  one) for a day once it is settled (a payment recorded late: once the shop recorded it): which order, paid or not, and
+  what it bought. A paid one names the unit and the code it took as theirs instead of "sold out" or "used up", and the
+  website ends on the order's confirmation. Without proof the answer is unchanged. A new checkout with the same
+  `holdToken` for an item of an order whose payment was recorded late is refused with that quote (`CART_CHANGED`): the
+  website sends the token only until it has heard.
 - **A declined card frees the item.** When Square refuses the card (error category `PAYMENT_METHOD_ERROR`, or a payment
   answered `FAILED`/`CANCELED`), the order is cancelled (`payment_failed`) and its hold and code use are released, so
   the buyer's next Pay press (a new checkout) gets the item. When the outcome is unknown (a timeout, a 5xx), the order

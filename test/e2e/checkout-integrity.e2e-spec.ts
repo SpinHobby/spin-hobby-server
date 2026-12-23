@@ -12,6 +12,7 @@ import {
   seedProduct,
   signUp,
 } from '../support/harness.js';
+import { squarePayments } from '../support/square-payments.js';
 
 /**
  * Checkout integrity: a failed payment frees its item, stock is re-checked before every charge, and a code is never used more often
@@ -564,20 +565,16 @@ describe('more edges of checkout integrity', () => {
       )
     ).rows[0];
     // the stock no longer fits, so Square is asked first: it holds this order's payment
+    const atSquare = squarePayments();
+    const payment = atSquare.hold({
+      id: 'SQ-PAY-FIRST',
+      status: 'COMPLETED',
+      order_id: row.square_order_id,
+      amount_money: { amount: Number(row.total_cents), currency: 'CAD' },
+    });
     const ok = mockFetch({
-      '/v2/payments': (init) =>
-        init?.method === 'GET'
-          ? {
-              payments: [
-                {
-                  id: 'SQ-PAY-FIRST',
-                  status: 'COMPLETED',
-                  order_id: row.square_order_id,
-                  amount_money: { amount: Number(row.total_cents), currency: 'CAD' },
-                },
-              ],
-            }
-          : completed(),
+      '/v2/payments/': atSquare.lookup,
+      '/v2/payments': (init) => (init?.method === 'GET' ? { payments: [payment] } : { payment }),
     });
     try {
       const res = await pay(id).expect(200);
