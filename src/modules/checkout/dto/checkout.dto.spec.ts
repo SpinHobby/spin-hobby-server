@@ -26,6 +26,14 @@ describe('QuoteRequestDto', () => {
     });
   });
 
+  it("reads the buyer's email in any capitals, and one still being typed as not given", async () => {
+    const emailOf = async (email?: unknown) =>
+      ((await body(QuoteRequestDto, { ...cart, email })) as QuoteRequestDto).email;
+    expect(await emailOf(' Aki@Example.COM ')).toBe('aki@example.com');
+    for (const unfinished of [undefined, null, '', 'aki@', 'aki@example', 42])
+      expect(await emailOf(unfinished)).toBeNull();
+  });
+
   it('merges repeated variations into one line', async () => {
     const dto = (await body(QuoteRequestDto, {
       ...cart,

@@ -1,6 +1,6 @@
 import { AppError } from '../../../common/errors.js';
 import { Rule } from '../../../common/validation/decorators.js';
-import { positiveInteger, stringValue } from '../../../common/validation/rules.js';
+import { email, positiveInteger, stringValue } from '../../../common/validation/rules.js';
 import type { QuoteInput } from '../../orders/quote.service.js';
 import { normalizePostal } from '../../shipping/shipping-math.js';
 import { deliveryMethod, type DeliveryMethod } from '../../orders/delivery.js';
@@ -55,6 +55,15 @@ export function discountCode(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 40)
     throw new AppError('Enter a valid discount code.');
   return value.trim() || null;
+}
+
+/** The buyer's email, lower-cased; one still being typed counts as not given, so it never stops a price from showing. */
+export function buyerEmail(value: unknown): string | null {
+  try {
+    return email(value);
+  } catch {
+    return null;
+  }
 }
 
 /** An optional short text (a courier option id, a city): at most `max` characters, else null. */
@@ -117,6 +126,10 @@ export class QuoteRequestDto implements QuoteInput {
   /** A discount code, as typed (optional). */
   @Rule(discountCode)
   discountCode: string | null = null;
+
+  /** The buyer's email, once typed (optional; a malformed one is ignored). Only a once-per-customer discount code looks at it. */
+  @Rule(buyerEmail)
+  email: string | null = null;
 
   /** The postal or ZIP code, for live courier rates (optional; a malformed one is ignored). */
   @Rule((v) => (typeof v === 'string' ? v.slice(0, 12) : null))
