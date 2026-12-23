@@ -8,5 +8,6 @@ import { MailingListService } from './mailing-list.service.js';
   imports: [EmailModule],
   controllers: [MailingListController, MailingListAdminController],
   providers: [MailingListService],
+  exports: [MailingListService],
 })
 export class MailingListModule {}

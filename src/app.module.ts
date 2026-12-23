@@ -14,6 +14,7 @@ import { AdminModule } from './modules/admin/admin.module.js';
 import { AssistantModule } from './modules/assistant/assistant.module.js';
 import { AccessGuard } from './modules/auth/access.js';
 import { AuthModule } from './modules/auth/auth.module.js';
+import { BroadcastsModule } from './modules/broadcasts/broadcasts.module.js';
 import { CashierModule } from './modules/cashier/cashier.module.js';
 import { CatalogModule } from './modules/catalog/catalog.module.js';
 import { CheckoutModule } from './modules/checkout/checkout.module.js';
@@ -51,6 +52,7 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module.js';
     AnalyticsModule,
     AssistantModule,
     AuthModule,
+    BroadcastsModule,
     CashierModule,
     CatalogModule,
     CheckoutModule,

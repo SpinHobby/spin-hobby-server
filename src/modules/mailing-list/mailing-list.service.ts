@@ -16,6 +16,11 @@ export const CONFIRMS_PER_ADDRESS_PER_DAY = 3;
 
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/**
+ * Who news may go to, for a query over `public.mailing_list m`: confirmed, and never pressed any of the shop's stop links
+ * (marketing_stops, which nothing clears, so someone who unsubscribed and joined again still gets none).
+ */
+export const ON_THE_LIST = `m.status = 'confirmed' and not exists (select 1 from public.marketing_stops s where s.email = m.email)`;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
 const COLUMNS = `email, first_name, status, source, consent_version, consent_text, requested_at, confirmed_at, stop_token`;
@@ -37,7 +42,7 @@ const cell = (value: string | number | Date | null | undefined) => {
 /**
  * The shop's email list, double opt-in (Canada's anti-spam law): asking to join records the consent and emails a link; only the link
  * puts someone on the list. The answer to asking is the same whatever the address's state, so the form never tells a stranger who is
- * on the list. Every email to the list carries a one-click unsubscribe link. Nothing here sends to the list itself (no broadcasts yet).
+ * on the list. Every email to the list carries a one-click unsubscribe link. The owner's news emails are in src/modules/broadcasts.
  */
 @Injectable()
 export class MailingListService {
@@ -202,7 +207,7 @@ export class MailingListService {
 
   /**
    * For the owner: confirmed subscribers only, as CSV, each with the record of their consent and their own unsubscribe link (for a
-   * mailing tool that sends on the shop's behalf, until the shop sends to the list itself).
+   * mailing tool that sends on the shop's behalf).
    */
   async exportCsv() {
     const rows = await this.db.many<Record<string, string | number | Date | null>>(
@@ -233,6 +238,25 @@ export class MailingListService {
         .join(','),
     );
     return [header.join(','), ...lines].join('\r\n') + '\r\n';
+  }
+
+  /** How many people news would go to now, and how many confirmed ones it leaves out because they once pressed a stop link. */
+  async reach() {
+    const row = await this.db.one<{ recipients: number; stopped: number }>(
+      `select count(*) filter (where ${ON_THE_LIST})::int as recipients,
+              count(*) filter (where not (${ON_THE_LIST}))::int as stopped
+         from public.mailing_list m where m.status = 'confirmed'`,
+    );
+    return row!;
+  }
+
+  /** The unsubscribe token of someone news may go to now, or null when it may not (any more). */
+  async stopTokenOf(email: string) {
+    const row = await this.db.one<{ stop_token: string }>(
+      `select m.stop_token from public.mailing_list m where m.email = $1 and ${ON_THE_LIST}`,
+      [email],
+    );
+    return row?.stop_token ?? null;
   }
 
   private badLink() {
