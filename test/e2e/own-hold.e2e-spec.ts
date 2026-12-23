@@ -474,8 +474,13 @@ describe('a payment whose outcome Square left unsure', () => {
         }
         expect((await order(first.orderId)).status).toBe('paid');
         expect(await paidFor(item)).toBe(1);
-        // settled: the buyer may buy the other unit as a new order
-        await intent(item, { ...who, holdToken: first.holdToken }).expect(200);
+        // settled: a tab that has not heard is told instead of charged again; once it has, the buyer may buy the other unit
+        const told = await intent(item, { ...who, holdToken: first.holdToken }).expect(409);
+        expect(told.body.quote.paymentSettled).toMatchObject({
+          orderId: first.orderId,
+          paid: true,
+        });
+        await intent(item, who).expect(200);
       }
     });
 

@@ -791,6 +791,46 @@ describe('a payment webhook whose recording failed is taken again when it is sen
   });
 });
 
+describe('a payment recorded more than a day after it was taken', () => {
+  it('is news to the buyer’s open checkout, and a second checkout with the same proof is refused', async () => {
+    const item = await product(3, 'square');
+    const { orderId, holdToken } = await unsure(item);
+    const paid = await payment(orderId, {}, 25 * 3600);
+    await chargedAgo(orderId, 25 * 60);
+    await withProviders({ list: [paid] }, () => recovery.run());
+    expect(Date.now() - Date.parse((await row(orderId)).paid_at)).toBeGreaterThan(24 * 3_600_000);
+
+    const settled = { orderId, paid: true, items: [{ variationId: item, quantity: 1 }] };
+    expect((await quote(item, holdToken)).paymentSettled).toMatchObject(settled);
+    const again = (variationId: string, proof?: string) =>
+      http.post('/checkout/intent').send({
+        quote: cart(variationId),
+        email: BUYER,
+        billing: address,
+        shipping: address,
+        holdToken: proof,
+      });
+    const refused = await again(item, holdToken).expect(409);
+    expect(refused.body.code).toBe('CART_CHANGED');
+    expect(refused.body.quote.paymentSettled).toMatchObject(settled);
+    // another item with the same proof, and the same item without it, are ordinary new checkouts
+    await again(await product(1, 'square'), holdToken).expect(200);
+    await again(item).expect(200);
+  });
+
+  it('is old news a day after it was recorded', async () => {
+    const item = await product(3, 'square');
+    const { orderId, holdToken } = await unsure(item);
+    await withProviders({ list: [await payment(orderId)] }, () => recovery.run());
+    await pglite.query(
+      `update public.orders set paid_at = now() - interval '26 hours', provider_metadata = provider_metadata
+         || jsonb_build_object('payment_recorded_at', now() - interval '25 hours') where id = $1`,
+      [orderId],
+    );
+    expect((await quote(item, holdToken)).paymentSettled).toBeNull();
+  });
+});
+
 describe('a retry that gets Square’s first payment back', () => {
   it.each([
     [1, 0],

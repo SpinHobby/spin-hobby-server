@@ -19,6 +19,7 @@ import {
   holdTokenHash,
   type HoldOwner,
 } from './own-hold.js';
+import { PAYMENT_RECORDED_AT } from './payment-recorded.js';
 import { CHARGE_UNSURE } from './unsure-charge.js';
 import {
   PICKUP_OFF_MESSAGE,
@@ -101,9 +102,9 @@ export interface Quote {
    */
   paymentChecking: string | null;
   /**
-   * POST /cart/quote for a proven buyer whose own checkout for these items or this code had a charge that was asked for and has just
-   * been settled (ownSettled): which order, whether it was paid, and what it bought, so the open checkout can say so instead of
-   * "sold out" or "used up". Null otherwise, and always null while a charge of theirs is still being checked (paymentChecking).
+   * POST /cart/quote (and the quote POST /checkout/intent refuses with, for a payment recorded after the fact) for a proven buyer whose
+   * own checkout for these items or this code had a charge that was asked for and has just been settled (ownSettled): which order,
+   * whether it was paid, and what it bought, so the open checkout can say so instead of "sold out" or "used up". Null otherwise, and always null while a charge of theirs is still being checked (paymentChecking).
    */
   paymentSettled: SettledPayment | null;
 }
@@ -185,10 +186,15 @@ const OWN_CHARGING = `select o.id from public.orders o
       and ${OWN_ORDER_ABOUT}
     order by o.id`;
 
+/** The order's (`o`) payment was recorded by the payment check or a provider webhook (PaymentRecoveryService.settle), not by its own answer. */
+const RECOVERED = `exists (select 1 from public.order_events e
+    where e.order_id = o.id and e.event_type = 'paid' and e.data ->> 'recovered_by' is not null)`;
+
 /**
  * How the buyer's latest own checkout (by account $1 or the tab's token hash $2) that this quote is about (OWN_ORDER_ABOUT, the same
  * test as OWN_CHARGING's) whose charge was asked for ended, when it was settled in the last $5 minutes (SETTLED_SHOWN_MINUTES). Only that latest one is looked at,
- * settled or not: an older order must never answer for a payment that is still unknown.
+ * settled or not: an older order must never answer for a payment that is still unknown. A payment recorded after the fact was settled when
+ * the shop recorded it (PAYMENT_RECORDED_AT), however long before that the provider took it.
  *  - paid: the money arrived (also late, on a checkout that was already cancelled: markPaid records it as paid), and the answer to
  *    the charge itself never told the browser. Proven by the tab's token (the website forgets it once a payment is answered), or, for
  *    a match by account alone, by the payment having been recorded by the payment check or a provider webhook (`recovered_by` in the
@@ -206,14 +212,14 @@ const OWN_SETTLED = `with latest as (
    limit 1)
 select o.id, o.status, o.paid_at is not null as paid, o.discount_code,
        exists (select 1 from public.order_events e where e.order_id = o.id and e.event_type = 'paid_after_cancel') as after_cancel,
+       ${RECOVERED} as recovered,
        (select coalesce(json_agg(json_build_object('variationId', oi.square_variation_id, 'quantity', oi.quantity) order by oi.id), '[]')
           from public.order_items oi where oi.order_id = o.id) as items
   from latest o
- where (o.paid_at > now() - make_interval(mins => $5::int)
+ where (${PAYMENT_RECORDED_AT} > now() - make_interval(mins => $5::int)
         and o.status not in ('pending', 'cancelled', 'refunded')
         and (o.provider_metadata ->> '${HOLD_TOKEN_HASH}' = $2::text
-             or exists (select 1 from public.order_events e
-                         where e.order_id = o.id and e.event_type = 'paid' and e.data ->> 'recovered_by' is not null)))
+             or ${RECOVERED}))
     or (o.status = 'cancelled' and o.paid_at is null
         and exists (select 1 from public.order_events e
                      where e.order_id = o.id and e.event_type = 'payment_failed'
@@ -339,13 +345,14 @@ export class QuoteService {
 
   /**
    * How the buyer's own latest unsure payment for these variations or this code ended, when it ended in the last day (OWN_SETTLED),
-   * with the code its order used. A buyer who proves nothing has none.
+   * with the code its order used and whether its payment was recorded after the fact (by the payment check or a webhook, not by the
+   * charge's own answer). A buyer who proves nothing has none.
    */
   async ownSettled(
     owner: HoldOwner,
     only: { variationIds: string[]; code: string | null },
     tx?: Queryable,
-  ): Promise<(SettledPayment & { discountCode: string | null }) | null> {
+  ): Promise<(SettledPayment & { discountCode: string | null; recovered: boolean }) | null> {
     if (!owner.userId && !owner.holdToken) return null;
     const row = await this.db.one<{
       id: number;
@@ -353,6 +360,7 @@ export class QuoteService {
       paid: boolean;
       discount_code: string | null;
       after_cancel: boolean;
+      recovered: boolean;
       items: { variationId: string; quantity: number }[];
     }>(
       OWN_SETTLED,
@@ -373,6 +381,7 @@ export class QuoteService {
       items: row.items.map((i) => ({ variationId: i.variationId, quantity: Number(i.quantity) })),
       ...(row.paid && row.after_cancel ? { afterCancel: true as const } : {}),
       discountCode: row.discount_code,
+      recovered: row.recovered,
     };
   }
 
@@ -424,7 +433,8 @@ export class QuoteService {
       openCodeUses?: number;
       /**
        * POST /cart/quote: who is asking. Their own releasable checkouts (ownReleasable) don't hold stock against them, as
-       * POST /checkout/intent will cancel them; nothing is changed by asking.
+       * POST /checkout/intent will cancel them; nothing is changed by asking. With `releasing`, only how their unsure payment ended
+       * (ownSettled) is read for them.
        */
       owner?: HoldOwner;
       /** POST /checkout/intent: the buyer's own checkouts it locked and will cancel (OrdersService.createFromQuote), left out. */
@@ -474,7 +484,7 @@ export class QuoteService {
     // How the asker's own unsure payment for these ended, when nothing of theirs is still being checked (ownSettled): a paid order's
     // units and code use are taken by it, so they are named as theirs below, never as sold or used up by someone else.
     const settled =
-      options.owner && !options.releasing && !charging.length
+      options.owner && !charging.length
         ? await this.ownSettled(options.owner, { variationIds: ids, code: typedCode }, tx)
         : null;
     const held = await this.held(ids, tx, options.excludeOrderId, [...own, ...charging]);
