@@ -492,13 +492,15 @@ describe('a buyer who asks about one order by its number', () => {
     await paymentCheck(checked.orderId, false);
     await longAgo(checked.orderId);
     expect(await about(item, aboutChecked)).toMatchObject(none);
-    // ...and then turns out to hold money for it after all
-    await pglite.query(
-      `update public.orders set provider_metadata = provider_metadata
-         || jsonb_build_object('payment_held_since', now()) where id = $1`,
-      [checked.orderId],
-    );
-    expect(await about(item, aboutChecked)).toBeNull();
+    // ...and then turns out to hold money for it after all, also once the shop has stopped asking about it
+    for (const days of [0, 40]) {
+      await pglite.query(
+        `update public.orders set provider_metadata = provider_metadata
+           || jsonb_build_object('payment_held_since', now() - make_interval(days => $2::int)) where id = $1`,
+        [checked.orderId, days],
+      );
+      expect(await about(item, aboutChecked)).toBeNull();
+    }
 
     // the charge never reached the shop: it still may, until the checkout is let go
     const unasked = (await intent(item).expect(200)).body;
