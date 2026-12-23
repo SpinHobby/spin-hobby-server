@@ -137,6 +137,7 @@ The website's footer has a small sign-up (behind its `emailSignup` flag). It is 
 
 - **Asking to join** (`POST /mailing-list`: email, optional first name, where the form was shown, the version of the words it showed)
   makes a `pending` row and sends one email, "Confirm your Spin Hobby email sign-up". Nobody is on the list until they use its link.
+  An address that isn't one is refused with the code `EMAIL_INVALID`, which the form shows at its email box.
   The answer is the same whatever the address's state, so the form never tells a stranger who is on the list; an address already on
   the list gets no email. Limits: 5 asks per 10 minutes per sender, at most 3 confirmation emails a day per address and
   `MAILING_LIST_DAILY_CONFIRMS` (default 30) a day in all, so a bot cannot use up Resend's daily limit; the form's hidden `website`

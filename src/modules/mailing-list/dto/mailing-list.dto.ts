@@ -1,10 +1,11 @@
 import { AppError } from '../../../common/errors.js';
-import { EmailAddress, Rule } from '../../../common/validation/decorators.js';
+import { EmailAddress, Rule, withCode } from '../../../common/validation/decorators.js';
 import { SOURCES, type Source } from '../consent.js';
 
 /** Asking to join the shop's email list (the website's footer form). */
 export class JoinMailingListDto {
-  @EmailAddress()
+  /** Refused with the code EMAIL_INVALID, which the website's form shows at its email box. */
+  @EmailAddress(withCode('EMAIL_INVALID'))
   email!: string;
 
   /** Optional, for "Thanks, Hana!" in the welcome email after confirming (never in the confirmation email): up to 60 characters. */

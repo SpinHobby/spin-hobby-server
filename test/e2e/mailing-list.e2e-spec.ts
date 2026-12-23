@@ -236,11 +236,12 @@ describe('the email list (double opt-in)', () => {
   });
 
   it('checks what it is sent', async () => {
-    await http
-      .post('/mailing-list')
-      .send({ email: 'not-an-email', source: 'footer', consentVersion: await version() })
-      .expect(400);
-    await join('src@example.com', { source: 'somewhere' }, 400);
+    // the form tells a refused address from any other refusal by the code, never by the words
+    for (const email of ['not-an-email', ''])
+      expect((await join(email, {}, 400)).body.code).toBe('EMAIL_INVALID');
+    expect((await join('src@example.com', { source: 'somewhere' }, 400)).body).not.toHaveProperty(
+      'code',
+    );
     await join('ver@example.com', { consentVersion: 'v0.old' }, 409);
     await join('long@example.com', { firstName: 'x'.repeat(61) }, 400);
     expect((await join('obj@example.com', { firstName: { a: 1 } }, 400)).body.error).toBe(

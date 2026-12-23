@@ -60,6 +60,9 @@ export function Rule(
   };
 }
 
+/** An option for a rule: its refusal also carries this `code`, so a form can tell which field was refused without reading the words. */
+export const withCode = (code: string): ValidationOptions => ({ context: { code } });
+
 /**
  * For partial updates (PATCH-style bodies): only check this field when the client actually sent it.
  * Put it above the rule: `@Provided() @Text('name', 160) name?: string;`. Leave such properties without
@@ -80,7 +83,7 @@ export const PositiveInt = (field: string, max = 99) => Rule((v) => positiveInte
 export const NonNegativeInt = (field: string) => Rule((v) => nonNegativeIntOrNull(v, field));
 
 /** A valid email address, lowercased. */
-export const EmailAddress = () => Rule((v) => email(v));
+export const EmailAddress = (options?: ValidationOptions) => Rule((v) => email(v), options);
 
 /** A real true/false (not "true"). */
 export const Flag = (field: string) => Rule((v) => boolValue(v, field));
