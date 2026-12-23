@@ -1,6 +1,7 @@
 import { paymentRecoveryIntervalMinutes } from '../../../config/payments.config.js';
 import { ALSO_PAID_IDS, AWAITING_DECISION, STOCK_FLAGGED } from '../../orders/paid-after-cancel.js';
 import { CHARGE_UNSURE, STUCK_AFTER_MINUTES, UNSURE_SINCE } from '../../orders/unsure-charge.js';
+import { UNSETTLED_CHARGE } from '../../payments/stuck-payments.service.js';
 
 /*
  * What staff are told about an order's money beyond its stage (order-stage.ts), in the admin's order answers (the Orders list and the
@@ -8,11 +9,16 @@ import { CHARGE_UNSURE, STUCK_AFTER_MINUTES, UNSURE_SINCE } from '../../orders/u
  *  - payment_unanswered: its charge was asked for and the provider has given no definite answer (the one rule, CHARGE_UNSURE in
  *    orders/unsure-charge.ts): its items stay held until the payment check or a person settles it;
  *  - cancelled_unanswered: staff cancelled it while its payment was unanswered (OrdersService.cancelUnpaid), so whether money moved was
- *    not known; it stays in the payment check for a week, and a payment that still arrives is recorded on it;
+ *    not known then. The check keeps asking for a week at most (`watching`), until the provider says it took nothing
+ *    (`nothing_taken_at`) or a person must settle it there (`needs_person`, with the `reason`);
  *  - paid_after_cancel: a payment arrived after it was cancelled (orders/paid-after-cancel.ts); `open` while it still waits for staff
  *    to refund or ship it.
  * And `stock_short`, on every order: a `check_stock` event, so some of its units may be gone and a refund should not put them on sale.
  */
+
+/** The payment check's last answer is one only a person can settle, and why. */
+const NEEDS_PERSON = `'needs_person', coalesce((o.provider_metadata ->> 'payment_needs_person')::boolean, false),
+      'reason', o.provider_metadata ->> 'payment_unknown_reason'`;
 
 /** The facts as columns of `public.orders o` (raw; withPaymentFacts finishes them). */
 export const PAYMENT_FACTS_AS_JSON = `(case when ${CHARGE_UNSURE} then jsonb_build_object(
@@ -21,12 +27,14 @@ export const PAYMENT_FACTS_AS_JSON = `(case when ${CHARGE_UNSURE} then jsonb_bui
       'cancel_from', (o.provider_metadata ->> 'capture_started_at')::timestamptz + make_interval(mins => ${STUCK_AFTER_MINUTES}),
       'provider', o.provider,
       'in_progress', coalesce((o.provider_metadata ->> 'payment_in_progress')::boolean, false),
-      'reason', o.provider_metadata ->> 'payment_unknown_reason',
+      ${NEEDS_PERSON},
       'last_checked_at', o.provider_metadata ->> 'payment_asked_at',
       'alerted', exists (select 1 from public.order_events e
                           where e.order_id = o.id and e.event_type = 'charge_unanswered_alert'))
     end) as payment_unanswered,
-  (select jsonb_build_object('at', e.created_at) from public.order_events e
+  (select jsonb_build_object('at', e.created_at, 'nothing_taken_at', o.provider_metadata ->> 'payment_checked_at',
+            'watching', (${UNSETTLED_CHARGE}), ${NEEDS_PERSON})
+     from public.order_events e
     where e.order_id = o.id and e.event_type = 'cancelled' and e.data ->> 'charge_unanswered' = 'true'
     order by e.id desc limit 1) as cancelled_unanswered,
   (select jsonb_build_object('at', e.created_at, 'cancelled_by', e.data ->> 'cancelled_by',
@@ -44,6 +52,8 @@ export interface PaymentUnanswered {
   provider: 'square' | 'paypal';
   /** The payment check's last answer: the provider still has the payment in progress (staff cancel is refused). */
   in_progress: boolean;
+  /** The provider holds a payment the shop does not record by itself (`reason`): a person settles it there. */
+  needs_person: boolean;
   /** The payment check's last reason for no definite answer, if it has asked. */
   reason: string | null;
   last_checked_at: string | null;
@@ -51,6 +61,15 @@ export interface PaymentUnanswered {
   alerted: boolean;
   /** The payment check is running (PAYMENT_RECOVERY_INTERVAL_MINUTES above 0): with it off, nobody asks the provider. */
   payment_check_on: boolean;
+}
+export interface CancelledUnanswered {
+  at: string;
+  /** The provider has said since that it took nothing. */
+  nothing_taken_at: string | null;
+  /** The payment check still asks the provider about it, and records a payment that arrives. */
+  watching: boolean;
+  needs_person: boolean;
+  reason: string | null;
 }
 export interface PaidAfterCancel {
   at: string;
@@ -67,20 +86,22 @@ type FactsRow = {
   status: string;
   shipped_at?: string | null;
   payment_unanswered?: Omit<PaymentUnanswered, 'payment_check_on'> | null;
-  cancelled_unanswered?: { at: string } | null;
+  cancelled_unanswered?: CancelledUnanswered | null;
   paid_after_cancel?: Omit<PaidAfterCancel, 'open'> | null;
 };
 
 /** The admin's order with its payment facts finished (always present, null when they do not apply). */
 export function withPaymentFacts<T extends FactsRow>(order: T) {
   const unanswered = order.payment_unanswered ?? null;
+  const cancelled = order.cancelled_unanswered ?? null;
   const late = order.paid_after_cancel ?? null;
+  const checkOn = paymentRecoveryIntervalMinutes() > 0;
   return {
     ...order,
-    payment_unanswered: unanswered
-      ? { ...unanswered, payment_check_on: paymentRecoveryIntervalMinutes() > 0 }
+    payment_unanswered: unanswered ? { ...unanswered, payment_check_on: checkOn } : null,
+    cancelled_unanswered: cancelled
+      ? { ...cancelled, watching: checkOn && cancelled.watching }
       : null,
-    cancelled_unanswered: order.cancelled_unanswered ?? null,
     paid_after_cancel: late
       ? {
           ...late,

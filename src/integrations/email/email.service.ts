@@ -730,7 +730,8 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   unansweredChargeHtml(
     order: Pick<OrderRow, 'id' | 'total_cents' | 'provider'>,
     items: Pick<OrderItemRow, 'name' | 'quantity'>[],
-    options: { reminder?: boolean; reason?: string | null } = {},
+    /** `needsPerson`: the provider holds a payment the shop never records by itself (`reason` says why, PaymentRecoveryService). */
+    options: { reminder?: boolean; reason?: string | null; needsPerson?: boolean } = {},
   ) {
     const C = EMAIL_COLORS;
     const provider = order.provider === 'paypal' ? 'PayPal' : 'Square';
@@ -741,15 +742,20 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
           `<td style="padding:4px 0;white-space:nowrap">× ${escape(i.quantity)}</td></tr>`,
       )
       .join('');
+    const what = options.needsPerson
+      ? `${provider} has a payment for it, but the shop does not record it by itself. Look the order up in ${provider} and settle it there: refund what is left of it, or agree with the buyer. ` +
+        `Then press Cancel order in the admin to put the items back on sale: cancelling refunds nothing.`
+      : `look the order up in ${provider}. If the payment went through, the shop records it on its own within minutes once ${provider} answers. ` +
+        `If ${provider} holds no payment for it, press Cancel order in the admin to put the items back on sale (or void a payment still in progress in ${provider} first).`;
     return (
-      `<p>The charge for web order <strong>#${escape(order.id)}</strong> (<strong>${money(order.total_cents)} CAD</strong>) has had no answer from ${provider} ` +
-      `${options.reminder ? 'for a day now' : 'for more than 15 minutes'}. The buyer may or may not have paid, so these items stay held and off sale:</p>` +
+      `<p>The charge for web order <strong>#${escape(order.id)}</strong> (<strong>${money(order.total_cents)} CAD</strong>) has ` +
+      (options.needsPerson ? 'needed a person ' : `had no answer from ${provider} `) +
+      `${options.reminder ? 'for a day now' : 'for more than 15 minutes'}. ${options.needsPerson ? 'These' : 'The buyer may or may not have paid, so these'} items stay held and off sale:</p>` +
       `<table style="border-collapse:collapse">${rows}</table>` +
       (options.reason
         ? `<p><strong>Last payment check:</strong> ${escape(options.reason)}.</p>`
         : '') +
-      `<p><strong>What to do:</strong> look the order up in ${provider}. If the payment went through, the shop records it on its own within minutes once ${provider} answers. ` +
-      `If ${provider} holds no payment for it, press Cancel order in the admin to put the items back on sale (or void a payment still in progress in ${provider} first).</p>` +
+      `<p><strong>What to do:</strong> ${what}</p>` +
       emailButton(`${site()}/admin#Orders/${order.id}`, `Open order #${order.id} in Admin`) +
       `<p style="font-size:12px;color:${C.muted}">You get this once when a payment goes unanswered, and once more if it is still unanswered a day later.</p>`
     );

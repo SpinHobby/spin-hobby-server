@@ -503,6 +503,7 @@ export class OrderAlertsService implements OnModuleDestroy {
         html: this.email.unansweredChargeHtml(order, items, {
           reminder,
           reason: typeof reason === 'string' ? reason : null,
+          needsPerson: order.provider_metadata?.payment_needs_person === true,
         }),
       };
     }
