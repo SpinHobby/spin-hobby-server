@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Db, Queryable } from '../../database/db.service.js';
 import { OrdersService } from './orders.service.js';
 
 /** OrdersService with nothing behind it: only its timers are under test. */
@@ -49,5 +50,45 @@ describe('OrdersService timers', () => {
     expect(expire).toHaveBeenCalledTimes(1);
     expect(flag).toHaveBeenCalledTimes(5);
     orders.onModuleDestroy();
+  });
+});
+
+describe('OrdersService.flagUnanswered', () => {
+  it('records the alerts under a lock of the same transaction, so two processes never record one twice', async () => {
+    const tx = {} as Queryable;
+    const ran: string[] = [];
+    const run = async (sql: string, _params: unknown[], on?: Queryable) => {
+      expect(on).toBe(tx);
+      ran.push(sql);
+      return [];
+    };
+    const db = {
+      transaction: async (work: (on: Queryable) => Promise<unknown>) => {
+        const result = await work(tx);
+        ran.push('commit');
+        return result;
+      },
+      exec: run,
+      many: run,
+    } as unknown as Db;
+    const notifyPending = async () => void ran.push('send');
+    const none = {} as never;
+    await new OrdersService(
+      db,
+      none,
+      none,
+      none,
+      none,
+      {
+        notifyPending,
+      } as never,
+      none,
+    ).flagUnanswered();
+    expect(ran).toEqual([
+      expect.stringContaining('pg_advisory_xact_lock'),
+      expect.stringContaining('insert into public.order_events'),
+      'commit',
+      'send',
+    ]);
   });
 });

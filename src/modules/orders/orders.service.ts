@@ -14,10 +14,11 @@ import {
 } from '../../config/orders.config.js';
 import { normalizeCode } from '../discounts/discount-math.js';
 import { DiscountsService } from '../discounts/discounts.service.js';
-import { OrderAlertsService } from './order-alerts.service.js';
+import { OrderAlertsService, type StockIssue } from './order-alerts.service.js';
 import { pickupContact, type OrderDeliveryColumns } from './delivery.js';
 import { localPickupInstructions } from '../../config/pickup.config.js';
 import { HOLD_TOKEN_HASH, OWN_CHECKING_MESSAGE, holdTokenHash, newHoldToken } from './own-hold.js';
+import { SHORT_AT_PAYMENT, SHORT_MANUAL_ITEMS, type ShortManualItem } from './short-stock.js';
 import {
   BEGIN_ATTEMPT,
   CHARGE_UNSURE,
@@ -84,18 +85,6 @@ export const KNOWN_HOLD_TOKEN = `select id from public.orders
 const KNOWN_TOKEN_ORDERS = 5000;
 const KNOWN_TOKEN_DAYS = 7;
 
-/**
- * The hand-entered lines of order $1 whose stock snapshot no longer holds what it bought (read before a late payment takes its sale
- * off, OrdersService.recordPayment): sold again after the order was cancelled.
- */
-const SHORT_MANUAL_ITEMS = `select it.square_variation_id as variation_id, min(it.name) as name, sum(it.quantity)::int as quantity,
-       s.quantity as in_stock
-  from public.order_items it
-  join public.catalog_products p on p.square_item_id = it.square_item_id and p.source = 'manual'
-  join public.inventory_snapshots s on s.square_variation_id = it.square_variation_id and s.quantity is not null
- where it.order_id = $1 and not it.is_preorder
- group by it.square_variation_id, s.quantity
-having s.quantity < sum(it.quantity)`;
 /** Order events that are not how the order came to be cancelled (what notePaidAfterCancel looks past to find the cancel). */
 const NOT_A_CANCEL = [
   'paid',
@@ -650,19 +639,28 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
    * money really moved) order changes, so a retry or a second capture does nothing the second time. The first time, once the payment
    * is committed, the buyer's receipt and the shop's alert (stock check and "New order" email, OrderAlertsService) go out side by side;
    * neither can fail the payment, and the alert holds the answer back for at most two seconds.
+   * `takenAt` is when Square took the money, for a payment recorded after the fact: paid_at then says so, and a stock count Square sent
+   * since is known to include the sale (QuoteService.held, OrderAlertsService.checkStock).
    */
   async markPaid(
     orderId: number,
     paymentId: string,
     receiptUrl: string | null,
     data: Record<string, unknown>,
+    takenAt: string | null = null,
   ): Promise<{ status: string; first: boolean }> {
-    const { late, ...result } = await this.recordPayment(orderId, paymentId, receiptUrl, data);
+    const { late, short, ...result } = await this.recordPayment(
+      orderId,
+      paymentId,
+      receiptUrl,
+      data,
+      takenAt,
+    );
     // a payment that arrived after the order was cancelled: the shop is told it needs a decision instead of a plain "New order"
     if (result.first)
       await Promise.all([
         this.sendConfirmation(orderId, late),
-        late ? this.alerts.notifyPaidAfterCancel(orderId) : this.alerts.notifyPaid(orderId),
+        late ? this.alerts.notifyPaidAfterCancel(orderId) : this.alerts.notifyPaid(orderId, short),
       ]);
     return result;
   }
@@ -672,7 +670,8 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     paymentId: string,
     receiptUrl: string | null,
     data: Record<string, unknown>,
-  ): Promise<{ status: string; first: boolean; late: boolean }> {
+    takenAt: string | null,
+  ): Promise<{ status: string; first: boolean; late: boolean; short: StockIssue[] }> {
     return this.db.transaction(async (tx) => {
       const current = await this.db.one<
         Pick<OrderRow, 'status' | 'discount_code' | 'provider_metadata' | 'provider_payment_id'>
@@ -683,13 +682,14 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       );
       if (!current) throw new AppError('Checkout order not found.', 404);
       if (current.status !== 'pending' && current.status !== 'cancelled')
-        return { status: current.status, first: false, late: false };
+        return { status: current.status, first: false, late: false, short: [] };
       // an order that was paid once and then cancelled by staff is never paid again by a late or replayed provider message
       if (current.status === 'cancelled' && current.provider_payment_id)
-        return { status: current.status, first: false, late: false };
+        return { status: current.status, first: false, late: false, short: [] };
       const late = current.status === 'cancelled';
-      // a late payment's hand-entered units may have been sold again since the cancel: noted before the sale is taken off below
-      const shortManual = late ? await this.db.many(SHORT_MANUAL_ITEMS, [orderId], tx) : [];
+      // hand-entered units may have gone to someone else (sold again since a cancel, or to a late payment): read before the sale is
+      // taken off below
+      const short = await this.db.many<ShortManualItem>(SHORT_MANUAL_ITEMS, [orderId], tx);
 
       const preorder = await this.db.one(
         'select 1 from public.order_items where order_id = $1 and is_preorder limit 1',
@@ -698,8 +698,13 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       );
       const status = preorder ? 'preorder_reserved' : 'paid';
       await this.db.exec(
-        'update public.orders set status = $2::public.order_status, provider_payment_id = $3, receipt_url = $4, paid_at = now() where id = $1',
-        [orderId, status, paymentId, receiptUrl],
+        // payment_recorded_at: a payment recorded after the fact is still new to staff (AdminOrdersService.newPaid)
+        `update public.orders set status = $2::public.order_status, provider_payment_id = $3, receipt_url = $4,
+                paid_at = least(coalesce($5::timestamptz, now()), now()),
+                provider_metadata = provider_metadata
+                  || case when $5::timestamptz is null then '{}'::jsonb else jsonb_build_object('payment_recorded_at', now()) end
+          where id = $1`,
+        [orderId, status, paymentId, receiptUrl, takenAt],
         tx,
       );
       // Hand-entered products have no other source of truth for stock, so take the sale off now.
@@ -754,8 +759,19 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         [orderId, JSON.stringify(event)],
         tx,
       );
-      if (late) await this.notePaidAfterCancel(orderId, paymentId, data, shortManual, tx);
-      return { status, first: true, late };
+      if (late) await this.notePaidAfterCancel(orderId, paymentId, data, tx);
+      if (short.length) await this.noteShortStock(orderId, short, late, tx);
+      return {
+        status,
+        first: true,
+        late,
+        short: short.map((s) => ({
+          variationId: s.variation_id,
+          name: s.name,
+          quantity: Number(s.quantity),
+          inStock: Number(s.in_stock),
+        })),
+      };
     });
   }
 
@@ -763,20 +779,19 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
    * A payment arrived for an order that was already cancelled (by staff while its payment was unanswered, by the hold before the
    * unsure-charge rule, or otherwise): its units and code may have gone to someone else meanwhile, or the buyer may have paid again in
    * another order. Recorded in its history as `paid_after_cancel` (the admin marks the order until it is refunded or shipped, and the
-   * owner and staff get one "Paid after it was cancelled" email, OrderAlertsService.deliverAlerts, `delivered` once it reached them),
-   * with a `check_stock` event for hand-entered units that were no longer there (Square-stocked ones are checked after, as for any
-   * payment).
+   * owner and staff get one "Paid after it was cancelled" email, OrderAlertsService.deliverAlerts, `delivered` once it reached them).
    */
   private async notePaidAfterCancel(
     orderId: number,
     paymentId: string,
     data: Record<string, unknown>,
-    shortManual: Record<string, unknown>[],
     tx: Queryable,
   ) {
+    // (a payment check that found nothing after the cancel only noted so, NOTHING_TAKEN: that is not how it was cancelled)
     const cancel = await this.db.one<{ event_type: string; data: Record<string, unknown> | null }>(
       `select event_type, data from public.order_events
-        where order_id = $1 and event_type <> all ($2::text[]) order by id desc limit 1`,
+        where order_id = $1 and event_type <> all ($2::text[]) and data ->> 'after_cancel' is null
+        order by id desc limit 1`,
       [orderId, NOT_A_CANCEL],
       tx,
     );
@@ -796,16 +811,29 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       ],
       tx,
     );
-    if (shortManual.length) {
-      this.logger.warn(
-        `Order #${orderId} was paid after it was cancelled, and some of its units are no longer in stock: ${shortManual.map((r) => r.variation_id).join(', ')}.`,
-      );
-      await this.db.exec(
-        "insert into public.order_events (order_id, event_type, data) values ($1, 'check_stock', $2)",
-        [orderId, JSON.stringify({ items: shortManual, source: 'paid_after_cancel' })],
-        tx,
-      );
-    }
+  }
+
+  /** Records which hand-entered units the payment bought that may not be there (short-stock.ts): staff are told, and a refund puts back no more. */
+  private async noteShortStock(
+    orderId: number,
+    items: ShortManualItem[],
+    late: boolean,
+    tx: Queryable,
+  ) {
+    this.logger.warn(
+      `Order #${orderId} was paid${late ? ' after it was cancelled' : ''}, and some of its units may no longer be in stock: ${items.map((i) => i.variation_id).join(', ')}.`,
+    );
+    await this.db.exec(
+      "insert into public.order_events (order_id, event_type, data) values ($1, 'check_stock', $2)",
+      [
+        orderId,
+        JSON.stringify({
+          items,
+          source: late ? SHORT_AT_PAYMENT.late : SHORT_AT_PAYMENT.ordinary,
+        }),
+      ],
+      tx,
+    );
   }
 
   /**
@@ -890,10 +918,15 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
    * (OrderAlertsService.deliverAlerts). Runs on its own timer (PAYMENT_ALERT_INTERVAL_MINUTES). Returns the orders newly due.
    */
   async flagUnanswered(): Promise<number[]> {
-    const due = await this.db.many<{ order_id: number; stage: 'stuck' | 'reminder' }>(
-      RECORD_UNANSWERED_ALERTS,
-      [STUCK_AFTER_MINUTES, UNANSWERED_REMINDER_HOURS * 60],
-    );
+    const due = await this.db.transaction(async (tx) => {
+      // one process at a time: a second one looks only once the first has committed, and finds its events there
+      await this.db.exec("select pg_advisory_xact_lock(hashtext('payment-alerts'))", [], tx);
+      return this.db.many<{ order_id: number; stage: 'stuck' | 'reminder' }>(
+        RECORD_UNANSWERED_ALERTS,
+        [STUCK_AFTER_MINUTES, UNANSWERED_REMINDER_HOURS * 60],
+        tx,
+      );
+    });
     for (const { order_id, stage } of due)
       this.logger.warn(
         `Order #${Number(order_id)}: its charge has had no answer from the payment provider ${stage === 'reminder' ? `for more than ${UNANSWERED_REMINDER_HOURS} hours` : `for ${STUCK_AFTER_MINUTES} minutes`}; its unit stays held. Look it up in Square or PayPal.`,
