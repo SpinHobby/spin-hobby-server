@@ -3,6 +3,7 @@ import {
   orderStage,
   stageFacts,
   withStage,
+  withStageLabel,
   type OrderAction,
   type OrderStage,
   type StageFacts,
@@ -192,6 +193,11 @@ describe('orderStage', () => {
       partly_refunded: false,
       actions: ['pickup_ready', 'picked_up', 'refund', 'cancel'],
     });
+  });
+
+  it('adds only the stage and its label for a list that shows the status and offers no actions', () => {
+    const row = { ...order({ status: 'refunded' }), id: 9, cancelled_by_staff: true };
+    expect(withStageLabel(row)).toEqual({ ...row, stage: 'cancelled', stage_label: 'Cancelled' });
   });
 });
 
