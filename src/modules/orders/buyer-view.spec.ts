@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { OrderEventRow } from '../../database/rows.js';
-import { BUYER_ORDER_COLUMNS, buyerEvents, buyerOrder, buyerStage } from './buyer-view.js';
+import {
+  BUYER_ORDER_COLUMNS,
+  buyerAfterCancel,
+  buyerEvents,
+  buyerOrder,
+  buyerStage,
+} from './buyer-view.js';
 
 let next = 1;
 const event = (
@@ -107,6 +113,8 @@ describe('buyerOrder', () => {
     expect(Object.keys(order)).toEqual([
       ...BUYER_ORDER_COLUMNS,
       'stage',
+      'refunded_cents',
+      'after_cancel',
       'order_items',
       'order_events',
     ]);
@@ -168,5 +176,34 @@ describe('buyerStage', () => {
     ['paid pre-order', { status: 'preorder_reserved' }, [event('paid', 1)], 'preorder'],
   ])('%s', (_name, o, events, stage) => {
     expect(stageOf(o, events)).toBe(stage);
+  });
+});
+
+describe('buyerAfterCancel', () => {
+  const late = [event('cancelled', 1), event('paid', 2), event('paid_after_cancel', 2)];
+  const afterCancel = (o: Record<string, unknown>, events: OrderEventRow[]) =>
+    buyerAfterCancel({ ...o, order_events: events } as never);
+
+  it.each(['paid', 'fulfilled', 'preorder_reserved'])(
+    'is true while a late-paid order in status %s waits for the shop',
+    (status) => expect(afterCancel({ status }, late)).toBe(true),
+  );
+
+  it('is false for an order that was paid in time', () => {
+    expect(afterCancel({ status: 'paid' }, [event('paid', 1)])).toBe(false);
+  });
+
+  it.each(['shipped', 'refunded', 'cancelled'])('is false once the order is %s', (status) => {
+    expect(afterCancel({ status }, late)).toBe(false);
+  });
+
+  it('is false once the order has a shipping date, whatever its status', () => {
+    expect(afterCancel({ status: 'paid', shipped_at: '2026-12-19T00:00:00Z' }, late)).toBe(false);
+  });
+
+  it("is false once a pickup order is ready, though its status stays 'paid'", () => {
+    const ready = [...late, event('pickup_ready', 3)];
+    expect(afterCancel({ status: 'paid', delivery_method: 'pickup' }, late)).toBe(true);
+    expect(afterCancel({ status: 'paid', delivery_method: 'pickup' }, ready)).toBe(false);
   });
 });

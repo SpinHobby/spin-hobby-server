@@ -1,5 +1,5 @@
 import { paymentRecoveryIntervalMinutes } from '../../../config/payments.config.js';
-import { ALSO_PAID_IDS, AWAITING_DECISION, STOCK_FLAGGED } from '../../orders/paid-after-cancel.js';
+import { ALSO_PAID_IDS, awaitsDecision, STOCK_FLAGGED } from '../../orders/paid-after-cancel.js';
 import { CHARGE_UNSURE, STUCK_AFTER_MINUTES, UNSURE_SINCE } from '../../orders/unsure-charge.js';
 
 /*
@@ -83,7 +83,7 @@ export function withPaymentFacts<T extends FactsRow>(order: T) {
       ? {
           ...late,
           also_paid: (late.also_paid ?? []).map(Number),
-          open: AWAITING_DECISION.includes(order.status) && !order.shipped_at,
+          open: awaitsDecision(order),
         }
       : null,
   };
