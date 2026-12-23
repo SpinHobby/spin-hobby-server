@@ -63,6 +63,8 @@ type Verdict =
       kind: 'paid';
       paymentId: string;
       receiptUrl: string | null;
+      /** When Square took the money. Not given for PayPal, whose payments never reach Square's stock count. */
+      takenAt: string | null;
       data: Record<string, unknown>;
     }
   /** The provider holds no payment for it (or only failed ones): no money moved. */
@@ -91,6 +93,11 @@ const startedAt = (order: Order) => {
   return typeof at === 'string' ? Date.parse(at) : NaN;
 };
 const cents = (value: unknown) => Math.round(Number(value) * 100);
+/** When Square captured the payment (its stock count includes the sale from then on), or null when it does not say. */
+const takenAt = (payment: ExternalJson): string | null => {
+  const at = payment.card_details?.card_payment_timeline?.captured_at ?? payment.created_at;
+  return typeof at === 'string' && !Number.isNaN(Date.parse(at)) ? at : null;
+};
 
 /**
  * Finishes charges whose answer was lost (a timeout, a restart, the browser closing between the provider taking the money and the shop
@@ -272,6 +279,7 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
       kind: 'paid',
       paymentId: String(payment.id),
       receiptUrl: payment.receipt_url ?? null,
+      takenAt: takenAt(payment),
       data: { square_order_id: order.square_order_id, payment_id: payment.id },
     };
   }
@@ -314,6 +322,7 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
       kind: 'paid',
       paymentId: String(capture.id),
       receiptUrl: null,
+      takenAt: null,
       data: { paypal_order_id: paypalOrderId, capture_id: capture.id },
     };
   }
@@ -328,10 +337,13 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
     verdict: Extract<Verdict, { kind: 'paid' }>,
     via: Via,
   ): Promise<boolean> {
-    const { first } = await this.orders.markPaid(orderId, verdict.paymentId, verdict.receiptUrl, {
-      ...verdict.data,
-      recovered_by: via,
-    });
+    const { first } = await this.orders.markPaid(
+      orderId,
+      verdict.paymentId,
+      verdict.receiptUrl,
+      { ...verdict.data, recovered_by: via },
+      verdict.takenAt,
+    );
     if (first) {
       await this.db.exec(
         "insert into public.order_events (order_id, event_type, data) values ($1, 'payment_recovered', $2)",

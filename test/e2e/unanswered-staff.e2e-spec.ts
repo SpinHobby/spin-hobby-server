@@ -436,7 +436,7 @@ describe('a payment that arrives after its order was cancelled', () => {
       if (c.resold)
         expect(warn.mock.calls.map((x) => String(x[0])).join('\n')).toMatch(
           new RegExp(
-            `Order #${orderId} (may have bought units that are already gone|was paid after it was cancelled, and some of its units are no longer in stock)`,
+            `Order #${orderId} (may have bought units that are already gone|was paid after it was cancelled, and some of its units may no longer be in stock)`,
           ),
         );
 

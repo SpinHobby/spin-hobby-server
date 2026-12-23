@@ -11,6 +11,7 @@ import { CHARGE_UNSURE, STUCK_AFTER_MINUTES, UNSURE_SINCE } from '../../orders/u
  *    not known; it stays in the payment check for a week, and a payment that still arrives is recorded on it;
  *  - paid_after_cancel: a payment arrived after it was cancelled (orders/paid-after-cancel.ts); `open` while it still waits for staff
  *    to refund or ship it.
+ * And `stock_short`, on every order: a `check_stock` event, so some of its units may be gone and a refund should not put them on sale.
  */
 
 /** The facts as columns of `public.orders o` (raw; withPaymentFacts finishes them). */
@@ -32,7 +33,8 @@ export const PAYMENT_FACTS_AS_JSON = `(case when ${CHARGE_UNSURE} then jsonb_bui
             'stock_short', ${STOCK_FLAGGED}, 'also_paid', ${ALSO_PAID_IDS})
      from public.order_events e
     where e.order_id = o.id and e.event_type = 'paid_after_cancel'
-    order by e.id desc limit 1) as paid_after_cancel`;
+    order by e.id desc limit 1) as paid_after_cancel,
+  ${STOCK_FLAGGED} as stock_short`;
 
 export interface PaymentUnanswered {
   since: string;

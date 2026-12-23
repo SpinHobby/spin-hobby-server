@@ -228,7 +228,15 @@ describe('OrderAlertsService', () => {
   it('sends nothing when alerts are off or email is not set up, but still checks the stock', async () => {
     process.env.ORDER_ALERT_EMAILS = 'off';
     const stock = [
-      { square_variation_id: 'V1', name: 'Rem', quantity: 1, in_stock: 0, sold_since: 1 },
+      {
+        square_variation_id: 'V1',
+        name: 'Rem',
+        quantity: 1,
+        in_stock: 0,
+        sold_since: 1,
+        square_count: null,
+        unsure: 0,
+      },
     ];
     const off = fakeDb({ stock });
     const { email, calls } = fakeEmail(async () => true);
@@ -244,8 +252,24 @@ describe('OrderAlertsService', () => {
 
   it('flags only the lines the paid orders outnumber, and puts the warning first', async () => {
     const stock = [
-      { square_variation_id: 'V1', name: 'Rem <Figure>', quantity: 1, in_stock: 0, sold_since: 1 },
-      { square_variation_id: 'V2', name: 'Emilia', quantity: 1, in_stock: 3, sold_since: 2 },
+      {
+        square_variation_id: 'V1',
+        name: 'Rem <Figure>',
+        quantity: 1,
+        in_stock: 0,
+        sold_since: 1,
+        square_count: null,
+        unsure: 0,
+      },
+      {
+        square_variation_id: 'V2',
+        name: 'Emilia',
+        quantity: 1,
+        in_stock: 3,
+        sold_since: 2,
+        square_count: null,
+        unsure: 0,
+      },
     ];
     const { db, writes } = fakeDb({ stock });
     const { email, calls } = fakeEmail(async () => true);
