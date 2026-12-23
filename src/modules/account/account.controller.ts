@@ -171,6 +171,21 @@ export class AccountController {
     return { success: true };
   }
 
+  /** The customer's own restock alerts that have not been sent yet, newest first. */
+  @Get('alerts/mine')
+  @Access('user')
+  async listAlerts(@CurrentUser() user: AppUser) {
+    return { success: true, alerts: await this.alerts.waiting(user.id) };
+  }
+
+  /** Cancels one of the customer's own restock alerts. */
+  @Delete('alerts/:id')
+  @Access('user')
+  async cancelAlert(@CurrentUser() user: AppUser, @Param('id', uuidOf('Alert')) id: string) {
+    await this.alerts.cancel(user.id, id);
+    return { success: true };
+  }
+
   /** "Ask us to find one" on a sold item. Open to guests; signed-in customers are linked to the request. No payment, no promise. */
   @Post('requests')
   @RateLimit({ limit: 10, windowMs: 10 * 60_000 })
