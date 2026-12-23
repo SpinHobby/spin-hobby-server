@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { notFound } from '../../common/errors.js';
 import { Db } from '../../database/db.service.js';
 import { SIGNUP_CONSENT, type SignupDto, type UsageReportDto } from './dto/usage.dto.js';
 
@@ -131,5 +132,24 @@ export class GleamshelfUsageService {
       consentedAt: r.consented_at,
       createdAt: r.created_at,
     }));
+  }
+
+  /** The consent words go with the news they were for; the time stays, as it is also when the person asked for the download. */
+  async stopSignupNews(id: string) {
+    const row = await this.db.one<{ id: string }>(
+      'update public.gleamshelf_signups set news = false, consent_text = null where id = $1 returning id',
+      [id],
+    );
+    if (!row) throw notFound('Sign-up');
+    return { stopped: true };
+  }
+
+  async deleteSignup(id: string) {
+    const row = await this.db.one<{ id: string }>(
+      'delete from public.gleamshelf_signups where id = $1 returning id',
+      [id],
+    );
+    if (!row) throw notFound('Sign-up');
+    return { deleted: true };
   }
 }
