@@ -436,7 +436,7 @@ describe('a payment that arrives after its order was cancelled', () => {
       if (c.resold)
         expect(warn.mock.calls.map((x) => String(x[0])).join('\n')).toMatch(
           new RegExp(
-            `Order #${orderId} (may have bought units that are already gone|was paid after it was cancelled, and some of its units are no longer in stock)`,
+            `Order #${orderId} (may have bought units that are already gone|was paid after it was cancelled, and some of its units may no longer be in stock)`,
           ),
         );
 
@@ -516,7 +516,7 @@ describe('the payment check around a staff cancel', () => {
       expect((await row(orderId)).status).toBe('paid');
       expect(await types(orderId)).toContain('paid_after_cancel');
     }
-    // more than a week after the cancel, it has left the check
+    // more than a week after the cancel, it has left the check; only Square's own word that it was paid still records it
     const { orderId } = await unsure((await product()).variationId);
     await chargedAgo(orderId, 16);
     await cancel(orderId).expect(200);
@@ -529,11 +529,13 @@ describe('the payment check around a staff cancel', () => {
     const m = square({ list: () => ({ payments: [payment] }) });
     try {
       await recovery.run();
+      expect((await row(orderId)).status).toBe('cancelled');
       await squareWebhook(payment);
+      await alertsDone();
     } finally {
       m.restore();
     }
-    expect((await row(orderId)).status).toBe('cancelled');
+    expect((await row(orderId)).status).toBe('paid');
   });
 
   it('takes a staff-cancelled order off the stuck count at once, while still recording a late payment', async () => {

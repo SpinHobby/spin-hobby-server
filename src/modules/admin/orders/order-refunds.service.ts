@@ -12,6 +12,7 @@ import {
 } from '../../../integrations/square/square-http.client.js';
 import { isManualId } from '../../catalog/manual-id.js';
 import { OrdersService } from '../../orders/orders.service.js';
+import { UNITS_TAKEN } from '../../orders/short-stock.js';
 import { STUCK_AFTER_MINUTES } from '../../orders/unsure-charge.js';
 import { formatShopTime } from '../../../common/shop-time.js';
 import { RewardsService } from '../../rewards/rewards.service.js';
@@ -54,11 +55,11 @@ export const STAGE_FACTS_AS_JSON = `exists (select 1 from public.order_events e 
 const REFUNDS_OF = `select id, seq, amount_cents, status, restock, cancel, request_key
   from public.order_refunds where order_id = $1 order by seq`;
 
-/** Puts a hand-entered product's units back: the exact reverse of what OrdersService.recordPayment takes off when it is paid. */
+/** Puts a hand-entered product's units back: the exact reverse of what OrdersService.recordPayment took off when it was paid. */
 const RESTOCK_SHOP_ITEMS = `update public.inventory_snapshots s
     set quantity = s.quantity + back.qty
    from (
-     select it.square_variation_id, sum(it.quantity)::int as qty
+     select it.square_variation_id, ${UNITS_TAKEN} as qty
        from public.order_items it
        join public.catalog_products p on p.square_item_id = it.square_item_id and p.source = 'manual'
       where it.order_id = $1 and not it.is_preorder
@@ -164,9 +165,10 @@ const definitelyRefused = (error: unknown) => {
  * key comes from the refund's own number. A request repeated with the same `requestKey` returns the first one's result.
  *
  * Restocking happens at most once per order (orders.restocked_at) and mirrors what a paid web order took: hand-entered products get
- * their units back in our own stock, and Square-stocked products paid through Square (whose Square order took them off Square's
- * count) get their units added back in Square, the way a cancelled eBay sale's are; Square's webhook then brings our snapshot up to
- * date as it does after a sale. A PayPal or test order never touched Square's count, so it gets nothing there.
+ * back the units it really took from our own stock (none for a unit already gone when the payment arrived, short-stock.ts), and
+ * Square-stocked products paid through Square (whose Square order took them off Square's count) get their units added back in
+ * Square, the way a cancelled eBay sale's are; Square's webhook then brings our snapshot up to date as it does after a sale. A
+ * PayPal or test order never touched Square's count, so it gets nothing there.
  */
 @Injectable()
 export class OrderRefundsService {
@@ -529,7 +531,7 @@ export class OrderRefundsService {
     );
     if (marked) {
       const items = await this.db.many<{ square_variation_id: string; quantity: number }>(
-        'select square_variation_id, sum(quantity)::int as quantity from public.order_items where order_id = $1 group by 1 order by 1',
+        `select it.square_variation_id, ${UNITS_TAKEN} as quantity from public.order_items it where it.order_id = $1 group by 1 order by 1`,
         [orderId],
         tx,
       );

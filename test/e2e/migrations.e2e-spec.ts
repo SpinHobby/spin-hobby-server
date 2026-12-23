@@ -290,3 +290,17 @@ describe('migrations on /health', () => {
     }
   });
 });
+
+describe("an order's history (order_events)", () => {
+  it('cannot be read directly by a signed-in account, only through the API', async () => {
+    const { pglite } = await createDatabase();
+    const { rows } = await pglite.query<{ can: boolean; policies: number }>(
+      `select has_table_privilege('authenticated', 'public.order_events', 'select')
+              or has_table_privilege('anon', 'public.order_events', 'select') as can,
+              (select count(*)::int from pg_policies
+                where tablename = 'order_events' and 'authenticated' = any(roles)) as policies`,
+    );
+    expect(rows[0]).toEqual({ can: false, policies: 0 });
+    await pglite.close();
+  });
+});

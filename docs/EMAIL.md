@@ -80,7 +80,9 @@ says `[Staging]`, so nobody packs a tester's order.
 with the stock count Square keeps fresh. If the paid web orders now outnumber what is left (a unit sold at the booth while the buyer
 was paying, or a late payment for an order whose hold had run out), the order gets a `check_stock` event in its history and the
 email starts with a "Check stock before packing" box naming the items (its subject starts with "Check stock:"), so someone can count
-the shelf and contact the buyer the same day. How fresh that count is shows on `GET /health` under `checks.squareStock`.
+the shelf and contact the buyer the same day. Hand-entered units, whose only count is the shop's own, are checked as the payment is
+recorded; for a payment that arrives after its order was cancelled, units another unanswered order holds count as gone. How fresh
+Square's count is shows on `GET /health` under `checks.squareStock`.
 
 Square's webhook often arrives a little after the buyer has paid, so a booth sale can be missed by the check above. When a later
 webhook says Square's count for a unit has gone below zero (more sold than it had), the newest paid, unshipped web orders for that
@@ -98,6 +100,8 @@ Resend's free plan allows about 100 emails a day and 3,000 a month (check resend
 - news and reminders (restock alerts, cart reminders, pre-order news) stop at 80% of the limit, leaving the rest for what matters;
 - sign-up codes and order emails (receipts, shipped, refunds) keep going until the limit itself;
 - anything Resend turns away with 429 is queued too;
+- the two emails about money that need a person ("Payment unanswered" and "Paid after it was cancelled") are never queued: until one is
+  really sent it counts as not delivered, and it is written again from the order as it is at the next try;
 - every 10 minutes (`EMAIL_QUEUE_INTERVAL_MINUTES`) waiting emails go out while there is room: codes first, then orders, welcome
   emails, news; oldest first within each.
 
