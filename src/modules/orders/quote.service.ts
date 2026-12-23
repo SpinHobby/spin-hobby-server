@@ -245,7 +245,8 @@ select o.id, o.status, o.paid_at is not null as paid, o.discount_code,
  * for the same item matters.
  *  - unpaid only when that is certain: cancelled before any charge was asked for (a cancelled order is never charged:
  *    OrdersService.beginCapture), or with every charge refused, or after the provider said it holds nothing ('payment_failed', and
- *    'sold_out' after an attempt), and not found to hold money since.
+ *    'sold_out' after an attempt), and not found to hold money since (however long ago: HELD_FOR_CANCELLED stops after a month, and
+ *    the note is taken away once the provider says the money was returned).
  *  - no row for what nobody knows yet: pending with no charge asked for (the browser's request may still be on its way), or cancelled
  *    while its charge was unsure.
  */
@@ -253,7 +254,7 @@ const OWN_PAYMENT = `select * from (
   select o.id, o.status, ${AFTER_CANCEL} as after_cancel, ${HOLDS} as items,
          case when o.paid_at is not null then case o.status when 'refunded' then 'refunded' else 'paid' end
               when ${CHARGE_UNSURE} then 'checking'
-              when o.status = 'cancelled' and not ${HELD_FOR_CANCELLED}
+              when o.status = 'cancelled' and o.provider_metadata ->> 'payment_held_since' is null
                    and (o.provider_metadata ->> 'capture_started_at' is null or ${EVERY_ATTEMPT_REFUSED}
                         or exists (select 1 from public.order_events e
                                     where e.order_id = o.id and e.event_type in ('payment_failed', 'sold_out'))) then 'unpaid'
