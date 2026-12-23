@@ -15,6 +15,7 @@ import type { AdminOrdersQuery, ShipOrderDto } from './dto/orders.dto.js';
 import { REFUND_TOTALS_AS_JSON, STAGE_FACTS_AS_JSON } from './order-refunds.service.js';
 import { withStage } from './order-stage.js';
 import { withoutHoldHash } from '../../orders/own-hold.js';
+import { PAYMENT_RECORDED_AT } from '../../orders/payment-recorded.js';
 import { PAYMENT_FACTS_AS_JSON, withPaymentFacts } from './payment-facts.js';
 import { packingSlipHtml, packingSlipsHtml } from './packing-slip.js';
 
@@ -56,11 +57,9 @@ const SHIPPABLE = ['paid', 'preorder_reserved', 'fulfilled'];
 
 /** How far back the "new" badge looks past its last read, for a payment that commits just after it (see newPaid). */
 const PAYMENT_GRACE = '30 seconds';
-/** When the shop learned an order (`o`) was paid: paid_at, except for a payment recorded after the fact (OrdersService.markPaid). */
-const PAID_NEWS_AT = `coalesce((o.provider_metadata ->> 'payment_recorded_at')::timestamptz, o.paid_at)`;
 /** The orders paid within PAYMENT_GRACE of now, at most 100: what a read has already shown (the badge's `seen` next time). */
 const RECENT_PAID_SQL = `(select coalesce(array_agg(r.id order by r.id), '{}'::int[]) from (
-    select o.id from public.orders o where ${PAID_NEWS_AT} > now() - interval '${PAYMENT_GRACE}' order by ${PAID_NEWS_AT} desc limit 100) r)`;
+    select o.id from public.orders o where ${PAYMENT_RECORDED_AT} > now() - interval '${PAYMENT_GRACE}' order by ${PAYMENT_RECORDED_AT} desc limit 100) r)`;
 
 /** Looking at and shipping customers' orders (refunds and cancels: OrderRefundsService). */
 @Injectable()
@@ -139,7 +138,7 @@ export class AdminOrdersService {
   async newPaid(since?: string, seen: number[] = []) {
     const row = await this.db.one<{ count: number; as_of: string; recent: number[] }>(
       `select (select count(*)::int from public.orders o
-                where $1::timestamptz is not null and ${PAID_NEWS_AT} > $1::timestamptz - interval '${PAYMENT_GRACE}'
+                where $1::timestamptz is not null and ${PAYMENT_RECORDED_AT} > $1::timestamptz - interval '${PAYMENT_GRACE}'
                   and not (o.id = any($2::int[]))) as count,
               now() as as_of, ${RECENT_PAID_SQL} as recent`,
       [since ?? null, seen],
