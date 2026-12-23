@@ -32,6 +32,7 @@ import { PayPalModule } from '../../integrations/paypal/paypal.module.js';
 import { SquareModule } from '../../integrations/square/square.module.js';
 import { StorageModule } from '../../integrations/storage/storage.module.js';
 import { CatalogModule } from '../catalog/catalog.module.js';
+import { RemindersModule } from '../reminders/reminders.module.js';
 import { SquareSyncModule } from '../square-sync/square-sync.module.js';
 import { StoreModule } from '../store/store.module.js';
 import { AdminLog } from './admin-log.service.js';
@@ -109,6 +110,7 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
   imports: [
     RewardsModule,
     OrdersModule,
+    RemindersModule,
     AssistantModule,
     DiscountsModule,
     CatalogModule,
