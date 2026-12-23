@@ -18,9 +18,10 @@ export class RestockAlertService {
   ) {}
 
   /**
-   * Signing up again re-arms an alert that was already sent, and counts as asking today. While restock emails go out by themselves, an
-   * item that is in stock is refused: the email would follow at once, so anyone could have the shop write to a stranger. An alert that belongs to an account stays with it: anyone can type
-   * someone else's email here, and taking the alert over would let them cancel it.
+   * Signing up again re-arms an alert that was already sent, and counts as asking today. An alert that belongs to an account stays
+   * with it: anyone can type someone else's email here, and taking the alert over would let them cancel it. While restock emails go
+   * out by themselves, an item that is in stock is refused: the email would follow at once, so anyone could have the shop write to a
+   * stranger.
    */
   async subscribe(email: string, variationId: string, userId: string | null) {
     const variation = await this.db.one(

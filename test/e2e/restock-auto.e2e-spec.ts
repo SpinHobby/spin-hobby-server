@@ -265,6 +265,13 @@ describe('restock emails that go out by themselves', () => {
     expect(await round(inMinutes(61))).toHaveLength(5);
   });
 
+  it('give up for the round after 20 tries when the provider refuses everything', async () => {
+    for (let i = 0; i < 25; i++) await asked(`many-${i}@gmail.com`);
+    await stock('BACK1', 3);
+    expect(await round(undefined, () => new Response('{}', { status: 500 }))).toHaveLength(20);
+    expect(await waiting()).toHaveLength(25);
+  });
+
   it('leave out alerts from long ago', async () => {
     await asked('old@gmail.com', 'BACK1', 181);
     await asked('newer@gmail.com', 'BACK1', 179);
