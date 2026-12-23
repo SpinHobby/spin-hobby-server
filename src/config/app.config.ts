@@ -64,8 +64,11 @@ export const trustProxyHops = () => {
   return Number.isInteger(hops) && hops >= 0 ? hops : fallback;
 };
 
-/** The interactive API docs (Swagger UI at /docs) are for developers: on locally and on staging, never in production. */
-export const apiDocsEnabled = () => !isProduction() || isStaging();
+/**
+ * Whether the interactive API docs (Swagger UI at /docs) are served. They are for developers: always on locally, on staging only while
+ * `API_DOCS=on` (anyone with the address can read them there), and never on the live site, whatever API_DOCS says.
+ */
+export const apiDocsEnabled = () => (isStaging() ? env('API_DOCS') === 'on' : !isProduction());
 
 /** The staging storefront and Netlify deploy previews, allowed whenever APP_ENV=staging. */
 const STAGING_ORIGINS = [
