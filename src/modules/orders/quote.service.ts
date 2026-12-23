@@ -105,7 +105,8 @@ export interface Quote {
   /**
    * POST /cart/quote (and the quote POST /checkout/intent refuses with, for a payment recorded after the fact) for a proven buyer whose
    * own checkout for these items or this code had a charge that was asked for and has just been settled (ownSettled): which order,
-   * whether it was paid, and what it bought, so the open checkout can say so instead of "sold out" or "used up". Null otherwise, and always null while a charge of theirs is still being checked (paymentChecking).
+   * whether it was paid, and what it bought, so the open checkout can say so instead of "sold out" or "used up". Null otherwise, and
+   * always null while a charge of theirs is still being checked (paymentChecking).
    */
   paymentSettled: SettledPayment | null;
 }

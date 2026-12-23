@@ -171,8 +171,9 @@ const definitelyRefused = (error: unknown) => {
  * Restocking happens at most once per order (orders.restocked_at) and mirrors what a paid web order took: hand-entered products get
  * back the units it really took from our own stock (none for a unit already gone when the payment arrived, and none that another paid
  * order is still waiting for: that order gets it, short-stock.ts), and Square-stocked products paid through Square (whose Square order
- * took them off Square's count) get their units added back in Square, the way a cancelled eBay sale's are; Square's webhook then brings our snapshot up to date as it does after a sale. A
- * PayPal or test order never touched Square's count, so it gets nothing there.
+ * took them off Square's count) get their units added back in Square, the way a cancelled eBay sale's are; Square's webhook then
+ * brings our snapshot up to date as it does after a sale. A PayPal or test order never touched Square's count, so it gets nothing
+ * there.
  */
 @Injectable()
 export class OrderRefundsService {
