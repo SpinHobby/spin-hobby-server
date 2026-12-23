@@ -292,6 +292,9 @@ describe('a retry after a charge that never reached Square', () => {
       const res = await pay(id).expect(504); // the same status as "couldn't confirm your payment in time"
       expect(res.body.code).toBe('PAYMENT_UNCONFIRMED');
       expect(res.body.error).toContain("Please don't pay again yet");
+      // the wait can last until a person cancels the order, so no time is promised (orders/unsure-charge.ts)
+      expect(res.body.error).toContain('it can take longer');
+      expect(res.body.error).not.toContain('within a few minutes');
       expect(mock.charges()).toHaveLength(0);
     } finally {
       mock.restore();
@@ -803,7 +806,9 @@ describe('the discount code count check', () => {
     expect(driftLine(drift)).not.toContain('DRIFT-EDGE');
     const report = (await health()).checks.discountCodes;
     expect(report).toMatchObject({ ok: false, differing: 1 });
-    expect(report.warning).toContain('1 discount code count');
+    expect(report.warning).toContain(
+      '1 discount code counts a different number of uses than the orders that hold it.',
+    );
     expect(JSON.stringify(report)).not.toContain('DRIFT-EDGE'); // /health is public
     expect(await usesOf('DRIFT-EDGE')).toBe(2); // read only
   });

@@ -173,8 +173,8 @@ const OWN_ORDER_ABOUT = `(exists (select 1 from public.order_items oi
 /**
  * The buyer's own checkouts (by account $1 or the tab's token hash $2) whose charge is unsure (CHARGE_UNSURE, unsure-charge.ts: asked
  * for, with no definite answer yet, however long ago the checkout began) that this quote is about (OWN_ORDER_ABOUT). Their money may
- * still arrive (a Square 5xx, 409 or 429, a timeout): payment recovery settles them, and the buyer must not be charged a second time
- * meanwhile (OrdersService.createFromQuote refuses a new checkout for them).
+ * still arrive (a Square 5xx, 409 or 429, a timeout): the payment check settles them, or staff cancel them, and the buyer must not be
+ * charged a second time meanwhile (OrdersService.createFromQuote refuses a new checkout for them).
  */
 const OWN_CHARGING = `select o.id from public.orders o
     where ${CHARGE_UNSURE}
@@ -462,7 +462,8 @@ export class QuoteService {
         : [];
     // The asker's own checkout whose charge may still go through (a Square 5xx, 409 or 429): its unit and its claimed use of the code
     // are theirs, so they are not told it sold or was used up, but that it is still being checked (`paymentChecking`). Nothing is
-    // freed by this: the order keeps its hold for everyone else, and a new checkout is refused until payment recovery settles it.
+    // freed by this: the order keeps its hold for everyone else, past the hold window too, and a new checkout is refused, until the
+    // provider gives a definite answer or staff cancel the order (unsure-charge.ts).
     const charging =
       options.owner && !options.releasing
         ? await this.ownCharging(options.owner, { variationIds: ids, code: typedCode }, tx)

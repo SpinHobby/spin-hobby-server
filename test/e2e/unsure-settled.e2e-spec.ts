@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { OrdersService } from '../../src/modules/orders/orders.service.js';
 import { PaymentRecoveryService } from '../../src/modules/payments/payment-recovery.service.js';
 import { mockFetch, seedProduct, signUp } from '../support/harness.js';
@@ -32,19 +32,26 @@ const oneOff = async () => {
   });
   return { variationId: `${id}_V`, name: `Unsure settled ${id}` };
 };
-type Who = { email?: string; auth?: string; code?: string; holdToken?: string };
-const cart = (variationId: string, code?: string) => ({
+type Who = {
+  email?: string;
+  auth?: string;
+  code?: string;
+  holdToken?: string;
+  pickup?: boolean;
+};
+const cart = (variationId: string, { code, pickup }: Who) => ({
   items: [{ variationId, quantity: 1 }],
   shippingMethod: 'standard',
   country: 'CA',
   province: 'AB',
   ...(code ? { discountCode: code } : {}),
+  ...(pickup ? { delivery: 'pickup' } : {}),
 });
 const quote = (variationId: string, who: Who = {}) => {
   const req = http.post('/cart/quote');
   if (who.auth) req.set('Authorization', who.auth);
   return req.send({
-    ...cart(variationId, who.code),
+    ...cart(variationId, who),
     ...(who.holdToken ? { holdToken: who.holdToken } : {}),
   });
 };
@@ -52,10 +59,11 @@ const intent = (variationId: string, who: Who = {}) => {
   const req = http.post('/checkout/intent');
   if (who.auth) req.set('Authorization', who.auth);
   return req.send({
-    quote: cart(variationId, who.code),
+    quote: cart(variationId, who),
     email: who.email ?? 'guest@example.com',
     billing: address,
-    shipping: address,
+    // a pickup order needs a phone number to reach whoever collects it
+    shipping: who.pickup ? { ...address, phone: '+1 403-555-0100' } : address,
     ...(who.holdToken ? { holdToken: who.holdToken } : {}),
   });
 };
@@ -276,6 +284,102 @@ describe('an unsure charge past the hold, as its own buyer and everyone else see
     const again = (await intent(item, proof).expect(200)).body;
     expect(again.orderId).toBeGreaterThan(first.orderId);
   });
+});
+
+describe("a signed-in buyer's payment that did not go through", () => {
+  it('is told by their account alone: the unit and the code are theirs to pay for, and nobody else hears of it', async () => {
+    const buyer = await signUp(pglite, `account-unpaid-${unique()}@example.com`);
+    const rival = await signUp(pglite, `account-unpaid-rival-${unique()}@example.com`);
+    const code = 'ACCOUNT-UNPAID';
+    await addCode(code, 1);
+    const { variationId: item } = await oneOff();
+    const proof: Who = { auth: buyer.auth, code }; // no token: another tab, or another device
+    const first = await unsureCharge(item, proof);
+    await pastTheHold(first.orderId);
+    expect(await orders.expireStale()).toBe(0);
+    const checking = (await quote(item, proof).expect(200)).body;
+    expect(checking.paymentChecking).toContain("Please don't pay again yet");
+    expect(checking.paymentSettled).toBeNull();
+
+    expect((await paymentCheck(first.orderId, false)).released).toBe(1);
+    expect(await status(first.orderId)).toBe('cancelled');
+    const mine = (await quote(item, proof).expect(200)).body;
+    expect(mine.paymentChecking).toBeNull();
+    expect(mine.paymentSettled).toEqual({
+      orderId: first.orderId,
+      paid: false,
+      status: 'cancelled',
+      items: [{ variationId: item, quantity: 1 }],
+    });
+    expect(mine.warnings).toEqual([]);
+    expect(mine.discount).toMatchObject({ code });
+    noHash(mine);
+    for (const other of strangers(rival, code))
+      expect((await quote(item, other).expect(200)).body.paymentSettled).toBeNull();
+    const again = (await intent(item, proof).expect(200)).body;
+    expect(again.orderId).toBeGreaterThan(first.orderId);
+  });
+});
+
+describe('a pickup order whose charge is unsure', () => {
+  const saved = {
+    LOCAL_PICKUP: process.env.LOCAL_PICKUP,
+    LOCAL_PICKUP_INSTRUCTIONS: process.env.LOCAL_PICKUP_INSTRUCTIONS,
+  };
+  beforeEach(() => {
+    process.env.LOCAL_PICKUP = 'on';
+    process.env.LOCAL_PICKUP_INSTRUCTIONS = 'Weekdays 4-7 pm. Bring your order number.';
+  });
+  afterEach(() => {
+    for (const [key, value] of Object.entries(saved))
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+  });
+  const deliveryOf = async (id: number) =>
+    (
+      await pglite.query<any>(
+        'select delivery_method, shipping_cents from public.orders where id = $1',
+        [id],
+      )
+    ).rows[0];
+
+  for (const paid of [true, false])
+    it(`is still being checked past the hold, then ${paid ? 'went through' : "didn't go through"}, and stays a pickup order`, async () => {
+      const code = `PICKUP-${paid ? 'PAID' : 'UNPAID'}`;
+      await addCode(code, 1);
+      const { variationId: item, name } = await oneOff();
+      const first = await unsureCharge(item, { code, pickup: true });
+      const proof: Who = { code, pickup: true, holdToken: first.holdToken };
+      await pastTheHold(first.orderId);
+      expect(await orders.expireStale()).toBe(0);
+      const checking = (await quote(item, proof).expect(200)).body;
+      expect(checking.delivery).toBe('pickup');
+      expect(checking.paymentChecking).toContain("Please don't pay again yet");
+      expect(checking.paymentSettled).toBeNull();
+      expect((await intent(item, proof).expect(504)).body.code).toBe('PAYMENT_UNCONFIRMED');
+
+      expect(await paymentCheck(first.orderId, paid)).toMatchObject(
+        paid ? { recovered: 1 } : { released: 1 },
+      );
+      expect(await status(first.orderId)).toBe(paid ? 'paid' : 'cancelled');
+      expect(await deliveryOf(first.orderId)).toEqual({
+        delivery_method: 'pickup',
+        shipping_cents: 0,
+      });
+      const mine = (await quote(item, proof).expect(200)).body;
+      expect(mine.delivery).toBe('pickup');
+      expect(mine.paymentChecking).toBeNull();
+      expect(mine.paymentSettled).toMatchObject({ orderId: first.orderId, paid });
+      expect(mine.warnings.map((w: any) => w.message)).toEqual(
+        paid ? [`You bought ${name}: it's in your order #${first.orderId}.`] : [],
+      );
+      if (paid) return;
+      // the unit and the code are theirs again, and the next checkout is a pickup order too
+      expect(mine.discount).toMatchObject({ code });
+      const again = (await intent(item, proof).expect(200)).body;
+      expect(again.orderId).toBeGreaterThan(first.orderId);
+      expect((await deliveryOf(again.orderId)).delivery_method).toBe('pickup');
+    });
 });
 
 describe('a reusable public code on an unsure order', () => {

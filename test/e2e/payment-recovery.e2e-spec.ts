@@ -134,6 +134,9 @@ const lostSquareCharge = async (variationId: string) => {
     const { orderId } = (await intent(variationId)).body;
     const res = await pay(orderId).expect(504);
     expect(res.body.code).toBe('PAYMENT_UNCONFIRMED');
+    // the wait can last until a person cancels the order, so no time is promised (orders/unsure-charge.ts)
+    expect(res.body.error).toContain('it can take longer');
+    expect(res.body.error).not.toContain('within a few minutes');
     return orderId as number;
   } finally {
     mock.restore();

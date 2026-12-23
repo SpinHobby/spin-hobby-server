@@ -68,7 +68,7 @@ const toReport = (drift: CodeUseDrift[]): CodeUsesReport => ({
   differing: drift.length,
   ...(drift.length
     ? {
-        warning: `${drift.length} discount code${drift.length === 1 ? '' : 's'} count a different number of uses than the orders that hold them. The server log lists each by its id and first characters (search for "Discount code uses"). Nothing was changed.`,
+        warning: `${drift.length} ${drift.length === 1 ? 'discount code counts a different number of uses than the orders that hold it' : 'discount codes count a different number of uses than the orders that hold them'}. The server log lists each by its id and first characters (search for "Discount code uses"). Nothing was changed.`,
       }
     : {}),
 });
