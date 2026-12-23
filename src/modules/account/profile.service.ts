@@ -3,7 +3,8 @@ import { Db, type Queryable } from '../../database/db.service.js';
 import { EmailService } from '../../integrations/email/email.service.js';
 import type { ProfileDto, SaveAddressDto, SavedAddress } from './dto/profile.dto.js';
 
-interface AddressRow {
+/** The columns of a saved address (`public.customer_addresses`) the shopper sees. */
+export interface AddressRow {
   first_name: string;
   last_name: string;
   address1: string;
@@ -14,6 +15,25 @@ interface AddressRow {
   country: 'CA' | 'US';
   phone: string | null;
 }
+
+/** A saved address as the website receives it. */
+export const publicAddress = (a: AddressRow) => ({
+  firstName: a.first_name,
+  lastName: a.last_name,
+  address1: a.address1,
+  address2: a.address2,
+  city: a.city,
+  province: a.province,
+  postalCode: a.postal_code,
+  country: a.country,
+  phone: a.phone,
+});
+
+/**
+ * Held until the end of the transaction by everything that changes a customer's addresses, so that two changes at once cannot
+ * both make a default address (the database allows one per person and would refuse the second).
+ */
+export const LOCK_CUSTOMER = 'select id from public.profiles where id = $1 for update';
 
 /** A customer's own name, phone and saved shipping address, and whether they have been through the welcome step. */
 @Injectable()
@@ -144,18 +164,7 @@ export class ProfileService {
       [userId],
       tx,
     );
-    if (!a) return null;
-    return {
-      firstName: a.first_name,
-      lastName: a.last_name,
-      address1: a.address1,
-      address2: a.address2,
-      city: a.city,
-      province: a.province,
-      postalCode: a.postal_code,
-      country: a.country,
-      phone: a.phone,
-    };
+    return a && publicAddress(a);
   }
 
   /** What checkout fills in for a signed-in customer: their saved address, and their own name and phone (for when no address is saved). */
@@ -193,6 +202,7 @@ export class ProfileService {
       dto.phone ?? null,
     ];
     await this.db.transaction(async (tx) => {
+      await this.db.exec(LOCK_CUSTOMER, [userId], tx);
       const updated = await this.db.many(
         `update public.customer_addresses
             set first_name = $2, last_name = $3, address1 = $4, address2 = $5, city = $6, province = $7,

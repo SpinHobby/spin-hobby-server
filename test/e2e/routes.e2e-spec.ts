@@ -48,6 +48,7 @@ function listRoutes(app: INestApplication): string[] {
 }
 
 const EXPECTED: string[] = [
+  'DELETE /account/addresses/:id [user]',
   'DELETE /account/rewards/links/:app [user]',
   'DELETE /admin/audit/receipts/readers/:id [owner]',
   'DELETE /admin/booth-photos/:id [staff]',
@@ -70,6 +71,7 @@ const EXPECTED: string[] = [
   'DELETE /gleamshelf/updates/keys/:id [public]',
   'DELETE /wishlist/:itemId [user]',
   'GET /account/address [user]',
+  'GET /account/addresses [user]',
   'GET /account/rewards [user]',
   'GET /account/rewards/balance [user]',
   'GET /admin/accounts [owner]',
@@ -223,6 +225,7 @@ const EXPECTED: string[] = [
   'PATCH /admin/products/:id/catalog [staff]',
   'PATCH /admin/rewards/apps/:slug [owner]',
   'PATCH /admin/sales/:id [staff]',
+  'POST /account/addresses [user]',
   'POST /account/rewards/link-code [user] limit 10/60s',
   'POST /account/rewards/redeem [user] limit 10/60s',
   'POST /admin/audit/receipts/:id/accept-file [bookkeeper]',
@@ -391,6 +394,8 @@ const EXPECTED: string[] = [
   'POST /win-back/stop [public] limit 20/60s',
   'POST /wishlist [user]',
   'PUT /account/address [user]',
+  'PUT /account/addresses/:id [user]',
+  'PUT /account/addresses/:id/default [user]',
   'PUT /account/profile [user]',
   'PUT /admin/accounts/:id/restriction [owner]',
   'PUT /admin/accounts/:id/role [owner]',
