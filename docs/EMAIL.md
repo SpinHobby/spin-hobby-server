@@ -177,7 +177,7 @@ With `RESTOCK_EMAILS=on` it also goes out by itself (`restock-news.service.ts`, 
 
 - Only when the item can be bought: on the shop, with a price and a photo, a counted unit in stock that no open checkout holds. Never
   for a hidden, closed, sold-out or pre-order product.
-- At most one round of emails per product an hour, counting a staff press, and at most 20 emails a round in all, longest waiting first.
+- At most one round of emails per product an hour, counting a staff press, and at most 20 emails tried a round in all, longest waiting first.
   The hour is read from the alerts' own `notified_at`, so it survives a restart; an alert that is asked for again loses that time.
 - It never queues: at 80% of Resend's limit, or when Resend answers "wait" (429), the round stops and the alerts keep waiting.
   A staff press still queues, as before.

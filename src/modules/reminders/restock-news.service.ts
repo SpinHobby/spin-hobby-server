@@ -11,7 +11,7 @@ import { QuoteService } from '../orders/quote.service.js';
 const ALERT_LASTS_DAYS = 180;
 /** At most one round of emails per product in this many minutes, for a stock count that goes up and down. */
 const PRODUCT_PAUSE_MINUTES = 60;
-/** At most this many emails in one round, so turning it on cannot use up the day's emails. */
+/** At most this many emails tried in one round, so turning it on cannot use up the day's emails, nor an outage call Resend for every alert. */
 const PER_ROUND = 20;
 
 /** Variations with a counted unit, of products a shopper can buy now (never hidden, closed, sold out or still a pre-order). */
@@ -119,10 +119,12 @@ export class RestockNewsService {
     if (this.off()) return 0;
     const due = await this.due(now);
     const held = await this.quotes.held([...new Set(due.map((a) => a.alert_variation_id))]);
+    let tried = 0;
     let sent = 0;
     for (const alert of due) {
-      if (sent >= PER_ROUND || (await this.email.willQueue('news'))) break;
+      if (tried >= PER_ROUND || (await this.email.willQueue('news'))) break;
       if (alert.quantity <= (held.get(alert.alert_variation_id) ?? 0)) continue;
+      tried++;
       const result = await this.sendOne(
         { id: alert.alert_id, email: alert.email, asked_at: alert.asked_at },
         alert.name,
