@@ -222,10 +222,13 @@ The website's "Get the app" form posts here. Nothing is emailed from this server
 | --- | --- | --- |
 | `POST /gleamshelf/signups` | anyone (5 an hour per address) | `{ email, shopName, sells, computer: 'mac' \| 'windows' \| 'both', news?: boolean, lang?: 'en' \| 'ja' }` → `{ saved: true }`, the same answer with or without news |
 | `GET /gleamshelf/signups` | owner | newest first: the shop's details, `news`, and with news the words of the news box the person ticked, in the form's language (`SIGNUP_CONSENT` in `dto/usage.dto.ts`), and when |
+| `POST /gleamshelf/signups/:id/stop-news` | owner | for someone who wrote in to stop news: `news` false and the consent words cleared, the rest of the row kept → `{ stopped: true }`; 404 for an unknown id |
+| `DELETE /gleamshelf/signups/:id` | owner | for someone who wrote in to be deleted: the row is gone for good → `{ deleted: true }`; 404 for an unknown id |
 
 Asking for the download never needs agreeing to news (the owner's decision): `news` is its own box, not pre-ticked, false when left out.
 A sign-up without news is kept with `news` false and no consent words; with news, the words of the box are kept. One row per email address
-(lowercased): signing up again replaces the shop's details, the news choice and the time. Tables: `gleamshelf_usage_reports`,
+(lowercased): signing up again replaces the shop's details, the news choice and the time. Nothing deletes a sign-up on a schedule: the owner stops
+news for one or deletes it when the person asks (the admin's dashboard, Gleamshelf sign-ups). Tables: `gleamshelf_usage_reports`,
 `gleamshelf_signups` (migrations `20261204150000_gleamshelf_usage.sql` and `20261205100000_gleamshelf_signup_news.sql`), readable only by
 the service role.
 
