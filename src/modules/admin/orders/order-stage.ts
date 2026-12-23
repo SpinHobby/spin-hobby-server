@@ -150,6 +150,15 @@ export function orderStage(order: StageOrder, facts: StageFacts = {}): StageAnsw
   };
 }
 
+/**
+ * The stage and its label alone, for a list that shows an order's status and offers no actions (Admin > Audit, an account's activity).
+ * It needs only `status`, `total_cents`, `delivery_method` and the facts (STAGE_FACTS_AS_JSON).
+ */
+export function withStageLabel<T extends StageOrder & StageFacts>(order: T) {
+  const { stage, label } = orderStage(order, order);
+  return { ...order, stage, stage_label: label };
+}
+
 /** The stage fields the admin's order answers carry (added to each order as it was read; nothing renamed). */
 export function withStage<T extends StageOrder & StageFacts>(order: T) {
   const { stage, label, partlyRefunded, actions } = orderStage(order, order);

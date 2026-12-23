@@ -115,6 +115,39 @@ describe('admin audit', () => {
     expect(empty.totals).toMatchObject({ orders: 0, grossCents: 0, refunds: 0 });
   });
 
+  it('names the stage of each order as the Orders list does, beside the raw status the CSV holds', async () => {
+    const { rows } = await pglite.query<{ id: number }>(
+      'select id from public.orders where paid_at is not null order by id',
+    );
+    const [cancelled, refunded] = rows.map((o) => o.id);
+    await pglite.query("update public.orders set status = 'refunded' where id = any($1::int[])", [
+      [cancelled, refunded],
+    ]);
+    // Cancel order on a paid order is a refund whose event says it was the cancel's
+    await pglite.query(
+      `insert into public.order_events (order_id, event_type, data)
+       values ($1, 'refunded', '{"amount_cents": 100, "refund": 1, "cancel": true}'), ($2, 'refunded', '{"amount_cents": 100, "refund": 1}')`,
+      [cancelled, refunded],
+    );
+    const { orders } = (
+      await http
+        .get(`/admin/audit/sales?from=${shopDay(-1)}&to=${shopDay(1)}`)
+        .set('Authorization', owner.auth)
+        .expect(200)
+    ).body;
+    const reported = (id: number) => orders.find((o: any) => o.id === id);
+    expect(reported(cancelled)).toMatchObject({
+      status: 'refunded',
+      stage: 'cancelled',
+      stage_label: 'Cancelled',
+    });
+    expect(reported(refunded)).toMatchObject({
+      status: 'refunded',
+      stage: 'refunded',
+      stage_label: 'Refunded',
+    });
+  });
+
   it('checks the period', async () => {
     const get = (q: string) => http.get(`/admin/audit/sales?${q}`).set('Authorization', owner.auth);
     await get('from=yesterday&to=2026-10-01').expect(400);
