@@ -1,6 +1,6 @@
 import { AppError } from '../../../../common/errors.js';
 import { type MomentEdge, shopMomentIso } from '../../../../common/shop-moment.js';
-import { Provided, Rule } from '../../../../common/validation/decorators.js';
+import { Flag, Provided, Rule } from '../../../../common/validation/decorators.js';
 import { optionalString, stringValue } from '../../../../common/validation/rules.js';
 
 const date =
@@ -51,6 +51,10 @@ export class CreateDiscountDto {
   @Rule(wholeOrNull('maxUses', 1_000_000))
   maxUses: number | null = null;
 
+  /** Each customer (same email or same account) may use it on one paid order only. */
+  @Flag('oncePerCustomer')
+  oncePerCustomer = false;
+
   /** For staff only: where the code was given out. */
   @Rule((v) => optionalString(v, 200))
   note: string | null = null;
@@ -71,6 +75,10 @@ export class UpdateDiscountDto {
   @Provided()
   @Rule(wholeOrNull('maxUses', 1_000_000))
   maxUses?: number | null;
+
+  @Provided()
+  @Flag('oncePerCustomer')
+  oncePerCustomer?: boolean;
 
   @Provided()
   @Rule((v) => optionalString(v, 200))

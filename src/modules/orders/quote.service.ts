@@ -41,6 +41,8 @@ export interface QuoteInput {
   shippingOption?: string | null;
   /** The signed-in buyer (set by the server, never by the browser): some products are only for customers with enough points. */
   userId?: string | null;
+  /** The buyer's email (lower-case), when known: a code may be for one use per customer. */
+  email?: string | null;
   /** `pickup`: collected in Calgary (free, Alberta tax, no courier); `ship` when left out. See delivery.ts. */
   delivery?: DeliveryMethod;
 }
@@ -160,15 +162,16 @@ const OWN_RELEASABLE = `select o.id from public.orders o
 /**
  * Which of the buyer's own orders (as `o`) a quote of these variations ($3) and this code ($4) is about, for both the "still being
  * checked" answer (OWN_CHARGING) and the "it went through / it didn't" one (OWN_SETTLED), so the two can never disagree: the order holds
- * one of these variations, or used this code when the code is limited in uses (its one use is what the order took or gave back). A
- * reusable public code is no reason to tie a different cart to the order: the buyer may check that cart out meanwhile, and is never told
- * that it was paid. (While an order's charge is unsure, beginCapture has claimed the use of any code it has, so no `code_claimed` test is
- * needed here; a cancelled order no longer carries one.)
+ * one of these variations, or used this code when the code is limited in uses or to one per customer (its use is what the order took or
+ * gave back). A reusable public code is no reason to tie a different cart to the order: the buyer may check that cart out meanwhile, and
+ * is never told that it was paid. (While an order's charge is unsure, beginCapture has claimed the use of any code it has, so no
+ * `code_claimed` test is needed here; a cancelled order no longer carries one.)
  */
 const OWN_ORDER_ABOUT = `(exists (select 1 from public.order_items oi
                   where oi.order_id = o.id and oi.square_variation_id = any($3::text[]))
        or (o.discount_code = $4::text
-           and exists (select 1 from public.discount_codes d where d.code = o.discount_code and d.max_uses is not null)))`;
+           and exists (select 1 from public.discount_codes d
+                        where d.code = o.discount_code and (d.max_uses is not null or d.once_per_customer))))`;
 
 /**
  * The buyer's own checkouts (by account $1 or the tab's token hash $2) whose charge is unsure (CHARGE_UNSURE, unsure-charge.ts: asked
@@ -517,7 +520,14 @@ export class QuoteService {
     const extraUses = (options.openCodeUses ?? 0) - ownClaims;
     const counted =
       rule && extraUses ? { ...rule, uses: Math.max(0, Number(rule.uses) + extraUses) } : rule;
-    const applied = typed ? applyDiscount(counted, subtotal) : null;
+    const usedByBuyer =
+      !!rule?.once_per_customer &&
+      (await this.discounts.usedBy(
+        rule.code,
+        { email: input.email ?? null, userId: input.userId ?? null },
+        tx,
+      ));
+    const applied = typed ? applyDiscount(counted, subtotal, { usedByBuyer }) : null;
     const discount =
       rule && applied && !applied.message ? { code: rule.code, label: discountLabel(rule) } : null;
     const discountCents = discount ? applied!.cents : 0;
