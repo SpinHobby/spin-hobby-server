@@ -162,10 +162,40 @@ The website's footer has a small sign-up (behind its `emailSignup` flag). It is 
   `on`; off, asking to join is refused (503) and the website hides the form, while confirming, unsubscribing and the owner's view keep
   working. Set `SHOP_MAILING_ADDRESS` before switching it on.
 
-Nothing sends to the list yet: there is no broadcast. A later "send to the list" must use `listFooter`, send only to `confirmed`
-rows, and fit Resend's plan (100 a day and 3,000 a month on the free plan, shared with order emails), so a list of more than a few
-dozen needs a paid plan or Resend's Broadcasts/Audiences, sent in batches. The one-click `POST /mailing-list/stop` allows 120 a
-minute per sender (Gmail and Yahoo post them from a few servers); check that still holds for the list's size before a first send.
+## Send news (the owner's emails to the list)
+
+Admin > Send news (`src/modules/broadcasts/`, tables `broadcasts` and `broadcast_recipients`) sends an email the owner writes to the
+confirmed email list. **It is off unless `EMAIL_BROADCASTS=on` and `SHOP_MAILING_ADDRESS` is set**, on every server; the start-up log
+says which. Off, drafts and previews still work and every send is refused with the reason.
+
+1. **Write**: a subject, plain text (a blank line starts a paragraph; HTML is escaped) and up to 12 products. Only what can be bought
+   (in stock or open for pre-order) is shown, at the price of the moment, so an item that sells is left out of the emails still to go.
+2. **Preview** (`GET /admin/broadcasts/:id/preview`): the whole email as it goes out, `listFooter` included.
+3. **Test**: the same email to the signed-in owner, with `[Test]` in the subject. Its unsubscribe link belongs to nobody. The list
+   cannot get a version that was not tested: any change asks for a new test.
+4. **Send**: the owner confirms the number of people, and the request carries it. If the list has changed since, it is refused with the
+   new number.
+
+Who gets it: `confirmed` rows whose address is not in `marketing_stops`, taken at step 4 and checked again just before each email. As
+nothing clears `marketing_stops`, someone who once pressed a stop link and later joined the list again gets none; the screen says how
+many there are.
+
+How it goes out: a round every minute, at most 50 emails, half a second apart (Resend takes only a few a second from the whole
+account). They count as news, so they stop at 80% of the daily and monthly limits and order emails and sign-in codes keep the rest;
+restock alerts and reminders share those 80%, so a long broadcast can hold them back too. The people left wait in
+`broadcast_recipients`, not in `email_queue`, whose emails go out later without the checks above. On the free plan (100 a day) a list
+of 300 takes about four days: a longer list needs a paid plan and higher `RESEND_DAILY_LIMIT` and `RESEND_MONTHLY_LIMIT`.
+
+- **Never twice.** One row per person and broadcast, claimed before its email is sent. An email the mail provider refused, or did not
+  answer about, is recorded as `failed` and not tried again; one a server was sending when it stopped is recorded the same way ten
+  minutes later. Three failures in a row stop the broadcast, so an outage does not use up the list.
+- **Stop** keeps back everyone still waiting; sending it again asks for the remaining number and carries on with them.
+- **The record**: `GET /admin/broadcasts/:id/recipients.csv` lists each address with `sent` and when, `skipped` or `failed` and why.
+  A broadcast that has started cannot be edited or deleted.
+- The one-click `POST /mailing-list/stop` allows 120 a minute per sender (Gmail and Yahoo post them from a few servers), above the 50
+  a minute that go out.
+
+To try it on your computer: `EMAIL_BROADCASTS=on SHOP_MAILING_ADDRESS="1 Example St, Calgary" npm run dev:local`, with Mailpit running.
 
 ## Asking for a review
 

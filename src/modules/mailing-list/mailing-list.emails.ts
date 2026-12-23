@@ -14,7 +14,7 @@ export const stopUrl = (stopToken: string) => `${api()}/mailing-list/stop?token=
  * Every email to the list ends with this: why they get it, a one-click unsubscribe link and who sent it (Canada's anti-spam law). The
  * link is on the API (`/mailing-list/stop`), so the mail app's own Unsubscribe button works too (`unsubscribeHeaders`); opened in a
  * browser it shows a small page on the API that asks first, which works even when the website is down or its sign-up is switched
- * off. A later broadcast email must end with this too.
+ * off. The owner's news emails end with this too (src/modules/broadcasts).
  */
 export const listFooter = (stopToken: string, why: string) =>
   `<p style="font-size:12px">${why} <a href="${escape(stopUrl(stopToken))}">Unsubscribe</a>. ${senderLine()}</p>`;

@@ -47,8 +47,8 @@ const preheaderOf = (html: string) =>
     .trim()
     .slice(0, 120);
 const site = () => storefrontUrl().replace(/\/$/, '');
-/** Plain text from the owner or a buyer (pickup instructions, a gift note), escaped, its line breaks kept. */
-const multiline = (text: string) => escape(text).replace(/\n/g, '<br>');
+/** Plain text from the owner or a buyer (pickup instructions, a gift note, news), escaped, its line breaks kept. */
+export const multiline = (text: string) => escape(text).replace(/\n/g, '<br>');
 /** The owner's pickup instructions as a boxed paragraph (nothing when there are none). */
 const pickupBox = (instructions: string | null | undefined) =>
   instructions
@@ -109,7 +109,7 @@ const productUrl = (p: StorefrontProductRow) => {
  * One product as an email row: picture, name (linked) and price. The price is the one the shop shows right now (shownPrice, the call
  * that prices the catalog and the product page), so a restock alert or a cart reminder sent during a sale quotes the sale price.
  */
-const productRow = (p: StorefrontProductRow, quantity?: number) =>
+export const productRow = (p: StorefrontProductRow, quantity?: number) =>
   `<tr><td style="padding:6px 12px 6px 0">${p.images?.[0] ? `<img src="${escape(p.images[0])}" alt="" width="64" height="64" style="object-fit:contain">` : ''}</td>` +
   `<td style="padding:6px 0"><a href="${escape(productUrl(p))}">${escape(p.name)}</a>${quantity && quantity > 1 ? ` × ${quantity}` : ''}<br>${money(shownPrice(p).priceCents)} ${escape(p.currency || 'CAD')}</td></tr>`;
 /** Every email a shopper opted in to says who sent it and why (Canada's anti-spam law). */
@@ -218,17 +218,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const transport = mailTransport();
     if (transport === 'off')
       throw new AppError('Email is not configured (RESEND_API_KEY, FROM_EMAIL).', 503);
-    // the last pass of tagging: links the template tagged keep their medium; the logo, the footer and any untagged link get one too
-    const page = tagEmailLinks(
-      emailLayout({
-        body: html,
-        preheader: preheaderOf(html),
-        site: site(),
-        supportEmail: supportEmail(),
-      }),
-      site(),
-      layoutMedium(html, kind),
-    );
+    const page = this.page(html, kind);
     if (transport === 'mailpit')
       return (await this.toMailpit(to, subject, page)) ? 'sent' : 'failed';
     if (!mayEmail(to)) {
@@ -256,6 +246,31 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       return 'queued';
     }
     return 'failed';
+  }
+
+  /** The whole email around a body, as it is sent: the shop's frame, with every link to the website tagged. */
+  page(html: string, kind: EmailKind) {
+    // the last pass of tagging: links the template tagged keep their medium; the logo, the footer and any untagged link get one too
+    return tagEmailLinks(
+      emailLayout({
+        body: html,
+        preheader: preheaderOf(html),
+        site: site(),
+        supportEmail: supportEmail(),
+      }),
+      site(),
+      layoutMedium(html, kind),
+    );
+  }
+
+  /** Would real email to this address be held back (`mayEmail`)? The local inbox takes every address. */
+  heldBack(to: string) {
+    return this.limited && !mayEmail(to);
+  }
+
+  /** Whether Resend's limits apply here (not to the local inbox). */
+  get limited() {
+    return mailTransport() === 'resend';
   }
 
   /** Would an email of this kind wait in the queue right now (Resend's limit reached)? */
