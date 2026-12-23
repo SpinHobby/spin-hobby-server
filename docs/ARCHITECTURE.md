@@ -244,8 +244,10 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   an order is paid.
 - When a shopper starts checkout, their items are **held** for `ORDER_HOLD_MINUTES` (30). Available
   stock everywhere is `stock − holds`, so two people can't buy the last one.
-- A background job cancels unpaid orders after the hold ends. A payment arriving for an expired
-  order is refused (`ORDER_EXPIRED`) *before* any card is charged.
+- A background job cancels unpaid orders after the hold ends, except one whose charge is unsure (asked for, with no
+  definite answer yet): that one keeps its items and its code use held, with no time limit, until the provider answers
+  or staff cancel it (`orders/unsure-charge.ts`). A payment arriving for an expired order is refused (`ORDER_EXPIRED`)
+  *before* any card is charged.
 - **Stock is re-checked before every charge**, however young the order (`OrdersService.assertCapturable`): available is
   the stock snapshot minus everyone else's holds. A hold only keeps other online shoppers away; a unit sold at the
   counter lowers the snapshot (Square's inventory webhook) during the hold. If the order no longer fits, it is cancelled
@@ -282,13 +284,13 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   payment check does not look at an order the shop already cancelled), so staff cancel that order in Square's dashboard
   when the log says "could not cancel its Square order"; on shutdown the server waits up to 10 seconds for cancels
   still under way. It has only run against a stand-in for Square.
-- **The same signed-in buyer checking out again replaces their earlier unpaid checkout** when it shares an item or
-  carries the same code (the browser closed, a 3-D Secure step or the PayPal window abandoned, then the cart changed):
-  it is cancelled (`superseded`) inside the new checkout's transaction. Only orders with the same signed-in customer id
-  are replaced, never one whose charge was started. Guests are not recognised (an email address is not proof of who
-  someone is), so a guest's abandoned checkout still holds its items until the hold ends. The main case is a guest who
-  opens the PayPal window, closes it and then pays by card: they are told the item is sold out for up to 30 minutes.
-  Fixing that needs a checkout token the website sends back (a website change, not made yet).
+- **The same buyer checking out again replaces their earlier unpaid checkout** when it shares an item or carries the
+  same code (the browser closed, a 3-D Secure step or the PayPal window abandoned, then the cart changed): it is
+  cancelled (`superseded`) inside the new checkout's transaction. A signed-in buyer is known by their account, a guest
+  by the tab's `holdToken` (`orders/own-hold.ts`; an email address is not proof of who someone is). One whose charge was
+  started is never replaced: while that charge is unsure, a new checkout for its items or its limited code is refused
+  (`PAYMENT_UNCONFIRMED`). A guest without the token (another browser, or a closed tab) finds the items held until the
+  hold ends.
 - If Square's order call fails before the charge, the order is cancelled so the buyer can check out again, unless a
   charge for it was started meanwhile by another request for the same order (a double press).
 - **One payment key per order** (`spin-hobby-payment-{orderId}` for Square, `spin-hobby-capture-{orderId}` for PayPal)

@@ -23,9 +23,23 @@ describe('CodeUsesCheckService', () => {
     );
     const report = await check.report();
     expect(report).toMatchObject({ ok: false, differing: 1 });
-    expect(report.warning).toContain('1 discount code count');
+    expect(report.warning).toContain(
+      '1 discount code counts a different number of uses than the orders that hold it.',
+    );
     expect(report.warning).not.toContain('PTS-ABC');
     expect(await check.logDrift()).toEqual([{ id: 'c0de-1', code: 'PTS-ABC', stored: 2, held: 1 }]);
+  });
+
+  it('words the warning for several codes in the plural', async () => {
+    const check = new CodeUsesCheckService(
+      dbAnswering([
+        { id: 'c0de-1', code: 'PTS-ABC', stored: '2', held: '1' },
+        { id: 'c0de-2', code: 'PTS-DEF', stored: '0', held: '1' },
+      ]),
+    );
+    expect((await check.report()).warning).toContain(
+      '2 discount codes count a different number of uses than the orders that hold them.',
+    );
   });
 
   describe('on /health, polled every few seconds', () => {
