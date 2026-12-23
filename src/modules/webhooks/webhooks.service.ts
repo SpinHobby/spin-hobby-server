@@ -13,8 +13,9 @@ import type { ExternalJson } from '../../common/external-json.js';
 
 /**
  * Receives notifications from Square and PayPal. Every delivery is checked against the provider's signature,
- * and stored by its event id so a retried delivery is recognised and ignored. Both methods answer
- * `{ duplicate: true }` for an event they have already seen.
+ * and stored by its event id so a repeated delivery is recognised and ignored. Both methods answer
+ * `{ duplicate: true }` for an event they have already handled. A payment that could not be recorded is answered with an error, so the
+ * provider sends it again: for an order the payment check has let go, nothing else would tell the shop of it.
  */
 @Injectable()
 export class WebhooksService {
@@ -28,20 +29,33 @@ export class WebhooksService {
     private readonly recovery: PaymentRecoveryService,
   ) {}
 
-  /** Stores the event. Returns true when this event id was already stored (the provider retried). */
+  /**
+   * Stores the event. Returns true when this event id was already stored (the provider sent it again), except, with `untilHandled`, one
+   * whose handling never finished (markHandled): it failed, or the server restarted. Only for events that are safe to handle twice, also
+   * at the same moment.
+   */
   private async alreadySeen(
     id: string,
     provider: string,
     type: string,
     payload: unknown,
-    processed: boolean,
+    untilHandled: boolean,
   ) {
-    const inserted = await this.db.one<{ id: string }>(
-      `insert into public.webhook_events (id, provider, event_type, payload, processed_at)
-       values ($1, $2, $3, $4, ${processed ? 'now()' : 'null'}) on conflict (id) do nothing returning id`,
-      [id, provider, type, JSON.stringify(payload)],
+    const taken = await this.db.one<{ id: string }>(
+      `insert into public.webhook_events (id, provider, event_type, payload)
+       values ($1, $2, $3, $4)
+       on conflict (id) do update set event_type = excluded.event_type
+         where $5::boolean and public.webhook_events.processed_at is null
+       returning id`,
+      [id, provider, type, JSON.stringify(payload), untilHandled],
     );
-    return !inserted;
+    return !taken;
+  }
+
+  private markHandled(id: string) {
+    return this.db.exec('update public.webhook_events set processed_at = now() where id = $1', [
+      id,
+    ]);
   }
 
   /** Square: when stock counts change, copy the new absolute counts into our inventory snapshots. */
@@ -55,7 +69,9 @@ export class WebhooksService {
     if (!valid) throw new AppError('Invalid Square webhook signature.', 401);
     const event = JSON.parse(raw) as ExternalJson;
     const eventId = stringValue(event.event_id, 'event_id', 200);
-    if (await this.alreadySeen(eventId, 'square', event.type ?? 'unknown', event, false))
+    const aboutPayment = event.type === 'payment.created' || event.type === 'payment.updated';
+    // never a stock count twice: it is absolute, and a newer one may have been applied since
+    if (await this.alreadySeen(eventId, 'square', event.type ?? 'unknown', event, aboutPayment))
       return { duplicate: true };
 
     const counts = event.data?.object?.inventory_counts;
@@ -65,11 +81,9 @@ export class WebhooksService {
     // Something in the catalog changed in Square (an item added, edited, hidden or deleted): refresh soon.
     if (event.type === 'catalog.version.updated') this.squareSync.requestSync();
     // A completed payment whose own answer was lost (payment.updated needs adding to the subscription in Square Developer)
-    if (event.type === 'payment.created' || event.type === 'payment.updated')
+    if (aboutPayment)
       await this.paymentNews(() => this.recovery.fromSquareWebhook(event.data?.object?.payment));
-    await this.db.exec('update public.webhook_events set processed_at = now() where id = $1', [
-      eventId,
-    ]);
+    await this.markHandled(eventId);
     return { duplicate: false };
   }
 
@@ -116,18 +130,17 @@ export class WebhooksService {
     this.logger.log(`PayPal webhook ${event.event_type} stored`);
     if (event.event_type === 'PAYMENT.CAPTURE.COMPLETED')
       await this.paymentNews(() => this.recovery.fromPayPalWebhook(event.resource));
+    await this.markHandled(id);
     return { duplicate: false };
   }
 
-  /**
-   * A payment webhook is only a second way to learn of a payment: if recording it fails, the delivery is still accepted (a retry would
-   * be ignored as a duplicate anyway) and the scheduled payment check finds the payment.
-   */
+  /** Records the payment a webhook tells of. When that fails the delivery is refused, so the provider sends it again later. */
   private async paymentNews(record: () => Promise<boolean>) {
     try {
       await record();
     } catch (e) {
       this.logger.warn(`Recording a payment from a webhook failed: ${errorText(e)}`);
+      throw new AppError('This payment could not be recorded yet. Send it again later.', 503);
     }
   }
 }

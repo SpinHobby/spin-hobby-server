@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { OrdersService } from '../../src/modules/orders/orders.service.js';
 import { mockFetch, seedProduct, signUp } from '../support/harness.js';
 import { address, startShop } from '../support/shop.js';
+import { squarePayments } from '../support/square-payments.js';
 
 const shop = await startShop();
 afterAll(shop.close);
@@ -205,12 +206,14 @@ describe('a code each customer may use once', () => {
       headers: { 'content-type': 'application/json' },
     });
   let square: ReturnType<typeof mockFetch>;
+  const atSquare = squarePayments();
   const charges = () => square.calls.filter((c) => c.url.endsWith('/v2/payments')).length;
 
   beforeAll(async () => {
     square = mockFetch({
       '/v2/orders': () => ({ order: { id: `SQ-ORDER-${Math.random()}` } }),
-      '/v2/payments': () => chargeAnswer(),
+      '/v2/payments/': atSquare.lookup,
+      '/v2/payments': (init) => atSquare.charge(init, chargeAnswer()),
       'api.resend.com': () => ({ id: 'e' }),
     });
     await http

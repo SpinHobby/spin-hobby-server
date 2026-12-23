@@ -6,6 +6,7 @@ import { OrdersService } from '../../src/modules/orders/orders.service.js';
 import { PaymentRecoveryService } from '../../src/modules/payments/payment-recovery.service.js';
 import { mockFetch, seedProduct } from '../support/harness.js';
 import { address, startShop } from '../support/shop.js';
+import { squarePayments } from '../support/square-payments.js';
 
 /*
  * What staff are told about an unanswered payment, and about one that arrives after a cancel (admin/orders/payment-facts.ts,
@@ -98,6 +99,7 @@ const hang = (init: RequestInit | undefined) =>
   new Promise((_, reject) =>
     init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason as Error)),
   );
+const atSquare = squarePayments();
 /** Square and Resend: `charge` answers a payment, `list` what the payment check lists, `resend` each email. */
 const square = (
   o: {
@@ -108,8 +110,11 @@ const square = (
 ) => {
   const mock = mockFetch({
     '/v2/orders': () => ({ order: { id: `SQ-${unique()}` } }),
+    '/v2/payments/': atSquare.lookup,
     '/v2/payments': (init) =>
-      init?.method === 'GET' ? (o.list?.() ?? { payments: [] }) : (o.charge ?? hang)(init),
+      init?.method === 'GET'
+        ? (o.list?.() ?? { payments: [] })
+        : atSquare.charge(init, (o.charge ?? hang)(init)),
     'api.resend.com': (init) =>
       o.resend?.((JSON.parse(String(init?.body)) as { to: string[] }).to[0]) ?? {
         id: `e-${unique()}`,
@@ -136,13 +141,13 @@ const listed = async (orderId: number, status = 'COMPLETED') => {
   const r = await row(orderId);
   return {
     payments: [
-      {
+      atSquare.hold({
         id: `PAY-${unique()}`,
         status,
         order_id: r.square_order_id,
         amount_money: { amount: Number(r.total_cents), currency: 'CAD' },
         receipt_url: 'https://sq/r',
-      },
+      }),
     ],
   };
 };
