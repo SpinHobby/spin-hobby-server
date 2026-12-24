@@ -155,8 +155,12 @@ The website's footer has a small sign-up (behind its `emailSignup` flag). It is 
   (`/mailing-list/stop`) opened in a browser shows a small page on the API that asks first (like the other stop links, so it works
   even when the website is down or its sign-up is off); a POST to it (the mail app's own button) unsubscribes at once. Unsubscribing
   also adds the address to `marketing_stops` (no win-back email). Joining again later starts a new `pending` and needs the new link.
-- **The owner** sees the counts (confirmed, waiting, unsubscribed, by where they signed up) and downloads a CSV of confirmed
-  subscribers in Admin > Dashboard (`GET /admin/mailing-list`, `GET /admin/mailing-list/export`, owner only). Each CSV row has its own
+- **On the list** means one thing everywhere (`ON_THE_LIST` in `mailing-list.service.ts`): `confirmed`, and no stop link that
+  writes to `marketing_stops` (the list's own, cart reminder, review request, win-back) used since the confirmation. That table keeps
+  when an address last said stop, so a yes confirmed from the inbox after that counts, and a stop in the same instant wins. Send news, the
+  owner's counts and the CSV all use it. Someone who is `confirmed` but stopped since counts as unsubscribed, and can join again.
+- **The owner** sees the counts (confirmed, waiting, unsubscribed, by where they signed up) and downloads a CSV of the people on the
+  list in Admin > Dashboard (`GET /admin/mailing-list`, `GET /admin/mailing-list/export`, owner only). Each CSV row has its own
   unsubscribe link, to put in any email sent to them by another tool.
 - **The server switch:** `EMAIL_SIGNUP=on|off`. On by default locally and on staging, **off on the live site** until it is set to
   `on`; off, asking to join is refused (503) and the website hides the form, while confirming, unsubscribing and the owner's view keep
@@ -176,9 +180,9 @@ says which. Off, drafts and previews still work and every send is refused with t
 4. **Send**: the owner confirms the number of people, and the request carries it. If the list has changed since, it is refused with the
    new number.
 
-Who gets it: `confirmed` rows whose address is not in `marketing_stops`, taken at step 4 and checked again just before each email. As
-nothing clears `marketing_stops`, someone who once pressed a stop link and later joined the list again gets none; the screen says how
-many there are.
+Who gets it: everyone on the list as described above, the same people as in the CSV, taken at step 4 and checked again just before
+each email. Someone who pressed a stop link after confirming gets none, and the screen says how many there are; if they join and
+confirm again later, they get news again.
 
 How it goes out: a round every minute, at most 50 emails, half a second apart (Resend takes only a few a second from the whole
 account). They count as news, so they stop at 80% of the daily and monthly limits and order emails and sign-in codes keep the rest;
