@@ -5,6 +5,7 @@ import { AppError, notFound } from '../../../common/errors.js';
 import { Db } from '../../../database/db.service.js';
 import { IMAGE_TYPES, StorageService } from '../../../integrations/storage/storage.service.js';
 import { port, publicApiUrl } from '../../../config/app.config.js';
+import { ebayCopy } from '../../cashier/image-processing.js';
 import { PRODUCT_CATEGORIES } from '../../cashier/product-categories.js';
 import {
   findCategory,
@@ -612,11 +613,7 @@ export class ImportsService {
                 'channels',
               )
             : await this.storage.uploadImage(
-                await sharp(await downloadPhoto(urls.get(c.key)!))
-                  .rotate()
-                  .flatten({ background: '#ffffff' })
-                  .jpeg({ quality: 92 })
-                  .toBuffer(),
+                await ebayCopy(await downloadPhoto(urls.get(c.key)!)),
                 'image/jpeg',
                 'channels',
               )

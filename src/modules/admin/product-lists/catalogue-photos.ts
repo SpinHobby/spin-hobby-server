@@ -1,4 +1,5 @@
 import sharp from 'sharp';
+import { oneAtATime } from '../../../common/photo-queue.js';
 import { isProduction, port, publicApiUrl } from '../../../config/app.config.js';
 import { supabaseUrl } from '../../../config/supabase.config.js';
 import { photoLocation } from '../../catalog/photo-location.js';
@@ -63,12 +64,14 @@ export async function catalogueThumbnail(url: string): Promise<Buffer | null> {
   const bytes = await download(url);
   if (!bytes) return null;
   try {
-    return await sharp(bytes, { limitInputPixels: 40_000_000 })
-      .rotate()
-      .resize(SIZE_PX, SIZE_PX, { fit: 'contain', background: '#ffffff' })
-      .flatten({ background: '#ffffff' })
-      .jpeg({ quality: 82 })
-      .toBuffer();
+    return await oneAtATime(() =>
+      sharp(bytes, { limitInputPixels: 40_000_000 })
+        .rotate()
+        .resize(SIZE_PX, SIZE_PX, { fit: 'contain', background: '#ffffff' })
+        .flatten({ background: '#ffffff' })
+        .jpeg({ quality: 82 })
+        .toBuffer(),
+    );
   } catch {
     return null;
   }
