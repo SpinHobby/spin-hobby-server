@@ -213,6 +213,17 @@ Keep these dumb: they translate between our code and the outside service. Busine
 
 The server never trusts prices from the browser: step 2 always recalculates from the database.
 
+### What a parcel weighs, and what shipping it costs
+
+`ShippingRatesService` prices a cart as one parcel. Each part of an item's packed size (weight, length, width, height) comes from the
+product, else the nearest category that has it, else the shop's default (`shipping/packed-size.ts`). Two staff endpoints
+(`AdminShippingService`) read the same sizes and rates:
+
+- `GET /admin/shipping/packed-sizes`: how many visible products use their own size, their category's, or only the shop's default, with
+  the list of the last ones. A product counts as having its own size when any part of it is set.
+- `POST /admin/products/:id/shipping-range`: the cheapest courier's full price for one of the product to a few fixed places, before the
+  free-shipping rule. It asks EasyPost (kept for 20 minutes, like checkout's), buys nothing, and says when it is the shop's flat price.
+
 ### Where a product lives: Square or our database
 
 Every product is one row in `catalog_products`, and `source` says where it is managed: `square` (synced from Square) or `manual` (added in the admin, id starts with `manual-`). The admin list shows this, where its photos are kept (`photoSource`: Square, our storage, elsewhere, none) and whether it is on the website.
