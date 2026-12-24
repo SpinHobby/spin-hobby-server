@@ -20,7 +20,9 @@ import { AdminModelJobsController } from './model-jobs/admin-model-jobs.controll
 import { GleamshelfModelJobsController } from './model-jobs/gleamshelf-model-jobs.controller.js';
 import { ModelJobsService } from './model-jobs/model-jobs.service.js';
 import { ModelFiles } from './model-jobs/model-files.js';
-import { Module } from '@nestjs/common';
+import { JobNewsController } from './job-news/job-news.controller.js';
+import { watchJobRoutes } from './job-news/job-news.middleware.js';
+import { type MiddlewareConsumer, Module, type NestModule } from '@nestjs/common';
 import { GoogleDriveModule } from '../../integrations/google-drive/google-drive.module.js';
 import { AdminAccountsController } from './accounts/admin-accounts.controller.js';
 import { AdminAccountsService } from './accounts/admin-accounts.service.js';
@@ -163,6 +165,7 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     GleamshelfController,
     AdminModelJobsController,
     GleamshelfModelJobsController,
+    JobNewsController,
     ProductListsController,
     ReceiptsController,
     ReceiptReaderController,
@@ -230,4 +233,8 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     ProductBackgroundsService,
   ],
 })
-export class AdminModule {}
+export class AdminModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    watchJobRoutes(consumer);
+  }
+}

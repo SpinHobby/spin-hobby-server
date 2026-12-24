@@ -47,6 +47,11 @@ Gleamshelf is also a photo computer: a gaming PC left on overnight that improves
 3. **Check.** Admin, **Photos**: whether the photo computer is on, a progress bar per batch, and each new photo beside the old one. **Use this photo** puts it in the old one's place through the
    existing photo editing (the original is hidden, never deleted); **Don't use** discards it; **Try again** queues it again; **Use all** applies every finished photo of a batch.
 
+The Photos and Descriptions screens do not ask for their lists on a timer: they wait at `GET /admin/job-news?kind=photos|descriptions&since=<version>` (staff;
+answered when a job changes, or after 200 s) and load the list again only then. A finished or failed job is told at once; with `quiet=<seconds>` progress and
+staff's own changes are held back that long. The versions are in the server's memory (`src/modules/admin/job-news`) and move with the requests that change a
+job; claims are not counted, because the photo computer claims even when there is no work.
+
 Tables: `photo_batches`, `photo_jobs` (migration `20261013130000_photo_jobs.sql`). A photo is in the queue once (a partial unique index). Nothing is applied automatically.
 
 ## Backgrounds (the shop's own, not Square's)
