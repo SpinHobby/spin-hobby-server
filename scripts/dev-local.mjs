@@ -140,6 +140,11 @@ if ((setting('SQUARE_ENV') || setting('SQUARE_ENVIRONMENT')) !== 'sandbox')
     ],
     'Square keys that are not sandbox ones',
   );
+if (setting('EASYPOST_API_KEY') && !setting('EASYPOST_API_KEY').startsWith('EZTK'))
+  blank(
+    ['EASYPOST_API_KEY'],
+    'an EasyPost key that is not a test one: it buys real shipping labels',
+  );
 if (setting('PAYPAL_ENV') === 'live')
   blank(['PAYPAL_CLIENT_ID', 'PAYPAL_CLIENT_SECRET', 'PAYPAL_WEBHOOK_ID'], 'live PayPal keys');
 if (setting('EBAY_ENVIRONMENT') !== 'sandbox')

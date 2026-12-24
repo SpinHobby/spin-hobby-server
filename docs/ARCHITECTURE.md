@@ -192,6 +192,7 @@ also warns about badly formatted values (`config/validate-env.ts`).
 | `supabase` | Supabase Auth: sign in, sign up, password reset |
 | `storage` | Photo uploads (Supabase Storage, or the local disk in development) |
 | `email` | Resend: confirmations, shipping notices, restock alerts |
+| `easypost` | EasyPost: courier rates at checkout, and buying shipping labels (Admin > Orders, off without `SHIPPING_LABELS=on`) |
 | `sentry` | Optional error reporting |
 
 Keep these dumb: they translate between our code and the outside service. Business decisions
@@ -279,7 +280,8 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
 - **A refund puts back what the payment took.** A hand-entered unit that was already gone when the payment arrived is
   noted in the order's `check_stock` event, and the refund does not put it on sale. A unit it does free goes first to a
   paid, unshipped order that was short of it (a `stock_moved` event on both), and only then on sale
-  (`orders/short-stock.ts`).
+  (`orders/short-stock.ts`). The refund, cancel and restock answers then say which orders got units and how many went on
+  sale (`unitsWent`).
 - **The buyer's open checkout learns how an unsure payment ended.** For a buyer who proves the order is theirs (the
   tab's `holdToken` or their account), `POST /cart/quote` carries `paymentChecking` while their charge is unsure, then
   `paymentSettled` (`QuoteService.ownSettled`, about the latest of their orders this quote is about, and only that
@@ -287,7 +289,10 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   what it bought. A paid one names the unit and the code it took as theirs instead of "sold out" or "used up", and the
   website ends on the order's confirmation. Without proof the answer is unchanged. A new checkout with the same
   `holdToken` for an item of an order whose payment was recorded late is refused with that quote (`CART_CHANGED`): the
-  website sends the token only until it has heard.
+  website sends the token only until it has heard. A quote sent with `aboutOrder`, the number of the order a tab is
+  still waiting on, also says how that order's payment stands (`QuoteService.ownPayment`: paid, refunded, unpaid or
+  still being checked), however long ago it was made and whatever was ordered since. It answers null without the same
+  proof, and when the shop itself doesn't know.
 - **A declined card frees the item.** When Square refuses the card (error category `PAYMENT_METHOD_ERROR`, or a payment
   answered `FAILED`/`CANCELED`), the order is cancelled (`payment_failed`) and its hold and code use are released, so
   the buyer's next Pay press (a new checkout) gets the item. When the outcome is unknown (a timeout, a 5xx), the order

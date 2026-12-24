@@ -125,6 +125,11 @@ describe('links in the shop emails', () => {
       'preorder_news',
       () => email.preorderNewsHtml([product], [{ kind: 'all', name: 'all', token: randomUUID() }]),
     ],
+    [
+      'arrival_news',
+      () =>
+        email.arrivalNewsHtml([product], 0, [{ name: 'Taito', token: randomUUID() }], randomUUID()),
+    ],
     ['restock', () => email.restockHtml('Miku Figure', product)],
     ['request', () => email.requestAnswerHtml('Miku Figure', true, null, product)],
     [

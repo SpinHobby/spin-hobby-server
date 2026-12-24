@@ -71,6 +71,11 @@ export function optionalShort(value: unknown, max: number): string | null {
   return typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
 }
 
+/** An optional order number; anything else counts as not given. */
+export function orderNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
 /** A whole cart request as sent by the storefront (used where the cart is nested inside another request). */
 export function cartRequest(value: unknown): QuoteInput {
   if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -155,4 +160,11 @@ export class QuoteRequestDto implements QuoteInput {
    */
   @Rule(holdToken)
   holdToken: string | null = null;
+
+  /**
+   * An order whose payment the buyer never heard back about (optional). The answer then carries `aboutOrder`: how that payment stands
+   * (`paid`, `refunded`, `unpaid` or `checking`), or null unless the `holdToken` or the signed-in account proves the order is theirs.
+   */
+  @Rule(orderNumber)
+  aboutOrder: number | null = null;
 }

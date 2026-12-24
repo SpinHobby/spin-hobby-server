@@ -47,8 +47,8 @@ const preheaderOf = (html: string) =>
     .trim()
     .slice(0, 120);
 const site = () => storefrontUrl().replace(/\/$/, '');
-/** Plain text from the owner or a buyer (pickup instructions, a gift note), escaped, its line breaks kept. */
-const multiline = (text: string) => escape(text).replace(/\n/g, '<br>');
+/** Plain text from the owner or a buyer (pickup instructions, a gift note, news), escaped, its line breaks kept. */
+export const multiline = (text: string) => escape(text).replace(/\n/g, '<br>');
 /** The owner's pickup instructions as a boxed paragraph (nothing when there are none). */
 const pickupBox = (instructions: string | null | undefined) =>
   instructions
@@ -109,7 +109,7 @@ const productUrl = (p: StorefrontProductRow) => {
  * One product as an email row: picture, name (linked) and price. The price is the one the shop shows right now (shownPrice, the call
  * that prices the catalog and the product page), so a restock alert or a cart reminder sent during a sale quotes the sale price.
  */
-const productRow = (p: StorefrontProductRow, quantity?: number) =>
+export const productRow = (p: StorefrontProductRow, quantity?: number) =>
   `<tr><td style="padding:6px 12px 6px 0">${p.images?.[0] ? `<img src="${escape(p.images[0])}" alt="" width="64" height="64" style="object-fit:contain">` : ''}</td>` +
   `<td style="padding:6px 0"><a href="${escape(productUrl(p))}">${escape(p.name)}</a>${quantity && quantity > 1 ? ` × ${quantity}` : ''}<br>${money(shownPrice(p).priceCents)} ${escape(p.currency || 'CAD')}</td></tr>`;
 /** Every email a shopper opted in to says who sent it and why (Canada's anti-spam law). */
@@ -126,7 +126,7 @@ export const senderLine = () =>
  */
 export function unsubscribeHeaders(html: string): Record<string, string> | undefined {
   const m =
-    /https?:\/\/[^"'\s<>]+\/(?:reminders|follows|reviews|win-back|mailing-list)\/stop\?token=[0-9a-f-]{36}/i.exec(
+    /https?:\/\/[^"'\s<>]+\/(?:reminders|follows|arrival-follows|reviews|win-back|mailing-list)\/stop\?token=[0-9a-f-]{36}/i.exec(
       html.replace(/&amp;/g, '&'),
     );
   return m
@@ -206,29 +206,20 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
    * limit; codes and order emails go until the limit itself). Queued emails go out later, most important first (`drain`).
    * With `queue: false` nothing is ever queued: where it would be, the answer is 'no-room' and the email is not kept (for an email
    * that must be checked again before it goes, such as the win-back email).
+   * `idempotencyKey` names this one email to Resend, which for a day does not send a second email with the same key.
    */
   async deliver(
     to: string,
     subject: string,
     html: string,
     kind: EmailKind = 'order',
-    options: { queue?: boolean } = {},
+    options: { queue?: boolean; idempotencyKey?: string } = {},
   ): Promise<'sent' | 'queued' | 'failed' | 'no-room'> {
     const queue = options.queue ?? true;
     const transport = mailTransport();
     if (transport === 'off')
       throw new AppError('Email is not configured (RESEND_API_KEY, FROM_EMAIL).', 503);
-    // the last pass of tagging: links the template tagged keep their medium; the logo, the footer and any untagged link get one too
-    const page = tagEmailLinks(
-      emailLayout({
-        body: html,
-        preheader: preheaderOf(html),
-        site: site(),
-        supportEmail: supportEmail(),
-      }),
-      site(),
-      layoutMedium(html, kind),
-    );
+    const page = this.page(html, kind);
     if (transport === 'mailpit')
       return (await this.toMailpit(to, subject, page)) ? 'sent' : 'failed';
     if (!mayEmail(to)) {
@@ -244,7 +235,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(`Resend limit reached: "${subject}" to ${masked(to)} waits in the queue.`);
       return 'queued';
     }
-    const status = await this.toResend(to, subject, page);
+    const status = await this.toResend(to, subject, page, options.idempotencyKey);
     if (status === 200) {
       await this.quota?.count();
       return 'sent';
@@ -256,6 +247,31 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       return 'queued';
     }
     return 'failed';
+  }
+
+  /** The whole email around a body, as it is sent: the shop's frame, with every link to the website tagged. */
+  page(html: string, kind: EmailKind) {
+    // the last pass of tagging: links the template tagged keep their medium; the logo, the footer and any untagged link get one too
+    return tagEmailLinks(
+      emailLayout({
+        body: html,
+        preheader: preheaderOf(html),
+        site: site(),
+        supportEmail: supportEmail(),
+      }),
+      site(),
+      layoutMedium(html, kind),
+    );
+  }
+
+  /** Would real email to this address be held back (`mayEmail`)? The local inbox takes every address. */
+  heldBack(to: string) {
+    return this.limited && !mayEmail(to);
+  }
+
+  /** Whether Resend's limits apply here (not to the local inbox). */
+  get limited() {
+    return mailTransport() === 'resend';
   }
 
   /** Would an email of this kind wait in the queue right now (Resend's limit reached)? */
@@ -293,10 +309,19 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** One email through Resend's API; the HTTP status (200 = accepted). */
-  private async toResend(to: string, subject: string, page: string): Promise<number> {
+  private async toResend(
+    to: string,
+    subject: string,
+    page: string,
+    idempotencyKey?: string,
+  ): Promise<number> {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${resendApiKey()}`, 'Content-Type': 'application/json' },
+      headers: {
+        Authorization: `Bearer ${resendApiKey()}`,
+        'Content-Type': 'application/json',
+        ...(idempotencyKey && { 'Idempotency-Key': idempotencyKey }),
+      },
       body: JSON.stringify({
         from: fromEmail(),
         to: [to],
@@ -473,6 +498,33 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
         `<p>Pre-orders are reserved now and ship on release.</p>` +
         emailButton(`${site()}/pre-orders`, 'See all pre-orders') +
         `<p style="font-size:12px">You're getting this because you asked for news about ${follows.map((f) => escape(f.name)).join(', ')}. ${stops}. ${senderLine()}</p>`,
+    );
+  }
+
+  /**
+   * New arrivals from the makers and characters someone follows: the products, how many more there are, a link that stops all of these
+   * emails (first, so the mail app's own Unsubscribe button uses it) and one for each follow.
+   */
+  arrivalNewsHtml(
+    products: StorefrontProductRow[],
+    more: number,
+    follows: { name: string; token: string }[],
+    token: string,
+  ) {
+    const stop = (t: string, text: string) =>
+      `<a href="${escape(`${api()}/arrival-follows/stop?token=${t}`)}">${text}</a>`;
+    const stops = [
+      stop(token, 'Stop all new-arrivals emails'),
+      ...follows.map((f) => stop(f.token, `Stop news about ${escape(f.name)}`)),
+    ].join(' · ');
+    return tagged(
+      'arrival_news',
+      `<p>New in stock at Spin Hobby from what you follow:</p>` +
+        `<table style="border-collapse:collapse">${products.map((p) => productRow(p)).join('')}</table>` +
+        (more ? `<p>And ${more} more.</p>` : '') +
+        `<p>Most of what we sell is one of a kind, so what's here today may be gone next week.</p>` +
+        emailButton(`${site()}/new-arrivals`, 'See everything new') +
+        `<p style="font-size:12px">You're getting this because you asked for news about ${follows.map((f) => escape(f.name)).join(', ')}. We send it at most once a day. ${stops}. ${senderLine()}</p>`,
     );
   }
 

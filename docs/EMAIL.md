@@ -119,8 +119,8 @@ staging 20 / 500.
 
 ## Emails a shopper opted in to
 
-Cart reminders and pre-order news are the two emails a shopper asks for. Each one says who sent it and why, and has a stop link.
-Since December 2026 they also carry:
+Cart reminders, pre-order news and new-arrivals news are the emails a shopper asks for. Each one says who sent it and why, and has a
+stop link. Since December 2026 they also carry:
 
 - **The mail app's own Unsubscribe button.** An email with a stop link is sent with `List-Unsubscribe` and
   `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (`unsubscribeHeaders` in `email.service.ts`). Gmail and Yahoo expect both. The
@@ -162,10 +162,89 @@ The website's footer has a small sign-up (behind its `emailSignup` flag). It is 
   `on`; off, asking to join is refused (503) and the website hides the form, while confirming, unsubscribing and the owner's view keep
   working. Set `SHOP_MAILING_ADDRESS` before switching it on.
 
-Nothing sends to the list yet: there is no broadcast. A later "send to the list" must use `listFooter`, send only to `confirmed`
-rows, and fit Resend's plan (100 a day and 3,000 a month on the free plan, shared with order emails), so a list of more than a few
-dozen needs a paid plan or Resend's Broadcasts/Audiences, sent in batches. The one-click `POST /mailing-list/stop` allows 120 a
-minute per sender (Gmail and Yahoo post them from a few servers); check that still holds for the list's size before a first send.
+## Send news (the owner's emails to the list)
+
+Admin > Send news (`src/modules/broadcasts/`, tables `broadcasts` and `broadcast_recipients`) sends an email the owner writes to the
+confirmed email list. **It is off unless `EMAIL_BROADCASTS=on` and `SHOP_MAILING_ADDRESS` is set**, on every server; the start-up log
+says which. Off, drafts and previews still work and every send is refused with the reason.
+
+1. **Write**: a subject, plain text (a blank line starts a paragraph; HTML is escaped) and up to 12 products. Only what can be bought
+   (in stock or open for pre-order) is shown, at the price of the moment, so an item that sells is left out of the emails still to go.
+2. **Preview** (`GET /admin/broadcasts/:id/preview`): the whole email as it goes out, `listFooter` included.
+3. **Test**: the same email to the signed-in owner, with `[Test]` in the subject. Its unsubscribe link belongs to nobody. The list
+   cannot get a version that was not tested: any change asks for a new test.
+4. **Send**: the owner confirms the number of people, and the request carries it. If the list has changed since, it is refused with the
+   new number.
+
+Who gets it: `confirmed` rows whose address is not in `marketing_stops`, taken at step 4 and checked again just before each email. As
+nothing clears `marketing_stops`, someone who once pressed a stop link and later joined the list again gets none; the screen says how
+many there are.
+
+How it goes out: a round every minute, at most 50 emails, half a second apart (Resend takes only a few a second from the whole
+account). They count as news, so they stop at 80% of the daily and monthly limits and order emails and sign-in codes keep the rest;
+restock alerts and reminders share those 80%, so a long broadcast can hold them back too. The people left wait in
+`broadcast_recipients`, not in `email_queue`, whose emails go out later without the checks above. On the free plan (100 a day) a list
+of 300 takes about four days: a longer list needs a paid plan and higher `RESEND_DAILY_LIMIT` and `RESEND_MONTHLY_LIMIT`.
+
+- **Never twice.** One row per person and broadcast, claimed before its email is sent. An email the mail provider refused, or did not
+  answer about, is recorded as `failed` and not tried again; one a server was sending when it stopped is recorded the same way ten
+  minutes later. Three failures in a row stop the broadcast, so an outage does not use up the list.
+- **Stop** keeps back everyone still waiting; sending it again asks for the remaining number and carries on with them.
+- **The record**: `GET /admin/broadcasts/:id/recipients.csv` lists each address with `sent` and when, `skipped` or `failed` and why.
+  A broadcast that has started cannot be edited or deleted.
+- The one-click `POST /mailing-list/stop` allows 120 a minute per sender (Gmail and Yahoo post them from a few servers), above the 50
+  a minute that go out.
+
+To try it on your computer: `EMAIL_BROADCASTS=on SHOP_MAILING_ADDRESS="1 Example St, Calgary" npm run dev:local`, with Mailpit running.
+
+## New arrivals from a maker or character
+
+A shopper can follow a maker or a character from a product's page for products newly listed and in stock
+(`arrival-follow.service.ts`, run by the reminders scheduler every 15 minutes; tables `arrival_followers`, `arrival_follows` and
+`arrivals_seen`). They get one email listing everything that arrived since they last heard, up to 24 products and then "And N more".
+
+- **It is off unless `FOLLOW_ARRIVALS=on` and `SHOP_MAILING_ADDRESS` is set.** Off, `GET /arrival-follows` says so (the website then
+  offers only pre-order news), following is refused and nothing is sent; the stop links keep working. The server's start-up log says
+  whether it is on, and why not.
+- **Pre-order follows are separate** (`follows`). Those shoppers agreed to pre-order news only, so nobody is moved over, and following
+  for new arrivals does not bring pre-order news. Someone who asked for both can get one of each on the same day.
+- **Series cannot be followed for new arrivals yet**: series alerts are spin-hobby-server#160.
+- At most one email a day per address (24 hours from the last one), however many makers and characters it follows. The day is taken
+  before sending, so a crash or two servers during a deploy never send two.
+- The very first round records what the shop already has and announces nothing. (Switched off and on again later, it does send what was
+  listed in the meantime, up to 14 days back.) After that first round a product is news once: the first time it can be
+  bought (in stock, priced, with a photo, not hidden), if it was listed in the last 14 days. So neither a restock
+  of an old listing nor a pre-order from months ago that has now arrived is sent. A product hidden or sold before the email goes is
+  left out.
+- It never queues (`queue: false`): near Resend's limit for news, or when Resend answers "wait" (429), the round stops and the products
+  keep waiting. If sending fails outright, a warning is logged and that email is not tried again.
+- Each email has a link to stop each follow, and one that stops them all, which is also what the mail app's own Unsubscribe button uses.
+  Using any other marketing stop link (cart reminder, review request, win-back, the email list) stops these too, because
+  `marketing_stops` keeps when an address last said stop; following again after that is a new yes.
+
+## Back in stock
+
+Pressing "Notify me" on a sold-out item asks for one email, "<item> is back at Spin Hobby". Staff can always send it from the product's
+admin page, which emails everyone waiting for that product.
+
+With `RESTOCK_EMAILS=on` it also goes out by itself (`restock-news.service.ts`, run by the reminders scheduler every 15 minutes).
+**It is off unless that is set.** The server's start-up log says whether it is on, and why not.
+
+- Only when the item can be bought: on the shop, with a price and a photo, a counted unit in stock that no open checkout holds. Never
+  for a hidden, closed, sold-out or pre-order product.
+- At most one round of emails per product an hour, counting a staff press, and at most 20 emails tried a round in all, longest waiting first.
+  The hour is read from the alerts' own `notified_at`, so it survives a restart; an alert that is asked for again loses that time.
+- It never queues: at 80% of Resend's limit, or when Resend answers "wait" (429), the round stops and the alerts keep waiting.
+  A staff press still queues, as before.
+- Each alert is marked before its email is sent, so two servers, or a round and a staff press, never send it twice. If the email does not
+  go, the mark is taken off and a later round tries again; Resend is given the same `Idempotency-Key` then, so an email whose answer
+  was lost is not sent again within a day. If the server stops between the mark and the email, that shopper is not emailed
+  unless they ask again.
+- A stop link used after asking wins: that alert is not sent by itself. Asking again after the stop is a new request.
+- While it is on, "Notify me" is refused for an item that is in stock. Otherwise the email would follow within minutes, and anyone could
+  have the shop write to someone else's address.
+- **Switching it on writes to people already waiting** whose item is in stock now, if they asked in the last 180 days. Older alerts are
+  left for staff to send. Look at the waiting alerts in Admin > Products first.
 
 ## Asking for a review
 
@@ -199,9 +278,9 @@ link to New arrivals (`win-back.service.ts`, run by the reminders scheduler ever
 - A signed-in customer's addresses count as one person: an open or recent order, a win-back email, or a stop under any address of the
   same account counts for all of them.
 - A stop is for good. Every stop link (cart reminder `/reminders/stop`, review request `/reviews/stop`, win-back `/win-back/stop`)
-  writes the address to `marketing_stops`, which nothing clears. Ticking the cart-reminder box later clears `email_opt_outs` (cart
-  reminders and review requests come again: a new yes to those) but never brings this email back. The migration copies everyone in
-  `email_opt_outs` into `marketing_stops`. That copy cannot reach anyone who said stop and then ticked the cart box before this
+  writes the address and the time to `marketing_stops`, which nothing clears. Ticking the cart-reminder box later clears
+  `email_opt_outs` (cart reminders and review requests come again: a new yes to those) but never brings this email back. The
+  migration copies everyone in `email_opt_outs` into `marketing_stops`. That copy cannot reach anyone who said stop and then ticked the cart box before this
   shipped: the cart box already took them out of `email_opt_outs`, so their stop is not carried over. The win-back stop link
   also stops review requests and cart reminders. Emails about an order
   still come.
