@@ -187,6 +187,16 @@ const definitelyRefused = (error: unknown) => {
   return status >= 400 && status < 500 && !UNSETTLED_STATUSES.has(status);
 };
 
+/**
+ * Answers given before the request itself is read: our keys were turned down (401, 403) or are missing (our client's own 503). They say
+ * nothing about an earlier try of the same refund.
+ */
+const notEvenRead = (error: unknown) => {
+  if (error instanceof SquareRequestError) return [401, 403].includes(error.httpStatus);
+  if (!(error instanceof AppError)) return false;
+  return error.status === 503 || [401, 403].includes(Number(error.extra?.providerStatus));
+};
+
 const providerOf = (order: Pick<OrderRow, 'provider'>) =>
   order.provider === 'paypal' ? 'PayPal' : 'Square';
 
@@ -327,8 +337,12 @@ export class OrderRefundsService {
   }
 
   private async run(adminId: string, orderId: number, request: Request): Promise<RefundResult> {
-    const { order, refund, replay, earlier } = await this.reserve(adminId, orderId, request);
-    const progress = replay ? 'completed' : await this.ask(order, refund);
+    const { order, refund, replay, earlier, repeated } = await this.reserve(
+      adminId,
+      orderId,
+      request,
+    );
+    const progress = replay ? 'completed' : await this.ask(order, refund, repeated);
     if (progress === 'waiting') throw stillOnItsWay(order, refund);
     if (progress === 'failed') {
       await this.fail(adminId, order, refund);
@@ -375,7 +389,7 @@ export class OrderRefundsService {
     const order = (await this.db.one<Order>('select * from public.orders where id = $1', [
       refund.order_id,
     ]))!;
-    const progress = await this.ask(order, refund);
+    const progress = await this.ask(order, refund, true);
     if (progress === 'completed') await this.finish(refund.actor_id, order, refund);
     if (progress === 'failed') {
       await this.fail(refund.actor_id, order, refund, { alert: true });
@@ -412,7 +426,14 @@ export class OrderRefundsService {
         : undefined;
       if (same?.status === 'failed')
         throw new AppError('The payment provider refused this refund. Nothing was refunded.', 409);
-      if (same) return { order, refund: same, replay: same.status === 'completed', earlier: false };
+      if (same)
+        return {
+          order,
+          refund: same,
+          replay: same.status === 'completed',
+          earlier: false,
+          repeated: true,
+        };
       const pending = refunds.find((r) => r.status === 'pending');
       if (pending) {
         // the same press sent twice without a key (a double click) is this refund; anything else is told about it afterwards
@@ -421,7 +442,7 @@ export class OrderRefundsService {
           !pending.request_key &&
           pending.cancel === request.cancel &&
           (request.amountCents === undefined || request.amountCents === pending.amount_cents);
-        return { order, refund: pending, replay: false, earlier: !repeat };
+        return { order, refund: pending, replay: false, earlier: !repeat, repeated: true };
       }
 
       if (request.cancel && hasShipped(order))
@@ -465,7 +486,7 @@ export class OrderRefundsService {
         ],
         tx,
       );
-      return { order, refund: refund!, replay: false, earlier: false };
+      return { order, refund: refund!, replay: false, earlier: false, repeated: false };
     });
   }
 
@@ -473,9 +494,10 @@ export class OrderRefundsService {
    * Asks the provider that took the payment, and says where the refund stands. One key per refund, spin-hobby-refund-{order}-n{seq}:
    * asking again (a retry, a double press) returns the provider's first answer, never a second refund. One it accepted without
    * finishing is looked up instead, since that first answer never changes. A definite "no" lets the reserved refund go; an unknown
-   * outcome, a failed lookup always included, keeps it pending, and staff are told so (REFUND_UNCONFIRMED).
+   * outcome, a failed lookup always included, keeps it pending, and staff are told so (REFUND_UNCONFIRMED). So does a `repeated` try
+   * (the refund was already pending) that the provider turned away unread: the first try's outcome is still unknown.
    */
-  private async ask(order: Order, refund: RefundRow): Promise<RefundProgress> {
+  private async ask(order: Order, refund: RefundRow, repeated: boolean): Promise<RefundProgress> {
     // a test payment on a local copy with no payment keys (PaymentsService.captureTest) moved no money, so its refund moves none either
     if (order.provider_payment_id === `test-${order.id}` && testPaymentsActive(order.provider))
       return 'completed';
@@ -484,7 +506,7 @@ export class OrderRefundsService {
     try {
       answer = accepted ? await this.lookUp(order, accepted.id) : await this.request(order, refund);
     } catch (error) {
-      if (accepted || !definitelyRefused(error)) {
+      if (accepted || !definitelyRefused(error) || (repeated && notEvenRead(error))) {
         this.logger.warn(
           `Refund ${refund.seq} of order #${order.id} is not confirmed: ${errorText(error)}`,
         );
