@@ -3,6 +3,12 @@ import { Db, type Queryable } from '../../database/db.service.js';
 import type { StoreSettingsRow } from '../../database/rows.js';
 import { EasyPostClient } from '../../integrations/easypost/easypost.client.js';
 import {
+  packedSize,
+  SIZE_FIELDS,
+  type CategorySizeRow,
+  type ProductSizeRow,
+} from './packed-size.js';
+import {
   parcelFor,
   shippingOptions,
   type ParcelSize,
@@ -15,19 +21,6 @@ const CACHE_MINUTES = 20;
 /** After a failure, the flat prices are used for this long before EasyPost is asked again for the same parcel. */
 const FAILURE_MINUTES = 2;
 const CACHE_MAX = 500;
-
-type Size = Partial<
-  Record<
-    'parcel_weight_g' | 'parcel_length_cm' | 'parcel_width_cm' | 'parcel_height_cm',
-    number | null
-  >
->;
-const FIELDS = [
-  'parcel_weight_g',
-  'parcel_length_cm',
-  'parcel_width_cm',
-  'parcel_height_cm',
-] as const;
 
 export interface ShippingRequest {
   country: 'CA' | 'US';
@@ -97,50 +90,32 @@ export class ShippingRatesService {
     settings: StoreSettingsRow,
     tx?: Queryable,
   ): Promise<ParcelSize> {
-    const rows = await this.db.many<
-      Size & { square_variation_id: string; category_id: string | null }
-    >(
-      `select v.square_variation_id, m.category_id, ${FIELDS.map((f) => `m.${f}`).join(', ')}
+    const rows = await this.db.many<ProductSizeRow & { square_variation_id: string }>(
+      `select v.square_variation_id, m.category_id, ${SIZE_FIELDS.map((f) => `m.${f}`).join(', ')}
          from public.catalog_variations v left join public.product_metadata m on m.square_item_id = v.square_item_id
         where v.square_variation_id = any($1::text[])`,
       [items.map((i) => i.variationId)],
       tx,
     );
-    const categories = new Map(
-      (
-        await this.db.many<Size & { id: string; parent_id: string | null }>(
-          `select id, parent_id, ${FIELDS.join(', ')} from public.store_categories`,
-          [],
-          tx,
-        )
-      ).map((c) => [c.id, c]),
-    );
+    const categories = await this.categorySizes(tx);
     const byId = new Map(rows.map((r) => [r.square_variation_id, r]));
-    const sizeOf = (variationId: string): ParcelSize => {
-      const row = byId.get(variationId);
-      const pick = (f: (typeof FIELDS)[number]) => {
-        if (row?.[f]) return Number(row[f]);
-        // the nearest category up the tree that says (a "Nendoroids" size beats "Figures")
-        for (
-          let c = row?.category_id ? categories.get(row.category_id) : undefined, n = 0;
-          c && n < 10;
-          n++
-        )
-          if (c[f]) return Number(c[f]);
-          else c = c.parent_id ? categories.get(c.parent_id) : undefined;
-        return Number(settings[f]);
-      };
-      return {
-        weightG: pick('parcel_weight_g'),
-        lengthCm: pick('parcel_length_cm'),
-        widthCm: pick('parcel_width_cm'),
-        heightCm: pick('parcel_height_cm'),
-      };
-    };
     return parcelFor(
-      items.map((i) => ({ size: sizeOf(i.variationId), quantity: i.quantity })),
+      items.map((i) => ({
+        size: packedSize(byId.get(i.variationId), categories, settings).size,
+        quantity: i.quantity,
+      })),
       Number(settings.packaging_weight_g),
     );
+  }
+
+  /** Every shop category's own packed size, by id, for packedSize(). */
+  async categorySizes(tx?: Queryable): Promise<Map<string, CategorySizeRow>> {
+    const rows = await this.db.many<CategorySizeRow>(
+      `select id, parent_id, ${SIZE_FIELDS.join(', ')} from public.store_categories`,
+      [],
+      tx,
+    );
+    return new Map(rows.map((c) => [c.id, c]));
   }
 
   private async liveRates(
