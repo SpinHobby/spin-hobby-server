@@ -100,6 +100,13 @@ export const winBackDays = () => {
 };
 
 /**
+ * Admin > Send news, the owner's emails to the confirmed email list: off everywhere unless EMAIL_BROADCASTS is `on` (or `true`/`1`),
+ * and even then only once SHOP_MAILING_ADDRESS is set.
+ */
+export const broadcastsOn = () =>
+  ['on', 'true', '1', 'yes'].includes((env('EMAIL_BROADCASTS') ?? '').toLowerCase());
+
+/**
  * Whether shoppers may join the shop's email list (`POST /mailing-list`, the website's footer form). `EMAIL_SIGNUP=on` or `off`; on by
  * default everywhere but the live site, where it is off until the owner switches it on (and has set SHOP_MAILING_ADDRESS). Off, asking
  * to join is refused; confirming, unsubscribing and the owner's count and export keep working. Staging runs with NODE_ENV=production
