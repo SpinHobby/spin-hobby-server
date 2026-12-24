@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { isTest } from '../../config/app.config.js';
 import { EmailService } from '../../integrations/email/email.service.js';
+import { ArrivalFollowService } from './arrival-follow.service.js';
 import { CartReminderService } from './cart-reminder.service.js';
 import { FollowService } from './follow.service.js';
 import { ReviewRequestService } from './review-request.service.js';
@@ -21,6 +22,7 @@ export class RemindersScheduler implements OnModuleInit, OnModuleDestroy {
     private readonly follows: FollowService,
     private readonly reviews: ReviewRequestService,
     private readonly winBack: WinBackService,
+    private readonly arrivals: ArrivalFollowService,
   ) {}
 
   onModuleInit() {
@@ -35,6 +37,10 @@ export class RemindersScheduler implements OnModuleInit, OnModuleDestroy {
     const winBackOff = this.winBack.off();
     this.logger.log(
       winBackOff ? `Win-back emails are off: ${winBackOff}.` : 'Win-back emails are on.',
+    );
+    const arrivalsOff = this.arrivals.off();
+    this.logger.log(
+      arrivalsOff ? `New-arrivals news is off: ${arrivalsOff}.` : 'New-arrivals news is on.',
     );
   }
 
@@ -51,7 +57,10 @@ export class RemindersScheduler implements OnModuleInit, OnModuleDestroy {
       .catch((e) => this.fail('weekly pre-order digests', e));
     const reviews = await this.reviews.sendDue(now).catch((e) => this.fail('review requests', e));
     const winBack = await this.winBack.sendDue(now).catch((e) => this.fail('win-back emails', e));
-    return { carts, news, digests, reviews, winBack };
+    const arrivals = await this.arrivals
+      .sendDue(now)
+      .catch((e) => this.fail('new-arrivals news', e));
+    return { carts, news, digests, reviews, winBack, arrivals };
   }
 
   private fail(what: string, e: unknown) {

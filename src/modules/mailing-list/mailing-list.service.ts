@@ -182,7 +182,7 @@ export class MailingListService {
     );
     if (!row) return false;
     await this.db.exec(
-      'insert into public.marketing_stops (email) values ($1) on conflict do nothing',
+      'insert into public.marketing_stops (email) values ($1) on conflict (email) do update set stopped_at = now()',
       [row.email],
     );
     return true;
