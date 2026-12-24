@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BroadcastsService } from '../../src/modules/broadcasts/broadcasts.service.js';
-import { mockFetch } from '../support/harness.js';
+import { RemindersScheduler } from '../../src/modules/reminders/reminders.scheduler.js';
+import { mockFetch, seedProduct } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
 
 const shop = await startShop();
@@ -429,14 +430,14 @@ describe('Send news: once each, within the limits', () => {
     expect(await one(id)).toMatchObject({ status: 'sent', sent: 1, failed: 1, waiting: 0 });
   });
 
-  it("stops at the news share of Resend's limit and carries on after it resets", async () => {
+  it("stops at its own share of Resend's limit and carries on after it resets", async () => {
     await members(5);
     const id = await tested();
     process.env.RESEND_DAILY_LIMIT = '10';
-    await pglite.query('update public.email_usage set sent = 5');
+    await pglite.query('update public.email_usage set sent = 3');
     expect((await overview()).roomNow).toBe(3);
     await boss.post(`/${id}/send`, { recipients: 5 }).expect(200);
-    expect(await round()).toBe(3); // 8 of 10: the last 2 are for codes and orders
+    expect(await round()).toBe(3); // 6 of 10: the rest is for other news, codes and orders
     expect(await round()).toBe(0);
     expect(await one(id)).toMatchObject({ status: 'sending', sent: 3, waiting: 2 });
     const { rows } = await pglite.query('select 1 from public.email_queue');
@@ -444,6 +445,47 @@ describe('Send news: once each, within the limits', () => {
     await pglite.query('delete from public.email_usage');
     expect(await round()).toBe(2);
     expect(new Set(reached()).size).toBe(5);
+  });
+
+  it('leaves room every day for the emails shoppers asked for about an item', async () => {
+    process.env.RESTOCK_EMAILS = 'on';
+    process.env.FOLLOW_ARRIVALS = 'on';
+    try {
+      await members(20);
+      const id = await tested();
+      process.env.RESEND_DAILY_LIMIT = '10';
+      await pglite.query('delete from public.email_usage');
+      await boss.post(`/${id}/send`, { recipients: 20 }).expect(200);
+      expect(await round()).toBe(6);
+
+      const goods = { category: 'Goods', priceCents: 2000, image: 'https://img/x.jpg' };
+      await seedProduct(pglite, { ...goods, id: 'WAITED1', name: 'Waited For', stock: 3 });
+      await seedProduct(pglite, { ...goods, id: 'ARRIVED1', name: 'New Arrival', stock: 1 });
+      await pglite.query(
+        "update public.product_metadata set manufacturer = 'Newcomer' where square_item_id = 'ARRIVED1'",
+      );
+      // the first round of new arrivals is over
+      await pglite.query(
+        "insert into public.arrivals_seen (square_item_id, seen_at, is_news) values ('PRZ1', now(), false)",
+      );
+      await http
+        .post('/arrival-follows')
+        .send({ email: 'follower@example.com', kind: 'maker', name: 'Newcomer' })
+        .expect(200);
+      await pglite.query(
+        "insert into public.stock_alerts (email, square_variation_id) values ('waiter@example.com', 'WAITED1_V')",
+      );
+      // the limit has reset, and the broadcast's round is the first to run
+      await pglite.query('delete from public.email_usage');
+      expect(await round()).toBe(6);
+      expect(await round()).toBe(0);
+      await app.get(RemindersScheduler).run();
+      expect(reached()).toContain('waiter@example.com');
+      expect(reached()).toContain('follower@example.com');
+    } finally {
+      delete process.env.RESTOCK_EMAILS;
+      delete process.env.FOLLOW_ARRIVALS;
+    }
   });
 
   it('waits for the next round when Resend says it is too much, without losing anyone', async () => {

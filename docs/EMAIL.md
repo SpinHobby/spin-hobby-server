@@ -98,6 +98,7 @@ Resend's free plan allows about 100 emails a day and 3,000 a month (check resend
 (`email_usage`, per UTC day) and, near a limit, keeps emails in a queue (`email_queue`) instead of losing them:
 
 - news and reminders (restock alerts, cart reminders, pre-order news) stop at 80% of the limit, leaving the rest for what matters;
+- the owner's emails to the list (Send news) stop at 60%, leaving a part for the emails shoppers asked for;
 - sign-up codes and order emails (receipts, shipped, refunds) keep going until the limit itself;
 - anything Resend turns away with 429 is queued too;
 - the emails about money that need a person ("Payment unanswered", "Paid after it was cancelled" and "Payment to settle", for a
@@ -185,10 +186,11 @@ each email. Someone who pressed a stop link after confirming gets none, and the 
 confirm again later, they get news again.
 
 How it goes out: a round every minute, at most 50 emails, half a second apart (Resend takes only a few a second from the whole
-account). They count as news, so they stop at 80% of the daily and monthly limits and order emails and sign-in codes keep the rest;
-restock alerts and reminders share those 80%, so a long broadcast can hold them back too. The people left wait in
+account). They stop at 60% of the daily and monthly limits (`BROADCAST_SHARE`). Other news goes on to 80%, so however long a broadcast
+takes, each day keeps some room for restock alerts, new arrivals and reminders; order emails and sign-in codes keep the rest. More of
+them than that room holds in one day wait for the next, and the confirmation screen says so. The people left wait in
 `broadcast_recipients`, not in `email_queue`, whose emails go out later without the checks above. On the free plan (100 a day) a list
-of 300 takes about four days: a longer list needs a paid plan and higher `RESEND_DAILY_LIMIT` and `RESEND_MONTHLY_LIMIT`.
+of 300 takes about five days: a longer list needs a paid plan and higher `RESEND_DAILY_LIMIT` and `RESEND_MONTHLY_LIMIT`.
 
 - **Never twice.** One row per person and broadcast, claimed before its email is sent. An email the mail provider refused, or did not
   answer about, is recorded as `failed` and not tried again; one a server was sending when it stopped is recorded the same way ten
