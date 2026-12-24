@@ -67,7 +67,7 @@ export class CartReminderService {
     );
     // kept apart from email_opt_outs, which ticking the cart box clears: a yes to cart reminders is not a yes to marketing email
     await this.db.exec(
-      'insert into public.marketing_stops (email) values ($1) on conflict do nothing',
+      'insert into public.marketing_stops (email) values ($1) on conflict (email) do update set stopped_at = now()',
       [row.email],
     );
     return true;

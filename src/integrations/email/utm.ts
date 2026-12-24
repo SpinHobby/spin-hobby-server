@@ -10,6 +10,7 @@ export type EmailMedium =
   | 'review'
   | 'win_back'
   | 'preorder_news'
+  | 'arrival_news'
   | 'restock'
   | 'request'
   | 'account'
