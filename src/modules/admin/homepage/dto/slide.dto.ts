@@ -1,7 +1,8 @@
 import { AppError } from '../../../../common/errors.js';
 import { OptionalText, Provided, Rule, Text } from '../../../../common/validation/decorators.js';
 import { OptionalSortOrder, SortOrder } from '../../dto/sort-order.js';
-import { backdropValue, optionalMoment, pickedProducts } from '../banner.js';
+import type { PhotoFrame } from '../../products/photo-frames.service.js';
+import { backdropValue, optionalMoment, photoFocusValue, pickedProducts } from '../banner.js';
 
 /** A new homepage banner. */
 export class CreateSlideDto {
@@ -13,6 +14,10 @@ export class CreateSlideDto {
 
   @OptionalText(1000)
   imageUrl: string | null = null;
+
+  /** The point of the photo in `imageUrl` to keep in view, and how far in. */
+  @Rule(photoFocusValue)
+  photoFocus: PhotoFrame | null = null;
 
   @OptionalText(1000)
   linkUrl: string | null = null;
@@ -59,6 +64,11 @@ export class UpdateSlideDto {
   @Provided()
   @OptionalText(1000)
   imageUrl?: string | null;
+
+  /** When it is left out and `imageUrl` changes, the old photo's point is cleared. */
+  @Provided()
+  @Rule(photoFocusValue)
+  photoFocus?: PhotoFrame | null;
 
   @Provided()
   @OptionalText(1000)

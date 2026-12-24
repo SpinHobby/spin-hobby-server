@@ -292,6 +292,8 @@ export interface HeroSlideRow {
   ends_at: string | null;
   /** What shows behind the words: product photos, the one photo in `image_url`, or the products in `product_ids`. */
   backdrop: 'products' | 'photo' | 'chosen';
+  /** The point the photo in `image_url` is framed on (%), and how far in; null is its middle. */
+  photo_focus: { x: number; y: number; zoom: number } | null;
   product_ids: string[];
   sort_order: number;
   is_visible: boolean;
