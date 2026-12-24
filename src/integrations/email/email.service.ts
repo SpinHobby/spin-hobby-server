@@ -829,6 +829,26 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  /**
+   * "Refund did not go through" to the owner and staff (OrderAlertsService.deliverAlerts): the provider had accepted this refund and then
+   * ended it without paying it back (OrderRefundsService.followUp).
+   */
+  refundFailedHtml(
+    order: Pick<OrderRow, 'id' | 'provider'>,
+    items: Pick<OrderItemRow, 'name' | 'quantity'>[],
+    amountCents: number,
+  ) {
+    const C = EMAIL_COLORS;
+    const provider = order.provider === 'paypal' ? 'PayPal' : 'Square';
+    return (
+      `<p>${provider} accepted a refund of <strong>${money(amountCents)} CAD</strong> on web order <strong>#${escape(order.id)}</strong>, but did not complete it. The buyer did not get this money back and has not been emailed about it, and no items went back on sale:</p>` +
+      `<table style="border-collapse:collapse">${itemRows(items)}</table>` +
+      `<p><strong>What to do:</strong> look the order up in ${provider} to see why, then refund it again in the admin.</p>` +
+      emailButton(`${site()}/admin#Orders/${order.id}`, `Open order #${order.id} in Admin`) +
+      `<p style="font-size:12px;color:${C.muted}">You get this once for each refund that does not go through.</p>`
+    );
+  }
+
   /** Receipt sent once an order is paid. `order`/`items` are rows from orders / order_items. */
   confirmationHtml(
     order: OrderRow & OrderDeliveryColumns,

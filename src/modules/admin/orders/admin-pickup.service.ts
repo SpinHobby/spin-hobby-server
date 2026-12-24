@@ -7,8 +7,11 @@ import { EmailService } from '../../../integrations/email/email.service.js';
 import { isPickup, type OrderDeliveryColumns } from '../../orders/delivery.js';
 import { RewardsService } from '../../rewards/rewards.service.js';
 import { AdminLog } from '../admin-log.service.js';
+import { REFUND_TOTALS_AS_JSON } from './order-refunds.service.js';
+import { REFUNDING_MESSAGE, refundingRest } from './order-stage.js';
 
-type PickupOrder = Pick<OrderRow, 'id' | 'status' | 'billing_email'> & OrderDeliveryColumns;
+type PickupOrder = Pick<OrderRow, 'id' | 'status' | 'billing_email' | 'total_cents'> &
+  OrderDeliveryColumns & { refunded_cents: number };
 
 /** What a collected pickup order shows where a shipped one shows its carrier. */
 export const PICKED_UP_CARRIER = 'Picked up in Calgary';
@@ -22,7 +25,8 @@ interface ReadyEventData {
 /** How long a "sending" ready email holds off another press; after it, a send that never finished may be tried again. */
 const SENDING_GRACE_MS = 2 * 60_000;
 
-const LOCK_ORDER = `select id, status, billing_email, delivery_method from public.orders where id = $1 for update`;
+const LOCK_ORDER = `select o.id, o.status, o.billing_email, o.delivery_method, o.total_cents, ${REFUND_TOTALS_AS_JSON}
+  from public.orders o where o.id = $1 for update`;
 
 /**
  * The two steps of a pickup order after it is paid, in place of shipping it:
@@ -47,6 +51,7 @@ export class AdminPickupService {
     const order = await this.db.one<PickupOrder>(LOCK_ORDER, [orderId], tx);
     if (!order) throw notFound('Order');
     if (!isPickup(order)) throw new AppError('This order is shipped, not picked up.');
+    if (refundingRest(order)) throw new AppError(REFUNDING_MESSAGE, 409);
     return order;
   }
 

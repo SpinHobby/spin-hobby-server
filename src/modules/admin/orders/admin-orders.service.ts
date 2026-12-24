@@ -13,7 +13,7 @@ import { EVENTS_AS_JSON, ITEMS_AS_JSON } from '../../orders/order-history.servic
 import { AdminLog } from '../admin-log.service.js';
 import type { AdminOrdersQuery, ShipOrderDto } from './dto/orders.dto.js';
 import { REFUND_TOTALS_AS_JSON, STAGE_FACTS_AS_JSON } from './order-refunds.service.js';
-import { withStage } from './order-stage.js';
+import { REFUNDING_MESSAGE, refundingRest, withStage } from './order-stage.js';
 import { withoutHoldHash } from '../../orders/own-hold.js';
 import { PAYMENT_RECORDED_AT } from '../../orders/payment-recorded.js';
 import { PAYMENT_FACTS_AS_JSON, withPaymentFacts } from './payment-facts.js';
@@ -187,9 +187,11 @@ export class AdminOrdersService {
   async ship(adminId: string, orderId: number, dto: ShipOrderDto) {
     const order = await this.db.transaction(async (tx) => {
       const current = await this.db.one<
-        Pick<OrderRow, 'id' | 'status' | 'billing_email'> & OrderDeliveryColumns
+        Pick<OrderRow, 'id' | 'status' | 'billing_email' | 'total_cents'> &
+          OrderDeliveryColumns & { refunded_cents: number }
       >(
-        'select id, status, billing_email, delivery_method from public.orders where id = $1 for update',
+        `select o.id, o.status, o.billing_email, o.delivery_method, o.total_cents, ${REFUND_TOTALS_AS_JSON}
+           from public.orders o where o.id = $1 for update`,
         [orderId],
         tx,
       );
@@ -197,6 +199,7 @@ export class AdminOrdersService {
         throw new AppError('Only paid orders can be shipped.');
       // a pickup order is handed over in Calgary, never shipped: no carrier, no tracking, no "has shipped" email
       if (isPickup(current)) throw new AppError(PICKUP_NOT_SHIPPED_MESSAGE);
+      if (refundingRest(current)) throw new AppError(REFUNDING_MESSAGE, 409);
       await this.db.exec(
         "update public.orders set status = 'shipped', tracking_number = $2, carrier = $3, shipped_at = now() where id = $1",
         [orderId, dto.trackingNumber, dto.carrier],
