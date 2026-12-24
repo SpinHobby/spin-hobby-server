@@ -7,8 +7,8 @@ import { EmailService } from '../../integrations/email/email.service.js';
 import { BUYABLE_SQL } from '../catalog/catalog.service.js';
 import { ANNOUNCE_WITHIN_DAYS } from './follow.service.js';
 
-/** What can be followed for new arrivals. Not a series: series alerts are their own piece of work (spin-hobby-server#160). */
-export const ARRIVAL_KINDS = ['maker', 'character'] as const;
+/** What can be followed for new arrivals. */
+export const ARRIVAL_KINDS = ['series', 'maker', 'character'] as const;
 export type ArrivalKind = (typeof ARRIVAL_KINDS)[number];
 
 /** At most one new-arrivals email per address in this many days. */
@@ -16,7 +16,8 @@ const ONCE_EVERY_DAYS = 1;
 /** How many products one email lists; the rest are a number and a link, so a bulk import cannot make an endless email. */
 const PRODUCTS = 24;
 
-const COLUMN: Record<ArrivalKind, 'manufacturer' | 'character'> = {
+const COLUMN: Record<ArrivalKind, 'series' | 'manufacturer' | 'character'> = {
+  series: 'series',
   maker: 'manufacturer',
   character: 'character',
 };
@@ -30,9 +31,19 @@ const WAITING = `public.arrival_followers w
   join public.arrivals_seen a on a.is_news and a.seen_at > f.created_at
                              and (w.last_sent_at is null or a.seen_at > w.last_sent_at)
   join public.storefront_products p on p.id = a.square_item_id
-   and lower(btrim(case f.kind when 'maker' then p.manufacturer else p.character end)) = lower(f.name)
+   and lower(btrim(case f.kind when 'series' then p.series
+                               when 'maker' then p.manufacturer
+                               when 'character' then p.character end)) = lower(f.name)
  where ${BUYABLE_SQL}
    and not exists (select 1 from public.marketing_stops s where s.email = f.email and s.stopped_at >= f.created_at)`;
+
+/**
+ * How a follow (f) is named to its follower. "Hatsune Miku" can be a series and a character: someone who follows both is told which one
+ * a stop link is for.
+ */
+const LABEL = `f.name || case when exists (
+    select 1 from public.arrival_follows o where o.email = f.email and o.kind <> f.kind and lower(o.name) = lower(f.name)
+  ) then ' (' || f.kind || ')' else '' end`;
 
 interface Follower {
   email: string;
@@ -41,9 +52,10 @@ interface Follower {
 }
 
 /**
- * "Email me when something new arrives from Good Smile Company" (a maker) or "with Hatsune Miku" (a character): products newly listed
- * and in stock, in at most one email a day per address. Open to guests by email, like the pre-order follows (FollowService), and kept
- * apart from them: those shoppers agreed to pre-order news only. Off unless FOLLOW_ARRIVALS is on and the shop's mailing address is set.
+ * "Tell me when more Re:Zero arrives" (a series), or something new from Good Smile Company (a maker) or with Hatsune Miku (a
+ * character): products newly listed and in stock, in at most one email a day per address. Open to guests by email, like the pre-order
+ * follows (FollowService), and kept apart from them: those shoppers agreed to pre-order news only. Off unless FOLLOW_ARRIVALS is on and
+ * the shop's mailing address is set.
  */
 @Injectable()
 export class ArrivalFollowService {
@@ -63,8 +75,8 @@ export class ArrivalFollowService {
   }
 
   /**
-   * Following again changes nothing, except after a stop: then it is a new yes, for what arrives from now on. Only a maker or
-   * character some product in the shop has can be followed.
+   * Following again changes nothing, except after a stop: then it is a new yes, for what arrives from now on. Only a series,
+   * maker or character some product in the shop has can be followed.
    */
   async follow(email: string, kind: ArrivalKind, name: string) {
     if (this.off())
@@ -89,7 +101,7 @@ export class ArrivalFollowService {
   async stop(token: string) {
     const rows = await this.db.many<{ name: string }>(
       `delete from public.arrival_follows f using public.arrival_followers w
-        where w.email = f.email and (f.token = $1 or w.token = $1) returning f.name`,
+        where w.email = f.email and (f.token = $1 or w.token = $1) returning ${LABEL} as name`,
       [token],
     );
     return rows.map((r) => r.name);
@@ -136,7 +148,7 @@ export class ArrivalFollowService {
     const rows = await this.db.many<
       StorefrontProductRow & { follow_name: string; follow_token: string }
     >(
-      `select p.*, f.name as follow_name, f.token as follow_token from ${WAITING}
+      `select p.*, ${LABEL} as follow_name, f.token as follow_token from ${WAITING}
           and w.email = $1
         order by a.seen_at desc, p.created_at desc, p.id, f.id`,
       [email],
