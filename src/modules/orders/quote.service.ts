@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { AppError } from '../../common/errors.js';
-import { orderHoldMinutes } from '../../config/orders.config.js';
+import { holdPaypalUnits, orderHoldMinutes } from '../../config/orders.config.js';
 import { Db, type Queryable } from '../../database/db.service.js';
 import { StoreService } from '../store/store.service.js';
 import { applyDiscount, discountLabel, normalizeCode } from '../discounts/discount-math.js';
@@ -20,6 +20,7 @@ import {
   type HoldOwner,
 } from './own-hold.js';
 import { HELD_FOR_CANCELLED } from './held-payment.js';
+import { OUTSIDE_SQUARE } from './outside-square.js';
 import { PAYMENT_RECORDED_AT } from './payment-recorded.js';
 import { CHARGE_UNSURE, EVERY_ATTEMPT_REFUSED } from './unsure-charge.js';
 import {
@@ -301,9 +302,11 @@ export class QuoteService {
 
   /**
    * Units of each variation that are spoken for but not yet reflected in its stock count:
-   *  - open checkouts (pending orders inside the hold window, and those whose charge is unsure however old: CHARGE_UNSURE), and
+   *  - open checkouts (pending orders inside the hold window, and those whose charge is unsure however old: CHARGE_UNSURE),
    *  - sales of Square-sourced items that Square hasn't reported back yet (paid after the stock
-   *    snapshot was last synced). Hand-entered items are decremented when paid, so they never appear here.
+   *    snapshot was last synced). Hand-entered items are decremented when paid, so they never appear here, and
+   *  - with HOLD_PAYPAL_UNITS on, units of Square-sourced items that were not paid through Square (OUTSIDE_SQUARE): its count never
+   *    takes those off, so they stay spoken for after a later sync, until the order is shipped.
    * `excludeOrderId` lets an order be re-checked against everyone else's holds.
    */
   async held(
@@ -328,9 +331,10 @@ export class QuoteService {
             or ${CHARGE_UNSURE}
             or (o.paid_at is not null and o.status not in ('pending', 'cancelled', 'refunded')
                 and coalesce(p.source, 'square') = 'square' and i.synced_at is not null and o.paid_at > i.synced_at)
+            or ($5::boolean and coalesce(p.source, 'square') = 'square' and ${OUTSIDE_SQUARE})
           )
         group by 1`,
-      [variationIds, excludeOrderId ?? null, orderHoldMinutes(), alsoExclude],
+      [variationIds, excludeOrderId ?? null, orderHoldMinutes(), alsoExclude, holdPaypalUnits()],
       tx,
     );
     return new Map(rows.map((r) => [r.variation_id, Number(r.held)]));
