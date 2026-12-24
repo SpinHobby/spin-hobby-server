@@ -112,6 +112,8 @@ describe('add a product straight into Square', () => {
             productType: 'Prize Figure',
             character: 'Rem',
             version: 'Flower Dress',
+            condition: 'new',
+            boxCondition: 'opened',
           }),
         )
         .expect(200);
@@ -151,6 +153,8 @@ describe('add a product straight into Square', () => {
         productType: 'Prize Figure',
         character: 'Rem',
         version: 'Flower Dress',
+        condition: 'new',
+        boxCondition: 'opened',
       });
       // collectors search for the line
       const found = (await http.get('/products?q=relax%20time')).body.items;
