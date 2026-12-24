@@ -31,6 +31,7 @@ import {
   vocabulary,
   type SearchTerm,
 } from './search.js';
+import { japaneseName } from './japanese-name.js';
 import { slugify } from './slug.js';
 
 const SORTS: Record<string, string> = {
@@ -370,7 +371,12 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       );
     }
     const seriesSlug = query.series?.trim().toLowerCase().slice(0, 100);
-    if (seriesSlug) add((n) => `series = any(${n}::text[])`, await this.seriesNamed(seriesSlug));
+    const named = seriesSlug ? await this.seriesNamed(seriesSlug) : [];
+    if (seriesSlug)
+      add(
+        (n) => `series = any(${n}::text[])`,
+        named.map((s) => s.name),
+      );
     // words the catalogue doesn't know get the catalogue words a typo or two away ("hatsne" → hatsune)
     const fuzzy =
       parsed && parsed.terms.some((t) => mayBeTypo(t.typed))
@@ -477,6 +483,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       ...(parsed?.understood.length ? { understood: parsed.understood } : {}),
       // one series is no choice to make
       ...(seriesMatches && seriesMatches.length >= 2 ? { seriesMatches } : {}),
+      // what a series page calls its series, whatever the other filters leave in the list
+      ...(named.length ? { seriesNames: named[0] } : {}),
     };
   }
 
@@ -934,12 +942,22 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     return ads.map((ad, i) => ({ ...ad, products: dealt[i] }));
   }
 
-  /** The spellings of a series whose address form is `slug` ("Re:Zero" and "Re: Zero" are both `re-zero`). */
+  /**
+   * The spellings of a series whose address form is `slug` ("Re:Zero" and "Re: Zero" are both `re-zero`), that of the newest
+   * product first: the order of `feed`, so the app names a series as the website's build does.
+   */
   private async seriesNamed(slug: string) {
-    const rows = await this.db.many<{ series: string }>(
-      'select distinct series from public.storefront_products where series is not null',
+    const rows = await this.db.many<{ series: string; aliases: string[] | null }>(
+      `select sp.series, s.aliases
+         from public.storefront_products sp
+         left join public.series s on lower(btrim(s.name)) = lower(btrim(sp.series))
+        where sp.series is not null
+        group by sp.series, s.id
+        order by max(sp.created_at) desc, (array_agg(sp.id order by sp.created_at desc, sp.id))[1]`,
     );
-    return rows.map((r) => r.series).filter((name) => slugify(name) === slug);
+    return rows
+      .filter((r) => slugify(r.series) === slug)
+      .map((r) => ({ name: r.series, japanese: japaneseName(r.series, r.aliases) }));
   }
 
   /**
@@ -947,13 +965,17 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
    * path. For search engines: the website's build turns it into the sitemap, a page per product, and the Google Shopping feed.
    */
   async feed() {
-    return this.db.many<StorefrontProductRow & { category_path: string | null }>(
+    return this.db.many<
+      StorefrontProductRow & { category_path: string | null; series_aliases: string[] | null }
+    >(
       `${CATEGORY_PATHS}
       -- the barcode: ours (product details) first, else the one Square holds on the variation (scanned or typed into Square)
-      select p.*, coalesce(nullif(p.jan_code, ''), nullif(v.upc, '')) as jan_code, cp.path as category_path
+      select p.*, coalesce(nullif(p.jan_code, ''), nullif(v.upc, '')) as jan_code, cp.path as category_path,
+             s.aliases as series_aliases
       from public.storefront_products p
       left join cat_paths cp on cp.id = p.category_id
       left join public.catalog_variations v on v.square_variation_id = p.variation_id
+      left join public.series s on lower(btrim(s.name)) = lower(btrim(p.series))
       order by p.created_at desc, p.id
       limit 10000`,
     );
