@@ -13,8 +13,8 @@ import { WinBackService } from './win-back.service.js';
 
 /**
  * Emails shoppers ask for (one reminder of a cart they didn't finish, an item back in stock, new pre-orders from series and makers they
- * follow, new arrivals from makers and characters they follow, off by default) and the ones the shop sends on its own: a request for
- * a review after an order, and 'new since your last order' (win-back, off by default).
+ * follow, new arrivals of series, makers and characters they follow, off by default) and the ones the shop sends on its own: a request
+ * for a review after an order, and 'new since your last order' (win-back, off by default).
  */
 @Module({
   imports: [EmailModule, OrdersModule],
