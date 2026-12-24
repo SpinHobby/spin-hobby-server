@@ -34,6 +34,14 @@ describe('QuoteRequestDto', () => {
       expect(await emailOf(unfinished)).toBeNull();
   });
 
+  it('reads the order asked about, and anything that is not an order number as not given', async () => {
+    const aboutOf = async (aboutOrder?: unknown) =>
+      ((await body(QuoteRequestDto, { ...cart, aboutOrder })) as QuoteRequestDto).aboutOrder;
+    expect(await aboutOf(149)).toBe(149);
+    for (const wrong of [undefined, null, 0, -1, 1.5, '149', 'x', 2 ** 60, {}])
+      expect(await aboutOf(wrong)).toBeNull();
+  });
+
   it('merges repeated variations into one line', async () => {
     const dto = (await body(QuoteRequestDto, {
       ...cart,
