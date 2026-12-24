@@ -280,7 +280,8 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
 - **A refund puts back what the payment took.** A hand-entered unit that was already gone when the payment arrived is
   noted in the order's `check_stock` event, and the refund does not put it on sale. A unit it does free goes first to a
   paid, unshipped order that was short of it (a `stock_moved` event on both), and only then on sale
-  (`orders/short-stock.ts`).
+  (`orders/short-stock.ts`). The refund, cancel and restock answers then say which orders got units and how many went on
+  sale (`unitsWent`).
 - **The buyer's open checkout learns how an unsure payment ended.** For a buyer who proves the order is theirs (the
   tab's `holdToken` or their account), `POST /cart/quote` carries `paymentChecking` while their charge is unsure, then
   `paymentSettled` (`QuoteService.ownSettled`, about the latest of their orders this quote is about, and only that
