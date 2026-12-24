@@ -2,18 +2,21 @@ import { Logger } from '@nestjs/common';
 import sharp from 'sharp';
 import { AppError } from '../../common/errors.js';
 import { oneAtATime } from '../../common/photo-queue.js';
+import { DEFAULT_PHOTO_SIDE, type PhotoSide } from '../../common/photo-side.js';
 import { forwardJpegPhotos } from '../../config/storage.config.js';
+import { fitUnderLimit } from '../../integrations/storage/storage.service.js';
 import { finishedPhoto, type PhotoFile } from './finished-photo.js';
 
 const logger = new Logger('ImageProcessing');
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+/** The largest file Square takes for a catalog photo ("The maximum file size is 15MB", CreateCatalogImage); it states no limit in pixels. */
+export const SQUARE_PHOTO_BYTES = 15_000_000;
 /**
- * The longest side a product photo is kept at. Photos used to go on a 1200 x 1200 square (edited ones at most 1600 px): a tall figure's
- * photo from Gleamshelf (about 3900 x 4800) then had about 960 px for the figure, and the product page, zooming past the square's bars,
- * stretched it again (spin-hobby#110, 2026-11-20). 3072 is sharp on a 2x screen at the page's largest zoom, and a JPEG of it is a few MB.
+ * The longest side of a see-through photo that has to be saved again, also when the shop keeps bigger ones. Square takes no WebP, and as a
+ * PNG one of 4096 px is about 20 MB: it would be packed several times to get it under Square's limit, holding up every other photo.
  */
-export const MAX_PHOTO_SIDE = 3072;
+const MAX_RESAVED_PNG_SIDE = 3072;
 // Matches the storefront's off-white page background ($neutral-50) so product
 // photos blend into the page instead of showing a hard white/gray box edge.
 const BACKGROUND = { r: 250, g: 250, b: 250, alpha: 1 };
@@ -92,15 +95,18 @@ async function artworkRegion(buffer: Buffer, crop: ArtworkCrop): Promise<Buffer>
 }
 
 /**
- * A product photo for the shop: upright, its plain background edges trimmed, at most MAX_PHOTO_SIDE on the long side (never enlarged), in its
- * own shape. No square canvas: the storefront frames each photo itself (a tall photo starts at the figure's face and can be dragged), so
+ * A product photo for the shop: upright, its plain background edges trimmed, at most `maxSide` on the long side (never enlarged), in its own
+ * shape. No square canvas: the storefront frames each photo itself (a tall photo starts at the figure's face and can be dragged), so
  * bars round it only cost resolution. Throws when it cannot be read.
  */
-export async function processProductPhoto(buffer: Buffer): Promise<Buffer> {
-  return oneAtATime(() => trimmedJpeg(buffer));
+export async function processProductPhoto(
+  buffer: Buffer,
+  maxSide: PhotoSide = DEFAULT_PHOTO_SIDE,
+): Promise<Buffer> {
+  return oneAtATime(() => trimmedJpeg(buffer, maxSide));
 }
 
-async function trimmedJpeg(buffer: Buffer): Promise<Buffer> {
+async function trimmedJpeg(buffer: Buffer, maxSide: PhotoSide): Promise<Buffer> {
   try {
     let working = sharp(buffer, READ_DAMAGED).rotate();
     try {
@@ -112,8 +118,8 @@ async function trimmedJpeg(buffer: Buffer): Promise<Buffer> {
 
     return await working
       .resize({
-        width: MAX_PHOTO_SIDE,
-        height: MAX_PHOTO_SIDE,
+        width: maxSide,
+        height: maxSide,
         fit: 'inside',
         withoutEnlargement: true,
       })
@@ -126,29 +132,38 @@ async function trimmedJpeg(buffer: Buffer): Promise<Buffer> {
 }
 
 /**
- * Prepares a photo the admin edited for Square: upright, at most MAX_PHOTO_SIDE on the long side, nothing cropped or
+ * Prepares a photo the admin edited for Square: upright, at most `maxSide` on the long side, nothing cropped or
  * recoloured (the admin already framed it). One that is already so goes as it is, whatever its transparency. Of the
- * others, a picture with a transparent background stays a PNG; anything else becomes a high-quality JPEG. Throws
- * when it cannot be read.
+ * others, a picture with a transparent background stays a PNG; anything else becomes a high-quality JPEG. A small
+ * WebP can become a PNG too big for Square, which is then made smaller until it fits. Throws when it cannot be read.
  */
-export async function processEditedPhoto(buffer: Buffer): Promise<PhotoFile> {
-  return (
-    (await finishedPhoto(buffer, MAX_PHOTO_SIDE)) ?? (await oneAtATime(() => savedAgain(buffer)))
-  );
+export async function processEditedPhoto(
+  buffer: Buffer,
+  maxSide: PhotoSide = DEFAULT_PHOTO_SIDE,
+): Promise<PhotoFile> {
+  const finished = await finishedPhoto(buffer, maxSide);
+  if (finished) return finished;
+  return oneAtATime(async () => {
+    const photo = await savedAgain(buffer, maxSide);
+    const data = await fitUnderLimit(photo.data, photo.contentType, SQUARE_PHOTO_BYTES);
+    if (!data) throw new AppError('That photo is too big for Square, even made smaller.');
+    return { ...photo, data };
+  });
 }
 
-async function savedAgain(buffer: Buffer): Promise<PhotoFile> {
+async function savedAgain(buffer: Buffer, maxSide: PhotoSide): Promise<PhotoFile> {
   try {
     const image = sharp(buffer, READ_DAMAGED).rotate();
     const { hasAlpha } = await image.metadata();
+    const seeThrough = hasAlpha && !(await sharp(buffer, READ_DAMAGED).stats()).isOpaque;
+    const side = seeThrough ? Math.min(maxSide, MAX_RESAVED_PNG_SIDE) : maxSide;
     const resized = image.resize({
-      width: MAX_PHOTO_SIDE,
-      height: MAX_PHOTO_SIDE,
+      width: side,
+      height: side,
       fit: 'inside',
       withoutEnlargement: true,
     });
-    if (hasAlpha && !(await sharp(buffer, READ_DAMAGED).stats()).isOpaque)
-      return { data: await resized.png().toBuffer(), contentType: 'image/png' };
+    if (seeThrough) return { data: await resized.png().toBuffer(), contentType: 'image/png' };
     return {
       data: await resized.flatten({ background: BACKGROUND }).jpeg({ quality: 92 }).toBuffer(),
       contentType: 'image/jpeg',
@@ -164,17 +179,20 @@ async function savedAgain(buffer: Buffer): Promise<PhotoFile> {
  * includes a PNG that could be see-through but is not, such as a screenshot, so its pixels are looked at first. With
  * PHOTO_FORWARD_JPEGS=on a finished JPEG also goes as it is.
  */
-export async function processForSquare(buffer: Buffer): Promise<PhotoFile> {
-  const finished = await finishedPhoto(buffer, MAX_PHOTO_SIDE);
+export async function processForSquare(
+  buffer: Buffer,
+  maxSide: PhotoSide = DEFAULT_PHOTO_SIDE,
+): Promise<PhotoFile> {
+  const finished = await finishedPhoto(buffer, maxSide);
   if (finished?.contentType === 'image/jpeg' && forwardJpegPhotos()) return finished;
   return oneAtATime(async () => {
     try {
       const { hasAlpha } = await sharp(buffer).metadata();
       if (hasAlpha && !(await sharp(buffer, READ_DAMAGED).stats()).isOpaque)
-        return finished ?? (await processEditedPhoto(buffer));
+        return finished ?? (await processEditedPhoto(buffer, maxSide));
     } catch {
       /* fall through to the usual processing */
     }
-    return { data: await processProductPhoto(buffer), contentType: 'image/jpeg' };
+    return { data: await processProductPhoto(buffer, maxSide), contentType: 'image/jpeg' };
   });
 }

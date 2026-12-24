@@ -12,6 +12,7 @@ export type OrderStatus =
   'pending' | 'paid' | 'preorder_reserved' | 'fulfilled' | 'shipped' | 'cancelled' | 'refunded';
 export type PaymentProvider = 'paypal' | 'square';
 export type ShippingMethod = 'standard' | 'express';
+import type { PhotoSide } from '../common/photo-side.js';
 import type { AppRole } from '../modules/auth/roles.js';
 export type { AppRole };
 export type ProductAvailability = 'auto' | 'preorder' | 'backorder' | 'hidden';
@@ -368,6 +369,8 @@ export interface StoreSettingsRow {
   storefront_layout: unknown;
   /** The storefront's look (Admin > Homepage > Theme). Read it through storefrontTheme(). */
   storefront_theme: string;
+  /** The longest side product photos are kept at. Read it through StoreService.photoSide(). */
+  photo_max_side: PhotoSide;
   updated_at: string;
 }
 

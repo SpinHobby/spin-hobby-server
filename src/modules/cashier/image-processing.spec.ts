@@ -1,10 +1,12 @@
+import { randomBytes } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
+import { DEFAULT_PHOTO_SIDE, PHOTO_SIDES } from '../../common/photo-side.js';
 import {
-  MAX_PHOTO_SIDE,
   processEditedPhoto,
   processForSquare,
   processProductPhoto,
+  SQUARE_PHOTO_BYTES,
 } from './image-processing.js';
 
 /** A photo of a tall product: a coloured block on a plain off-white table, like a figure's photo from Gleamshelf. */
@@ -28,12 +30,12 @@ const tallPhoto = (width: number, height: number) =>
     .toBuffer();
 
 describe('product photos keep their resolution (spin-hobby#110)', () => {
-  it('keeps a tall photo tall, not on a square, and big: the longest side up to MAX_PHOTO_SIDE', async () => {
+  it('keeps a tall photo tall, not on a square, and big: the longest side up to DEFAULT_PHOTO_SIDE', async () => {
     const out = await sharp(await processProductPhoto(await tallPhoto(3864, 4832))).metadata();
     // the plain edges are trimmed, so the product's own shape is left: about 0.6 x 0.8 of the photo, scaled to fit 3072
-    expect(out.height).toBe(MAX_PHOTO_SIDE);
-    expect(out.width).toBeGreaterThan(MAX_PHOTO_SIDE * 0.55);
-    expect(out.width).toBeLessThan(MAX_PHOTO_SIDE * 0.65);
+    expect(out.height).toBe(DEFAULT_PHOTO_SIDE);
+    expect(out.width).toBeGreaterThan(DEFAULT_PHOTO_SIDE * 0.55);
+    expect(out.width).toBeLessThan(DEFAULT_PHOTO_SIDE * 0.65);
   });
 
   it('never enlarges a small photo', async () => {
@@ -41,11 +43,11 @@ describe('product photos keep their resolution (spin-hobby#110)', () => {
     expect(Math.max(out.width, out.height)).toBeLessThanOrEqual(800);
   });
 
-  it('keeps an edited photo up to MAX_PHOTO_SIDE (it was 1600), in its own shape', async () => {
+  it('keeps an edited photo up to DEFAULT_PHOTO_SIDE (it was 1600), in its own shape', async () => {
     const edited = await processEditedPhoto(await tallPhoto(2400, 4000));
     const out = await sharp(edited.data).metadata();
-    expect(out.height).toBe(MAX_PHOTO_SIDE);
-    expect(out.width).toBe(Math.round((2400 / 4000) * MAX_PHOTO_SIDE));
+    expect(out.height).toBe(DEFAULT_PHOTO_SIDE);
+    expect(out.width).toBe(Math.round((2400 / 4000) * DEFAULT_PHOTO_SIDE));
   });
 
   it('sends Square a large JPEG for a finished photo', async () => {
@@ -54,6 +56,64 @@ describe('product photos keep their resolution (spin-hobby#110)', () => {
     expect(sent.contentType).toBe('image/jpeg');
     expect(Math.max(out.width, out.height)).toBeGreaterThan(2000);
   });
+});
+
+describe('the photo size the shop chose', () => {
+  const longest = async (photo: Buffer) => {
+    const { width, height } = await sharp(photo).metadata();
+    return Math.max(width, height);
+  };
+
+  it.each(PHOTO_SIDES)('keeps a bigger photo at %i px, in its own shape', async (side) => {
+    const photo = await tallPhoto(500, 5000);
+    const edited = await sharp((await processEditedPhoto(photo, side)).data).metadata();
+    expect([edited.width, edited.height]).toEqual([Math.round(side / 10), side]);
+    // the plain edges are trimmed first, which leaves a product of 300 x 4000
+    expect(await longest((await processForSquare(photo, side)).data)).toBe(Math.min(side, 4000));
+  });
+
+  it('never enlarges a small photo, and forwards a finished one, whatever the size', async () => {
+    const small = await tallPhoto(600, 800);
+    for (const side of PHOTO_SIDES) {
+      expect((await processEditedPhoto(small, side)).data).toBe(small);
+      expect(await longest(await processProductPhoto(small, side))).toBeLessThanOrEqual(800);
+    }
+  });
+
+  it('is High when nothing was chosen', async () => {
+    const photo = await tallPhoto(500, 5000);
+    expect(await processEditedPhoto(photo)).toEqual(await processEditedPhoto(photo, 3072));
+    expect(await processForSquare(photo)).toEqual(await processForSquare(photo, 3072));
+  });
+
+  it('keeps a see-through photo it has to save again at 3072 px at most, and forwards a finished one', async () => {
+    const clear = sharp({
+      create: {
+        width: 4000,
+        height: 100,
+        channels: 4,
+        background: { r: 9, g: 9, b: 9, alpha: 0 },
+      },
+    });
+    const webp = await clear.clone().webp().toBuffer();
+    expect(await longest((await processEditedPhoto(webp, 4096)).data)).toBe(3072);
+    expect(await longest((await processEditedPhoto(webp, 2048)).data)).toBe(2048);
+    const png = await clear.clone().png().toBuffer();
+    expect((await processForSquare(png, 4096)).data).toBe(png);
+  });
+
+  it('makes a see-through picture smaller when its PNG is more than Square takes', async () => {
+    const side = 2400;
+    const grain = await sharp(randomBytes(side * side * 4), {
+      raw: { width: side, height: side, channels: 4 },
+    })
+      .webp({ quality: 40 })
+      .toBuffer();
+    const sent = await processEditedPhoto(grain, 4096);
+    expect(sent.contentType).toBe('image/png');
+    expect(sent.data.length).toBeLessThanOrEqual(SQUARE_PHOTO_BYTES);
+    expect(await longest(sent.data)).toBeLessThan(side);
+  }, 60_000);
 });
 
 describe('photos that are already finished reach Square as they are', () => {
@@ -173,11 +233,11 @@ describe('photos that are already finished reach Square as they are', () => {
     expect([upright.width, upright.height, upright.orientation]).toEqual([600, 800, undefined]);
 
     const big = await processEditedPhoto(
-      await cutout(MAX_PHOTO_SIDE + 100)
+      await cutout(DEFAULT_PHOTO_SIDE + 100)
         .png()
         .toBuffer(),
     );
-    expect((await sharp(big.data).metadata()).width).toBe(MAX_PHOTO_SIDE);
+    expect((await sharp(big.data).metadata()).width).toBe(DEFAULT_PHOTO_SIDE);
 
     const webp = await sharp(await tallPhoto(600, 800))
       .webp()
@@ -190,7 +250,7 @@ describe('photos that are already finished reach Square as they are', () => {
   it('handles several photos at once without any waiting for itself', async () => {
     const png = await opaqueWithAlpha();
     const jpeg = await tallPhoto(600, 800);
-    const sent = await Promise.all([png, jpeg, png, jpeg].map(processForSquare));
+    const sent = await Promise.all([png, jpeg, png, jpeg].map((photo) => processForSquare(photo)));
     expect(sent.map((s) => s.contentType)).toEqual(Array(4).fill('image/jpeg'));
   });
 });

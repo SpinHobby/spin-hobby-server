@@ -1,9 +1,12 @@
 import { Injectable } from '@nestjs/common';
+import sharp from 'sharp';
 import { AppError, errorText, notFound } from '../../../common/errors.js';
+import type { PhotoSide } from '../../../common/photo-side.js';
 import { Db } from '../../../database/db.service.js';
 import { SquareCatalogClient } from '../../../integrations/square/square-catalog.client.js';
 import { processEditedPhoto } from '../../cashier/image-processing.js';
 import { SquareSyncService } from '../../square-sync/square-sync.service.js';
+import { StoreService } from '../../store/store.service.js';
 import { AdminLog } from '../admin-log.service.js';
 
 const MAX_SHOWN = 12;
@@ -32,6 +35,7 @@ export class SquarePhotosService {
     private readonly square: SquareCatalogClient,
     private readonly sync: SquareSyncService,
     private readonly log: AdminLog,
+    private readonly store: StoreService,
   ) {}
 
   private async assertSquareItem(itemId: string) {
@@ -132,8 +136,17 @@ export class SquarePhotosService {
     });
   }
 
-  /** Adds a new photo. With `replaces`, it takes that photo's place and the original is hidden, never deleted. */
-  async add(adminId: string, itemId: string, data: Buffer, replaces: string | null) {
+  /**
+   * Adds a new photo, at most `maxSide` on its long side (the shop's photo size when null). With `replaces`, it takes that photo's place
+   * and the original is hidden, never deleted. `saved` is the size it has in Square: smaller than asked when the file was too big for it.
+   */
+  async add(
+    adminId: string,
+    itemId: string,
+    data: Buffer,
+    replaces: string | null,
+    maxSide: PhotoSide | null = null,
+  ) {
     await this.assertSquareItem(itemId);
     return this.exclusive(itemId, async () => {
       const shownNow = await this.square.readImageIds(itemId).catch(fromSquare);
@@ -148,15 +161,15 @@ export class SquarePhotosService {
             [itemId],
           )
         )?.name ?? 'Product';
-      const created = await this.square
-        .createImage(itemId, name, await processEditedPhoto(data))
-        .catch(fromSquare);
+      const photo = await processEditedPhoto(data, maxSide ?? (await this.store.photoSide()));
+      const { width, height } = await sharp(photo.data).metadata();
+      const created = await this.square.createImage(itemId, name, photo).catch(fromSquare);
       const withoutNew = shownNow.filter((id) => id !== created);
       const shown = replaces
         ? withoutNew.map((id) => (id === replaces ? created : id))
         : [...withoutNew, created];
       await this.apply(adminId, itemId, shown, replaces ? [replaces] : [], []);
-      return { created, ...(await this.list(itemId)) };
+      return { created, saved: { width, height }, ...(await this.list(itemId)) };
     });
   }
 
