@@ -13,7 +13,7 @@ import {
 import { isManualId } from '../../catalog/manual-id.js';
 import { OrdersService } from '../../orders/orders.service.js';
 import { AWAITING_DECISION } from '../../orders/paid-after-cancel.js';
-import { LOCK_STOCK_OF, MOVE_TO_WAITING, UNITS_OF } from '../../orders/short-stock.js';
+import { LOCK_STOCK_OF, MOVE_TO_WAITING, MOVED_FROM, UNITS_OF } from '../../orders/short-stock.js';
 import { STUCK_AFTER_MINUTES } from '../../orders/unsure-charge.js';
 import { formatShopTime } from '../../../common/shop-time.js';
 import { RewardsService } from '../../rewards/rewards.service.js';
@@ -56,18 +56,18 @@ export const STAGE_FACTS_AS_JSON = `exists (select 1 from public.order_events e 
 const REFUNDS_OF = `select id, seq, amount_cents, status, restock, cancel, request_key
   from public.order_refunds where order_id = $1 order by seq`;
 
-/**
- * Puts a hand-entered product's units back: the exact reverse of what OrdersService.recordPayment took off when it was paid, less what
- * MOVE_TO_WAITING has just given to orders still waiting for them.
- */
-const RESTOCK_SHOP_ITEMS = `update public.inventory_snapshots s
-    set quantity = s.quantity + back.qty
-   from (
-     select it.square_variation_id, ${UNITS_OF('$1')} as qty
+/** Order $1's hand-entered units that go back on sale: what its payment took, less what MOVE_TO_WAITING gave to waiting orders. */
+const SHOP_UNITS_BACK = `select it.square_variation_id, ${UNITS_OF('$1')} as qty
        from public.order_items it
        join public.catalog_products p on p.square_item_id = it.square_item_id and p.source = 'manual'
       where it.order_id = $1 and not it.is_preorder
-      group by 1
+      group by 1`;
+
+/** Puts a hand-entered product's units back: the exact reverse of what OrdersService.recordPayment took off when it was paid. */
+const RESTOCK_SHOP_ITEMS = `update public.inventory_snapshots s
+    set quantity = s.quantity + back.qty
+   from (
+     ${SHOP_UNITS_BACK}
    ) back
   where s.square_variation_id = back.square_variation_id and s.quantity is not null
   returning s.square_variation_id as variation_id, back.qty as quantity`;
@@ -109,6 +109,14 @@ interface SquareLine {
   quantity: number;
 }
 
+/** Where an order's freed units went, when some went to paid orders that were waiting for them instead of on sale. */
+export interface UnitsWent {
+  /** The waiting orders, and how many units each got. */
+  toOrders: { orderId: number; quantity: number }[];
+  /** How many units went on sale. */
+  onSale: number;
+}
+
 export interface RefundResult {
   status: string;
   /** Whether the refund email went out this time (never on a repeated request). */
@@ -119,8 +127,10 @@ export interface RefundResult {
   refundedCents: number;
   /** What can still be refunded. */
   remainingCents: number;
-  /** Whether the order's items are back on sale (by this request or an earlier one). */
+  /** Whether the order's items are back on sale (by this request or an earlier one), those in `unitsWent.toOrders` aside. */
   restocked: boolean;
+  /** Only when some of its units went to waiting orders, by this request or an earlier one. */
+  unitsWent?: UnitsWent;
   /**
    * Why putting the items back in Square failed. The refund stands and our own stock already has its units back; POST
    * /admin/orders/:id/restock ("Put items back on sale") tries Square again.
@@ -286,6 +296,7 @@ export class OrderRefundsService {
       refundedCents,
       remainingCents: Math.max(total - refundedCents, 0),
       restocked,
+      ...(await this.unitsWent(order, restocked)),
       ...(restockError ? { restockError } : {}),
       ...(first ? {} : { replayed: true }),
     };
@@ -420,7 +431,13 @@ export class OrderRefundsService {
         'Only a fully refunded order’s items can be put back on sale this way.',
         409,
       );
-    if (order.restocked_at) return { status: order.status, restocked: true, replayed: true };
+    if (order.restocked_at)
+      return {
+        status: order.status,
+        restocked: true,
+        ...(await this.unitsWent(order, true)),
+        replayed: true,
+      };
     if (!order.refund_recorded)
       throw new AppError(
         'This order was refunded before the refund tools recorded whether its items went back on sale. Check the stock in Admin > Products instead.',
@@ -429,7 +446,12 @@ export class OrderRefundsService {
       );
     const { restocked, restockError } = await this.putBack(adminId, order);
     await this.log.write(adminId, 'order.restocked', String(orderId), { restocked });
-    return { status: order.status, restocked, ...(restockError ? { restockError } : {}) };
+    return {
+      status: order.status,
+      restocked,
+      ...(await this.unitsWent(order, restocked)),
+      ...(restockError ? { restockError } : {}),
+    };
   }
 
   /**
@@ -552,6 +574,22 @@ export class OrderRefundsService {
       'select 1 from public.orders where id = $1 and restocked_at is not null',
       [orderId],
     ));
+  }
+
+  /**
+   * The answer's `unitsWent`, when some of the order's units went to waiting orders; nothing for an ordinary restock or none. Read
+   * from the order's history, so a repeated request answers the same as the one that moved them. Square's units count once its half
+   * is done.
+   */
+  private async unitsWent(order: Order, restocked: boolean): Promise<{ unitsWent?: UnitsWent }> {
+    const toOrders = await this.db.many<UnitsWent['toOrders'][number]>(MOVED_FROM, [order.id]);
+    if (!toOrders.length) return {};
+    const own = await this.db.many<{ qty: number }>(SHOP_UNITS_BACK, [order.id]);
+    const square = restocked ? await this.squareLines(order) : [];
+    const onSale =
+      own.reduce((sum, line) => sum + line.qty, 0) +
+      square.reduce((sum, line) => sum + line.quantity, 0);
+    return { unitsWent: { toOrders, onSale } };
   }
 
   /**
