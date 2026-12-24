@@ -203,9 +203,9 @@ of 300 takes about five days: a longer list needs a paid plan and higher `RESEND
 
 To try it on your computer: `EMAIL_BROADCASTS=on SHOP_MAILING_ADDRESS="1 Example St, Calgary" npm run dev:local`, with Mailpit running.
 
-## New arrivals from a maker or character
+## New arrivals of a series, maker or character
 
-A shopper can follow a maker or a character from a product's page for products newly listed and in stock
+A shopper can follow a series, a maker or a character from a product's page for products newly listed and in stock
 (`arrival-follow.service.ts`, run by the reminders scheduler every 15 minutes; tables `arrival_followers`, `arrival_follows` and
 `arrivals_seen`). They get one email listing everything that arrived since they last heard, up to 24 products and then "And N more".
 
@@ -214,9 +214,11 @@ A shopper can follow a maker or a character from a product's page for products n
   whether it is on, and why not.
 - **Pre-order follows are separate** (`follows`). Those shoppers agreed to pre-order news only, so nobody is moved over, and following
   for new arrivals does not bring pre-order news. Someone who asked for both can get one of each on the same day.
-- **Series cannot be followed for new arrivals yet**: series alerts are spin-hobby-server#160.
-- At most one email a day per address (24 hours from the last one), however many makers and characters it follows. The day is taken
-  before sending, so a crash or two servers during a deploy never send two.
+- **A name matches a product's own series, maker or character**, whatever the upper and lower case. A series spelled two ways in the
+  catalog ("Re:Zero" and "Re: Zero") counts as two.
+- `GET /arrival-follows` also lists the `kinds` this server takes, so the website never offers one it would refuse.
+- At most one email a day per address (24 hours from the last one), however many series, makers and characters it follows. The day is
+  taken before sending, so a crash or two servers during a deploy never send two.
 - The very first round records what the shop already has and announces nothing. (Switched off and on again later, it does send what was
   listed in the meantime, up to 14 days back.) After that first round a product is news once: the first time it can be
   bought (in stock, priced, with a photo, not hidden), if it was listed in the last 14 days. So neither a restock

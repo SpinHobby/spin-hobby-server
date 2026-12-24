@@ -114,8 +114,8 @@ export const broadcastsOn = () =>
   ['on', 'true', '1', 'yes'].includes((env('EMAIL_BROADCASTS') ?? '').toLowerCase());
 
 /**
- * Following a maker or character for new arrivals (ArrivalFollowService): off unless FOLLOW_ARRIVALS is `on` (or `true`/`1`), and even
- * then only once SHOP_MAILING_ADDRESS is set.
+ * Following a series, maker or character for new arrivals (ArrivalFollowService): off unless FOLLOW_ARRIVALS is `on` (or `true`/`1`),
+ * and even then only once SHOP_MAILING_ADDRESS is set.
  */
 export const followArrivalsOn = () =>
   ['on', 'true', '1', 'yes'].includes((env('FOLLOW_ARRIVALS') ?? '').toLowerCase());
