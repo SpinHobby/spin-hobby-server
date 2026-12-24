@@ -94,6 +94,46 @@ async function artworkRegion(buffer: Buffer, crop: ArtworkCrop): Promise<Buffer>
   }
 }
 
+/** The longest side of a photo the AI looks at. It is paid by the size of the picture, and the prices on the admin's buttons are for this one. */
+export const AI_PHOTO_SIDE = 1200;
+
+/**
+ * The photo as the AI is shown it: upright and at most AI_PHOTO_SIDE on the long side. Boxes it answers with are fractions of the photo, so
+ * they fit the full-size one too. One that is already so goes as it is, and so does one that cannot be read (the AI then says so).
+ */
+export async function photoForAi(photo: {
+  buffer: Buffer;
+  mimetype: string;
+}): Promise<{ buffer: Buffer; mimetype: string }> {
+  try {
+    const { width, height, orientation = 1 } = await sharp(photo.buffer).metadata();
+    if (Math.max(width, height) <= AI_PHOTO_SIDE && orientation === 1) return photo;
+    const buffer = await oneAtATime(() =>
+      sharp(photo.buffer, READ_DAMAGED)
+        .rotate()
+        .resize({
+          width: AI_PHOTO_SIDE,
+          height: AI_PHOTO_SIDE,
+          fit: 'inside',
+          withoutEnlargement: true,
+        })
+        .flatten({ background: '#ffffff' })
+        .jpeg({ quality: 90 })
+        .toBuffer(),
+    );
+    return { buffer, mimetype: 'image/jpeg' };
+  } catch {
+    return photo;
+  }
+}
+
+/** eBay's own copy of a photo: upright, on white (eBay shows no transparency), at its full size. */
+export async function ebayCopy(photo: Buffer): Promise<Buffer> {
+  return oneAtATime(() =>
+    sharp(photo).rotate().flatten({ background: '#ffffff' }).jpeg({ quality: 92 }).toBuffer(),
+  );
+}
+
 /**
  * A product photo for the shop: upright, its plain background edges trimmed, at most `maxSide` on the long side (never enlarged), in its own
  * shape. No square canvas: the storefront frames each photo itself (a tall photo starts at the figure's face and can be dragged), so

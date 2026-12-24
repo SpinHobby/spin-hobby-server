@@ -2,7 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import { DEFAULT_PHOTO_SIDE, PHOTO_SIDES } from '../../common/photo-side.js';
+import { oneAtATime } from '../../common/photo-queue.js';
 import {
+  ebayCopy,
+  photoForAi,
   processEditedPhoto,
   processForSquare,
   processProductPhoto,
@@ -252,5 +255,56 @@ describe('photos that are already finished reach Square as they are', () => {
     const jpeg = await tallPhoto(600, 800);
     const sent = await Promise.all([png, jpeg, png, jpeg].map((photo) => processForSquare(photo)));
     expect(sent.map((s) => s.contentType)).toEqual(Array(4).fill('image/jpeg'));
+  });
+});
+
+describe('photoForAi', () => {
+  const size = async (photo: Buffer) => {
+    const { width, height } = await sharp(photo).metadata();
+    return [width, height];
+  };
+
+  it('shows the AI a big photo at 1200 px, in its own shape', async () => {
+    const shown = await photoForAi({
+      buffer: await tallPhoto(2304, 3072),
+      mimetype: 'image/webp',
+    });
+    expect(shown.mimetype).toBe('image/jpeg');
+    expect(await size(shown.buffer)).toEqual([900, 1200]);
+  });
+
+  it('turns a photo upright, as the picture its boxes are painted on is', async () => {
+    const buffer = await sharp(await tallPhoto(800, 600))
+      .withMetadata({ orientation: 6 })
+      .toBuffer();
+    expect(await size((await photoForAi({ buffer, mimetype: 'image/jpeg' })).buffer)).toEqual([
+      600, 800,
+    ]);
+  });
+
+  it('leaves a small photo, and one it cannot read, as they are', async () => {
+    const small = { buffer: await tallPhoto(900, 1200), mimetype: 'image/jpeg' };
+    expect(await photoForAi(small)).toBe(small);
+    const broken = { buffer: Buffer.from('x'), mimetype: 'image/png' };
+    expect(await photoForAi(broken)).toBe(broken);
+  });
+});
+
+describe('the photo queue', () => {
+  it.each([
+    ['the copy for the AI', (photo: Buffer) => photoForAi({ buffer: photo, mimetype: '' })],
+    ['the copy for eBay', ebayCopy],
+  ])('%s waits for the photo being worked on', async (_name, make) => {
+    const photo = await tallPhoto(1500, 2000);
+    const order: string[] = [];
+    let finish = () => {};
+    const working = oneAtATime(() => new Promise<void>((done) => (finish = done))).then(() =>
+      order.push('working'),
+    );
+    const copy = make(photo).then(() => order.push('copy'));
+    await new Promise((r) => setTimeout(r, 500));
+    finish();
+    await Promise.all([working, copy]);
+    expect(order).toEqual(['working', 'copy']);
   });
 });
