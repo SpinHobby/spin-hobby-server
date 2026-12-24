@@ -475,7 +475,11 @@ describe('partial refunds add up', () => {
           ? { refund: { id: 'R-ok', status: 'PENDING' } }
           : new Response(
               JSON.stringify({
-                errors: [{ detail: answer === 'no' ? 'Refund amount invalid' : 'Timeout' }],
+                errors: [
+                  answer === 'no'
+                    ? { code: 'INVALID_VALUE', detail: 'Refund amount invalid' }
+                    : { code: 'GATEWAY_TIMEOUT', detail: 'Timeout' },
+                ],
               }),
               {
                 status: answer === 'no' ? 400 : 502,
@@ -504,6 +508,87 @@ describe('partial refunds add up', () => {
       expect(later.body).toMatchObject({ refundedCents: 500 });
       expect(callsTo(fake, '/v2/refunds').at(-1)!.body.idempotency_key).toBe(
         `spin-hobby-refund-${paid.id}-n3`,
+      );
+    } finally {
+      fake.restore();
+    }
+    await settle(paid.id);
+  });
+
+  const answered = (status: number, body: unknown) => () =>
+    new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
+  const squareError = (status: number, code: string) =>
+    answered(status, { errors: [{ category: 'INVALID_REQUEST_ERROR', code, detail: code }] });
+
+  it.each([
+    ['square', 'Square', 'a conflict (409)', squareError(409, 'CONFLICT')],
+    ['square', 'Square', 'a key already used (400)', squareError(400, 'IDEMPOTENCY_KEY_REUSED')],
+    ['square', 'Square', 'a page that is not from Square (403)', answered(403, '<html></html>')],
+    ['paypal', 'PayPal', 'a conflict (409)', answered(409, { name: 'RESOURCE_CONFLICT' })],
+    [
+      'square',
+      'Square',
+      'a lost connection',
+      () => {
+        throw new TypeError('fetch failed');
+      },
+    ],
+  ] as const)(
+    '%s: %s answering %s settles nothing, so the refund waits and is finished with its own key',
+    async (provider, name, _answer, unsettled) => {
+      const paid = await buy([SQR], provider);
+      const requestKey = `unsettled-${paid.id}`;
+      let settled = false;
+      const fake = providers({ refund: () => (settled ? undefined : unsettled()) });
+      const rows = async () =>
+        (
+          await pglite.query(
+            'select seq, amount_cents, status from public.order_refunds where order_id = $1',
+            [paid.id],
+          )
+        ).rows;
+      try {
+        // the same press again, while the provider still has no answer, stays unknown too
+        for (let press = 0; press < 2; press++) {
+          const res = await refund(paid.id, { amountCents: 300, requestKey }).expect(502);
+          expect(await rows()).toEqual([{ seq: 1, amount_cents: 300, status: 'pending' }]);
+          expect(res.body.code).toBe('REFUND_UNCONFIRMED');
+          expect(res.body.error).toContain(`${name} has not confirmed the $3.00 refund`);
+          expect(res.body.error).toContain("Don't start another refund");
+        }
+        expect((await order(paid.id)).refunded_cents).toBe(300);
+        expect(refundMails(fake)).toHaveLength(0);
+
+        settled = true;
+        const done = await refund(paid.id, { amountCents: 300, requestKey }).expect(200);
+        expect(done.body).toMatchObject({ refundedCents: 300, customerEmailed: true });
+        expect(await rows()).toEqual([{ seq: 1, amount_cents: 300, status: 'completed' }]);
+        expect(refundMails(fake)).toHaveLength(1);
+        if (provider === 'square')
+          expect(callsTo(fake, '/v2/refunds').map((c) => c.body.idempotency_key)).toEqual(
+            Array(3).fill(`spin-hobby-refund-${paid.id}-n1`),
+          );
+      } finally {
+        fake.restore();
+      }
+      await settle(paid.id);
+    },
+  );
+
+  it.each([
+    ['square', squareError(400, 'INVALID_VALUE')],
+    ['paypal', answered(422, { name: 'UNPROCESSABLE_ENTITY' })],
+  ] as const)('%s: a final refusal still lets the refund go', async (provider, refused) => {
+    const paid = await buy([SQR], provider);
+    const requestKey = `refused-${paid.id}`;
+    const fake = providers({ refund: refused });
+    try {
+      const res = await refund(paid.id, { amountCents: 300, requestKey }).expect(502);
+      expect(res.body.code).toBeUndefined();
+      expect((await order(paid.id)).refunded_cents).toBe(0);
+      const again = await refund(paid.id, { amountCents: 300, requestKey }).expect(409);
+      expect(again.body.error).toBe(
+        'The payment provider refused this refund. Nothing was refunded.',
       );
     } finally {
       fake.restore();

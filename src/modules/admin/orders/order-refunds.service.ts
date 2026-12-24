@@ -17,6 +17,7 @@ import { LOCK_STOCK_OF, MOVE_TO_WAITING, MOVED_FROM, UNITS_OF } from '../../orde
 import { STUCK_AFTER_MINUTES } from '../../orders/unsure-charge.js';
 import { formatShopTime } from '../../../common/shop-time.js';
 import { RewardsService } from '../../rewards/rewards.service.js';
+import { squareRefusedForCertain, UNSETTLED_STATUSES } from '../../payments/square-answers.js';
 import { testPaymentsActive } from '../../payments/test-payments.js';
 import { SAMPLE_PREFIX } from '../../sample/catalog.js';
 import { AdminLog } from '../admin-log.service.js';
@@ -155,20 +156,26 @@ const counted = (refunds: RefundRow[]) =>
   refunds.filter((r) => r.status !== 'failed').reduce((sum, r) => sum + r.amount_cents, 0);
 
 /**
- * The provider said no for certain (a 4xx answer other than a timeout or rate limit), or was never asked (no keys: our client's own
- * 503), so no money moved and the refund can be let go. Anything else (a network error, a 5xx) leaves the outcome unknown, so the
- * refund stays pending and counts against what is left.
+ * The provider said no for certain (a final 4xx, by the rule charges go by: square-answers.ts), or was never asked (no keys: our
+ * client's own 503), so no money moved and the refund can be let go. Anything else (a network error, a 5xx, a conflict with a request
+ * still running) leaves the outcome unknown, so the refund stays pending and counts against what is left.
  */
 const definitelyRefused = (error: unknown) => {
-  if (error instanceof AppError && !(error instanceof SquareRequestError) && error.status === 503)
-    return true;
-  const status =
-    error instanceof SquareRequestError
-      ? error.httpStatus
-      : error instanceof AppError
-        ? Number(error.extra?.providerStatus)
-        : NaN;
-  return status >= 400 && status < 500 && status !== 408 && status !== 429;
+  if (error instanceof SquareRequestError) return squareRefusedForCertain(error);
+  if (!(error instanceof AppError)) return false;
+  if (error.status === 503) return true;
+  const status = Number(error.extra?.providerStatus);
+  return status >= 400 && status < 500 && !UNSETTLED_STATUSES.has(status);
+};
+
+/** What staff are told when a refund's outcome is unknown: the same dialog's button repeats this refund, never a new one. */
+const unconfirmed = (order: Pick<OrderRow, 'provider'>, refund: RefundRow, error: unknown) => {
+  const provider = order.provider === 'paypal' ? 'PayPal' : 'Square';
+  return new AppError(
+    `${provider} has not confirmed the ${money(refund.amount_cents)} refund on this order, so it is not known yet whether the money went back. Don't start another refund, here or in ${provider}. Leave this window open and press its button again in a few minutes: that asks ${provider} about this same refund. If it still isn't confirmed, look the order up in ${provider}.`,
+    error instanceof AppError ? error.status : 502,
+    'REFUND_UNCONFIRMED',
+  );
 };
 
 /**
@@ -380,7 +387,7 @@ export class OrderRefundsService {
   /**
    * Asks the provider that took the payment. One key per refund, spin-hobby-refund-{order}-n{seq}: asking again (a retry, a double
    * press) returns the provider's first answer, never a second refund. A definite "no" lets the reserved refund go; an unknown
-   * outcome keeps it pending, to be finished by the next request for this order.
+   * outcome keeps it pending, to be finished by the next request for this order, and staff are told so (REFUND_UNCONFIRMED).
    */
   private async ask(order: Order, refund: RefundRow) {
     // a test payment on a local copy with no payment keys (PaymentsService.captureTest) moved no money, so its refund moves none either
@@ -402,11 +409,16 @@ export class OrderRefundsService {
         );
       }
     } catch (error) {
-      if (definitelyRefused(error))
-        await this.db.exec(
-          "update public.order_refunds set status = 'failed' where id = $1 and status = 'pending'",
-          [refund.id],
+      if (!definitelyRefused(error)) {
+        this.logger.warn(
+          `Refund ${refund.seq} of order #${order.id} is not confirmed: ${errorText(error)}`,
         );
+        throw unconfirmed(order, refund, error);
+      }
+      await this.db.exec(
+        "update public.order_refunds set status = 'failed' where id = $1 and status = 'pending'",
+        [refund.id],
+      );
       throw error;
     }
   }
