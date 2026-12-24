@@ -206,13 +206,14 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
    * limit; codes and order emails go until the limit itself). Queued emails go out later, most important first (`drain`).
    * With `queue: false` nothing is ever queued: where it would be, the answer is 'no-room' and the email is not kept (for an email
    * that must be checked again before it goes, such as the win-back email).
+   * `idempotencyKey` names this one email to Resend, which for a day does not send a second email with the same key.
    */
   async deliver(
     to: string,
     subject: string,
     html: string,
     kind: EmailKind = 'order',
-    options: { queue?: boolean } = {},
+    options: { queue?: boolean; idempotencyKey?: string } = {},
   ): Promise<'sent' | 'queued' | 'failed' | 'no-room'> {
     const queue = options.queue ?? true;
     const transport = mailTransport();
@@ -234,7 +235,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(`Resend limit reached: "${subject}" to ${masked(to)} waits in the queue.`);
       return 'queued';
     }
-    const status = await this.toResend(to, subject, page);
+    const status = await this.toResend(to, subject, page, options.idempotencyKey);
     if (status === 200) {
       await this.quota?.count();
       return 'sent';
@@ -308,10 +309,19 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** One email through Resend's API; the HTTP status (200 = accepted). */
-  private async toResend(to: string, subject: string, page: string): Promise<number> {
+  private async toResend(
+    to: string,
+    subject: string,
+    page: string,
+    idempotencyKey?: string,
+  ): Promise<number> {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${resendApiKey()}`, 'Content-Type': 'application/json' },
+      headers: {
+        Authorization: `Bearer ${resendApiKey()}`,
+        'Content-Type': 'application/json',
+        ...(idempotencyKey && { 'Idempotency-Key': idempotencyKey }),
+      },
       body: JSON.stringify({
         from: fromEmail(),
         to: [to],

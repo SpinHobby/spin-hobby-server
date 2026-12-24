@@ -222,6 +222,30 @@ A shopper can follow a maker or a character from a product's page for products n
   Using any other marketing stop link (cart reminder, review request, win-back, the email list) stops these too, because
   `marketing_stops` keeps when an address last said stop; following again after that is a new yes.
 
+## Back in stock
+
+Pressing "Notify me" on a sold-out item asks for one email, "<item> is back at Spin Hobby". Staff can always send it from the product's
+admin page, which emails everyone waiting for that product.
+
+With `RESTOCK_EMAILS=on` it also goes out by itself (`restock-news.service.ts`, run by the reminders scheduler every 15 minutes).
+**It is off unless that is set.** The server's start-up log says whether it is on, and why not.
+
+- Only when the item can be bought: on the shop, with a price and a photo, a counted unit in stock that no open checkout holds. Never
+  for a hidden, closed, sold-out or pre-order product.
+- At most one round of emails per product an hour, counting a staff press, and at most 20 emails tried a round in all, longest waiting first.
+  The hour is read from the alerts' own `notified_at`, so it survives a restart; an alert that is asked for again loses that time.
+- It never queues: at 80% of Resend's limit, or when Resend answers "wait" (429), the round stops and the alerts keep waiting.
+  A staff press still queues, as before.
+- Each alert is marked before its email is sent, so two servers, or a round and a staff press, never send it twice. If the email does not
+  go, the mark is taken off and a later round tries again; Resend is given the same `Idempotency-Key` then, so an email whose answer
+  was lost is not sent again within a day. If the server stops between the mark and the email, that shopper is not emailed
+  unless they ask again.
+- A stop link used after asking wins: that alert is not sent by itself. Asking again after the stop is a new request.
+- While it is on, "Notify me" is refused for an item that is in stock. Otherwise the email would follow within minutes, and anyone could
+  have the shop write to someone else's address.
+- **Switching it on writes to people already waiting** whose item is in stock now, if they asked in the last 180 days. Older alerts are
+  left for staff to send. Look at the waiting alerts in Admin > Products first.
+
 ## Asking for a review
 
 Ten days after an order ships (`REVIEW_REQUEST_DAYS`; `0` turns it off), its shopper gets one email, "How is your Spin Hobby

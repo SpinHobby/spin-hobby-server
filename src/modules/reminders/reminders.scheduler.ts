@@ -4,10 +4,11 @@ import { EmailService } from '../../integrations/email/email.service.js';
 import { ArrivalFollowService } from './arrival-follow.service.js';
 import { CartReminderService } from './cart-reminder.service.js';
 import { FollowService } from './follow.service.js';
+import { RestockNewsService } from './restock-news.service.js';
 import { ReviewRequestService } from './review-request.service.js';
 import { WinBackService } from './win-back.service.js';
 
-/** How often to look for cart reminders and pre-order news that are due. */
+/** How often to look for restock emails, cart reminders and pre-order news that are due. */
 const CHECK_MINUTES = 15;
 
 /** Sends the opt-in emails when they're due (none without RESEND_API_KEY and FROM_EMAIL) and forgets old saved carts. Off in tests. */
@@ -18,6 +19,7 @@ export class RemindersScheduler implements OnModuleInit, OnModuleDestroy {
 
   constructor(
     private readonly email: EmailService,
+    private readonly restocks: RestockNewsService,
     private readonly carts: CartReminderService,
     private readonly follows: FollowService,
     private readonly reviews: ReviewRequestService,
@@ -31,6 +33,12 @@ export class RemindersScheduler implements OnModuleInit, OnModuleDestroy {
     this.timer.unref();
     this.logger.log(
       `Cart reminders and pre-order news: checking every ${CHECK_MINUTES} min${this.email.configured ? '' : ' (no email set up: nothing is sent)'}.`,
+    );
+    const restocksOff = this.restocks.off();
+    this.logger.log(
+      restocksOff
+        ? `Automatic restock emails are off: ${restocksOff}.`
+        : 'Automatic restock emails are on.',
     );
     const off = this.reviews.off();
     this.logger.log(off ? `Review requests are off: ${off}.` : 'Review requests are on.');
@@ -49,6 +57,8 @@ export class RemindersScheduler implements OnModuleInit, OnModuleDestroy {
   }
 
   async run(now = new Date()) {
+    // first: a restocked item can sell out again before the next round
+    const restocks = await this.restocks.sendDue(now).catch((e) => this.fail('restock emails', e));
     const carts = await this.carts.sendDue(now).catch((e) => this.fail('cart reminders', e));
     const news = await this.follows.announceDue(now).catch((e) => this.fail('pre-order news', e));
     // after announceDue, so this week's new pre-orders are already recorded
@@ -60,7 +70,7 @@ export class RemindersScheduler implements OnModuleInit, OnModuleDestroy {
     const arrivals = await this.arrivals
       .sendDue(now)
       .catch((e) => this.fail('new-arrivals news', e));
-    return { carts, news, digests, reviews, winBack, arrivals };
+    return { restocks, carts, news, digests, reviews, winBack, arrivals };
   }
 
   private fail(what: string, e: unknown) {
