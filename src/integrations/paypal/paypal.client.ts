@@ -116,10 +116,11 @@ export class PayPalClient {
 
   /**
    * Refunds part or all of a capture. `requestId` names this one refund (the same id again returns PayPal's first answer, never a
-   * second refund). A refusal carries PayPal's HTTP status in `extra.providerStatus`, so the caller can tell a "no" (4xx) from an
-   * unknown outcome.
+   * second refund). Returns PayPal's refund: its `status` says whether the money went back (COMPLETED) or is still on its way
+   * (PENDING). A refusal carries PayPal's HTTP status in `extra.providerStatus`, so the caller can tell a "no" (4xx) from an unknown
+   * outcome.
    */
-  async refund(captureId: string, amountCents: number, requestId: string) {
+  async refund(captureId: string, amountCents: number, requestId: string): Promise<ExternalJson> {
     const res = await this.post(
       `/v2/payments/captures/${encodeURIComponent(captureId)}/refund`,
       { amount: { currency_code: 'CAD', value: dollars(amountCents) } },
@@ -129,6 +130,21 @@ export class PayPalClient {
       throw new AppError('PayPal rejected the refund.', 502, undefined, {
         providerStatus: res.status,
       });
+    return (await res.json()) as ExternalJson;
+  }
+
+  /** Looks up a refund PayPal accepted earlier (its `status` now). It never moves money. */
+  async getRefund(refundId: string): Promise<ExternalJson> {
+    const res = await providerFetch(
+      'PayPal',
+      `${base()}/v2/payments/refunds/${encodeURIComponent(refundId)}`,
+      { method: 'GET', headers: { Authorization: `Bearer ${await this.token()}` } },
+    );
+    if (!res.ok)
+      throw new AppError('PayPal could not look up this refund.', 502, undefined, {
+        providerStatus: res.status,
+      });
+    return (await res.json()) as ExternalJson;
   }
 
   async verifyWebhook(

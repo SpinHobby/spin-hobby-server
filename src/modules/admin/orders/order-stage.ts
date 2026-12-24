@@ -47,6 +47,9 @@ export type StageOrder = Pick<OrderRow, 'status' | 'total_cents'> &
     restocked_at?: string | null;
   };
 
+/** The label while a refund of the whole order is on its way: the order is neither packed nor refunded. */
+const REFUND_PENDING_LABEL = 'Refund pending';
+
 /** What the order's history adds (STAGE_FACTS_AS_JSON in SQL, stageFacts() from the events): see each field. */
 export interface StageFacts {
   /** Staff marked the pickup order ready (a pickup_ready event). */
@@ -77,10 +80,29 @@ export interface StageAnswer {
   label: string;
   /** Some money went back but the order goes on: its stage and actions are those of the order as it was. */
   partlyRefunded: boolean;
+  /** Everything left is being refunded, but the provider has not finished (refundingRest). */
+  refunding: boolean;
   actions: OrderAction[];
 }
 
 const cents = (v: number | string | null | undefined) => Math.trunc(Number(v ?? 0)) || 0;
+
+/** Statuses of a paid order that goes on. */
+const PAID_OPEN = ['paid', 'fulfilled', 'preorder_reserved', 'shipped'];
+
+/**
+ * Nothing is left of a paid order's money, yet it is not refunded: a refund the provider has not finished covers the rest. Such an
+ * order is not shipped, handed over or refunded again until that refund has ended.
+ */
+export const refundingRest = (
+  order: Pick<StageOrder, 'status' | 'total_cents' | 'refunded_cents'>,
+) =>
+  PAID_OPEN.includes(order.status) &&
+  cents(order.refunded_cents) > 0 &&
+  cents(order.refunded_cents) >= cents(order.total_cents);
+/** What shipping or handing over such an order answers. */
+export const REFUNDING_MESSAGE =
+  'This order is being refunded in full, and the refund is not finished yet, so it can’t be shipped or handed over.';
 
 /**
  * The order's stage, its label and what staff can do with it.
@@ -89,6 +111,7 @@ const cents = (v: number | string | null | undefined) => Math.trunc(Number(v ?? 
  *  - Mark shipped for a paid shipped order (an arrived pre-order too), never for a pickup.
  *  - Ready for pickup and Picked up for a paid pickup order not collected yet ("Ready" again only re-sends an email that failed).
  *  - Put items back on sale for a fully refunded order whose refunds were all recorded by the refund tools and whose items did not go back.
+ *  - Nothing while the refund of everything left is on its way; the label then says so.
  */
 export function orderStage(order: StageOrder, facts: StageFacts = {}): StageAnswer {
   const total = cents(order.total_cents);
@@ -96,7 +119,7 @@ export function orderStage(order: StageOrder, facts: StageFacts = {}): StageAnsw
   const left = Math.max(total - refunded, 0);
   const shipped = order.status === 'shipped' || !!order.shipped_at;
   const pickup = isPickup(order);
-  const paidOpen = ['paid', 'fulfilled', 'preorder_reserved', 'shipped'].includes(order.status);
+  const paidOpen = PAID_OPEN.includes(order.status);
   const money: OrderAction[] = paidOpen && left > 0 ? ['refund'] : [];
   const cancel: OrderAction[] = paidOpen && left > 0 && !shipped ? ['cancel'] : [];
 
@@ -142,11 +165,13 @@ export function orderStage(order: StageOrder, facts: StageFacts = {}): StageAnsw
       stage = 'pending';
       actions = [];
   }
+  const refunding = refundingRest(order);
   return {
     stage,
-    label: STAGE_LABEL[stage],
+    label: refunding ? REFUND_PENDING_LABEL : STAGE_LABEL[stage],
     partlyRefunded: refunded > 0 && refunded < total && order.status !== 'refunded',
-    actions,
+    refunding,
+    actions: refunding ? [] : actions,
   };
 }
 
@@ -159,14 +184,20 @@ export function withStageLabel<T extends StageOrder & StageFacts>(order: T) {
   return { ...order, stage, stage_label: label };
 }
 
-/** The stage fields the admin's order answers carry (added to each order as it was read; nothing renamed). */
-export function withStage<T extends StageOrder & StageFacts>(order: T) {
-  const { stage, label, partlyRefunded, actions } = orderStage(order, order);
+/**
+ * The stage fields the admin's order answers carry (added to each order as it was read; nothing renamed). The label also says when the
+ * order's last refund failed (`refund_failed`, payment-facts.ts), until it is refunded again.
+ */
+export function withStage<T extends StageOrder & StageFacts & { refund_failed?: unknown }>(
+  order: T,
+) {
+  const { stage, label, partlyRefunded, refunding, actions } = orderStage(order, order);
   return {
     ...order,
     stage,
-    stage_label: label,
+    stage_label: order.refund_failed ? `${label}, refund failed` : label,
     partly_refunded: partlyRefunded,
+    refunding,
     actions,
   };
 }
