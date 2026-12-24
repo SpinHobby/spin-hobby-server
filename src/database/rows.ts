@@ -369,8 +369,8 @@ export interface StoreSettingsRow {
   storefront_layout: unknown;
   /** The storefront's look (Admin > Homepage > Theme). Read it through storefrontTheme(). */
   storefront_theme: string;
-  /** The longest side product photos are kept at. Read it through StoreService.photoSide(). */
-  photo_max_side: PhotoSide;
+  /** The longest side product photos are kept at; null until the owner chooses. Read it through StoreService.photoSide(). */
+  photo_max_side: PhotoSide | null;
   updated_at: string;
 }
 
