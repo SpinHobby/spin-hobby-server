@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { AppError } from '../../common/errors.js';
+import { oneAtATime } from '../../common/photo-queue.js';
 import { storagePathFromUrl } from '../../modules/catalog/photo-location.js';
 import { isProduction, port, publicApiUrl } from '../../config/app.config.js';
 import { supabaseServiceKey, supabaseUrl } from '../../config/supabase.config.js';
@@ -53,6 +54,14 @@ export async function fitUnderLimit(
   limit = MAX_IMAGE_BYTES,
 ): Promise<Buffer | null> {
   if (bytes.length <= limit) return bytes;
+  return oneAtATime(() => shrinkToFit(bytes, contentType, limit));
+}
+
+async function shrinkToFit(
+  bytes: Buffer,
+  contentType: string,
+  limit: number,
+): Promise<Buffer | null> {
   try {
     const meta = await sharp(bytes).metadata();
     if (!meta.width || !meta.height) return null;
