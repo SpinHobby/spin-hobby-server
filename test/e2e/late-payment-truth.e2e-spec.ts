@@ -63,13 +63,13 @@ const product = async (stock: number, source: 'manual' | 'square') => {
   );
   return `${id}_V`;
 };
-const cart = (variationId: string, quantity = 1) => ({
-  items: [{ variationId, quantity }],
+const cart = (variationIds: string | string[], quantity = 1) => ({
+  items: [variationIds].flat().map((variationId) => ({ variationId, quantity })),
   shippingMethod: 'standard',
   country: 'CA',
   province: 'AB',
 });
-const intent = (variationId: string, email = BUYER, quantity = 1) =>
+const intent = (variationId: string | string[], email = BUYER, quantity = 1) =>
   http
     .post('/checkout/intent')
     .send({ quote: cart(variationId, quantity), email, billing: address, shipping: address });
@@ -113,6 +113,7 @@ const withProviders = async (
     list?: unknown[];
     paypalOrder?: unknown;
     capture?: (init: RequestInit | undefined) => unknown;
+    inventory?: () => unknown;
     resend?: () => unknown;
   },
   work: () => Promise<unknown>,
@@ -123,6 +124,7 @@ const withProviders = async (
     '/v2/payments': (init) =>
       init?.method === 'GET' ? { payments: o.list ?? [] } : (o.charge ?? hang)(init),
     '/v2/refunds': () => ({ refund: { id: `RF-${unique()}`, status: 'COMPLETED' } }),
+    '/v2/inventory/changes/batch-create': () => o.inventory?.() ?? { counts: [] },
     '/v1/oauth2/token': () => ({ access_token: 'tok' }),
     '/v1/notifications/verify-webhook-signature': () => ({ verification_status: 'SUCCESS' }),
     '/capture': (init) => (o.capture ?? hang)(init),
@@ -163,12 +165,12 @@ const unsure = async (variationId: string, email = BUYER, quantity = 1) => {
 const cancel = (id: number) =>
   http.post(`/admin/orders/${id}/cancel`).set('Authorization', staff.auth).send({}).expect(200);
 /** Another buyer checks out the item and pays at once. */
-const buy = async (variationId: string, email = 'second@example.com') => {
+const buy = async (variationId: string | string[], email = 'second@example.com', quantity = 1) => {
   let id = 0;
   const mail = await withProviders(
     { charge: () => ({ payment: { id: `PAY-${unique()}`, status: 'COMPLETED' } }) },
     async () => {
-      id = (await intent(variationId, email).expect(200)).body.orderId;
+      id = (await intent(variationId, email, quantity).expect(200)).body.orderId;
       await pay(id, email).expect(200);
     },
   );
@@ -860,10 +862,26 @@ describe('a retry that gets Square’s first payment back', () => {
 });
 
 describe('a hand-entered unit freed while a paid order still waits for one', () => {
-  const cancelPaid = (id: number) =>
-    withProviders({}, () =>
-      http.post(`/admin/orders/${id}/cancel`).set('Authorization', owner.auth).send({}).expect(200),
-    );
+  /** The owner's press of `path` on the order, and what the shop answered. */
+  const press = async (
+    id: number,
+    path: 'cancel' | 'refund' | 'restock',
+    body: object = {},
+    inventory?: () => unknown,
+  ) => {
+    let answer: any;
+    await withProviders({ inventory }, async () => {
+      answer = (
+        await http
+          .post(`/admin/orders/${id}/${path}`)
+          .set('Authorization', owner.auth)
+          .send(body)
+          .expect(200)
+      ).body;
+    });
+    return answer;
+  };
+  const cancelPaid = (id: number) => press(id, 'cancel');
   /** An order for `quantity`, cancelled while unanswered, whose payment arrives after the stock was sold to others. */
   const latePaid = async (item: string, others: number, quantity = 1) => {
     const { orderId } = await unsure(item, BUYER, quantity);
@@ -927,8 +945,73 @@ describe('a hand-entered unit freed while a paid order still waits for one', () 
       "update public.orders set status = 'shipped', shipped_at = now() where id = $1",
       [orderId],
     );
-    await cancelPaid(sold[0]);
+    expect((await cancelPaid(sold[0])).unitsWent).toBeUndefined();
     expect(await stockOf(item)).toBe(1);
+  });
+
+  it('is named in the answer with the order it went to, also when the press is repeated', async () => {
+    const { orderId, sold } = await latePaid(await product(1, 'manual'), 1);
+    const unitsWent = { toOrders: [{ orderId, quantity: 1 }], onSale: 0 };
+    const body = { restock: true, requestKey: 'units-went-1' };
+    expect(await press(sold[0], 'refund', body)).toMatchObject({ restocked: true, unitsWent });
+    expect(await press(sold[0], 'refund', body)).toMatchObject({ replayed: true, unitsWent });
+    expect(await press(sold[0], 'restock')).toMatchObject({ replayed: true, unitsWent });
+    // the order that got the unit sent none on: its own refund is an ordinary restock
+    const next = await cancelPaid(orderId);
+    expect(next.restocked).toBe(true);
+    expect(next).not.toHaveProperty('unitsWent');
+  });
+
+  it('is counted apart from the units that went on sale', async () => {
+    const item = await product(3, 'manual');
+    const { orderId } = await unsure(item, BUYER, 2);
+    await cancel(orderId);
+    const { id: sold } = await buy(item, 'second@example.com', 3);
+    await withProviders({}, async () => paymentWebhook(await payment(orderId)));
+    // refunded without a restock: nothing has gone anywhere until the items are put back
+    expect(await press(sold, 'refund')).not.toHaveProperty('unitsWent');
+    expect((await press(sold, 'restock')).unitsWent).toEqual({
+      toOrders: [{ orderId, quantity: 2 }],
+      onSale: 1,
+    });
+    expect(await stockOf(item)).toBe(1);
+  });
+
+  it('is named while Square refuses its half, whose units count as on sale only once it took them', async () => {
+    const [own, square] = [await product(1, 'manual'), await product(1, 'square')];
+    const { orderId } = await unsure(own);
+    await cancel(orderId);
+    const { id: sold } = await buy([own, square]);
+    await withProviders({}, async () => paymentWebhook(await payment(orderId)));
+    const toOrders = [{ orderId, quantity: 1 }];
+    const refused = () =>
+      new Response(JSON.stringify({ errors: [{ detail: 'No such location' }] }), { status: 400 });
+    expect(await press(sold, 'cancel', {}, refused)).toMatchObject({
+      restocked: false,
+      restockError: expect.any(String),
+      unitsWent: { toOrders, onSale: 0 },
+    });
+    expect(await press(sold, 'restock')).toMatchObject({
+      restocked: true,
+      unitsWent: { toOrders, onSale: 1 },
+    });
+  });
+
+  it('names every order that got some', async () => {
+    const item = await product(2, 'manual');
+    const waiting: number[] = [];
+    for (const email of ['first@example.com', 'second@example.com']) {
+      const { orderId } = await unsure(item, email);
+      await cancel(orderId);
+      waiting.push(orderId);
+    }
+    const { id: sold } = await buy(item, 'third@example.com', 2);
+    for (const orderId of waiting)
+      await withProviders({}, async () => paymentWebhook(await payment(orderId)));
+    expect((await cancelPaid(sold)).unitsWent).toEqual({
+      toOrders: waiting.map((orderId) => ({ orderId, quantity: 1 })),
+      onSale: 0,
+    });
   });
 });
 

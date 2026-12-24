@@ -85,6 +85,13 @@ export const paymentAlertEmails = (): string[] => {
 export const reviewRequestDays = () => Math.max(0, envNumber('REVIEW_REQUEST_DAYS', 10));
 
 /**
+ * Restock emails that go out by themselves when an item someone pressed "Notify me" on can be bought again: off unless RESTOCK_EMAILS
+ * is `on` (or `true`/`1`). Off, staff send them from the product's admin page.
+ */
+export const restockEmailsOn = () =>
+  ['on', 'true', '1', 'yes'].includes((env('RESTOCK_EMAILS') ?? '').toLowerCase());
+
+/**
  * The win-back email ("New since your last order"): a marketing email, so it is off unless WIN_BACK is `on` (or `true`/`1`), and even
  * then only once SHOP_MAILING_ADDRESS is set.
  */
@@ -98,6 +105,20 @@ export const winBackDays = () => {
   const days = envNumber('WIN_BACK_DAYS', 90);
   return Number.isFinite(days) ? Math.max(30, Math.round(days)) : 90;
 };
+
+/**
+ * Admin > Send news, the owner's emails to the confirmed email list: off everywhere unless EMAIL_BROADCASTS is `on` (or `true`/`1`),
+ * and even then only once SHOP_MAILING_ADDRESS is set.
+ */
+export const broadcastsOn = () =>
+  ['on', 'true', '1', 'yes'].includes((env('EMAIL_BROADCASTS') ?? '').toLowerCase());
+
+/**
+ * Following a maker or character for new arrivals (ArrivalFollowService): off unless FOLLOW_ARRIVALS is `on` (or `true`/`1`), and even
+ * then only once SHOP_MAILING_ADDRESS is set.
+ */
+export const followArrivalsOn = () =>
+  ['on', 'true', '1', 'yes'].includes((env('FOLLOW_ARRIVALS') ?? '').toLowerCase());
 
 /**
  * Whether shoppers may join the shop's email list (`POST /mailing-list`, the website's footer form). `EMAIL_SIGNUP=on` or `off`; on by

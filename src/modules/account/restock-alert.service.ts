@@ -1,8 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { AppError, notFound } from '../../common/errors.js';
+import { restockEmailsOn } from '../../config/email.config.js';
 import { Db } from '../../database/db.service.js';
 import type { StorefrontProductRow } from '../../database/rows.js';
 import { publicProduct } from '../catalog/product.mapper.js';
+import { RestockNewsService } from '../reminders/restock-news.service.js';
 
 /** A waiting alert's row: the storefront product plus the alert's own id. */
 type AlertRow = StorefrontProductRow & { alert_id: string };
@@ -10,11 +12,16 @@ type AlertRow = StorefrontProductRow & { alert_id: string };
 /** "Email me when this is back in stock": works for guests (email only) and signed-in customers. */
 @Injectable()
 export class RestockAlertService {
-  constructor(private readonly db: Db) {}
+  constructor(
+    private readonly db: Db,
+    private readonly restockNews: RestockNewsService,
+  ) {}
 
   /**
-   * Signing up again re-arms an alert that was already sent. An alert that belongs to an account stays with it: anyone can type
-   * someone else's email here, and taking the alert over would let them cancel it.
+   * Signing up again re-arms an alert that was already sent, and counts as asking today. An alert that belongs to an account stays
+   * with it: anyone can type someone else's email here, and taking the alert over would let them cancel it. While restock emails go
+   * out by themselves, an item that is in stock is refused: the email would follow at once, so anyone could have the shop write to a
+   * stranger.
    */
   async subscribe(email: string, variationId: string, userId: string | null) {
     const variation = await this.db.one(
@@ -22,10 +29,12 @@ export class RestockAlertService {
       [variationId],
     );
     if (!variation) throw new AppError('This product variation is not available.');
+    if (restockEmailsOn() && (await this.restockNews.inStock(variationId)))
+      throw new AppError('This item is back in stock. Reload the page to buy it.', 409);
     await this.db.exec(
       `insert into public.stock_alerts (email, square_variation_id, user_id, notified_at)
        values ($1, $2, $3, null)
-       on conflict (email, square_variation_id) do update set user_id = coalesce(stock_alerts.user_id, excluded.user_id), notified_at = null`,
+       on conflict (email, square_variation_id) do update set user_id = coalesce(stock_alerts.user_id, excluded.user_id), notified_at = null, created_at = now()`,
       [email, variationId, userId],
     );
   }
