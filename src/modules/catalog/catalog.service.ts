@@ -908,7 +908,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           )
         : [],
     ]);
-    // a banner picture is framed on the face: each product carries the focus points an admin set for its photos (photo_focus)
+    // a banner picture is framed on the face: each product carries the focus points of its photos (photo_focus)
     const shown = [...chosen, ...pool];
     const points = shown.length
       ? await this.db.many<{

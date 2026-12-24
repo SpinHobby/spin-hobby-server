@@ -5,6 +5,7 @@ import { likePattern } from '../../../common/validation/rules.js';
 import { Db } from '../../../database/db.service.js';
 import { FRONT_PAGE_SLOTS } from '../../catalog/front-page.js';
 import { photoLocation } from '../../catalog/photo-location.js';
+import type { SizeColumns } from '../../shipping/packed-size.js';
 import type {
   CatalogProductRow,
   CatalogVariationRow,
@@ -72,6 +73,7 @@ items as (
     v.price_cents, v.sku, coalesce(v.is_sellable, false) as sellable,
     coalesce(m.availability, 'auto') as availability, m.series, m.series_id, m.character, m.manufacturer, m.product_line, m.product_type, m.product_version, coalesce(m.jan_code, v.upc) as jan_code,
     m.compare_at_cents, m.order_by_date, m.release_month, m.max_per_customer,
+    m.parcel_weight_g, m.parcel_length_cm, m.parcel_width_cm, m.parcel_height_cm,
     coalesce(m.is_featured, false) as is_featured, coalesce(m.sort_order, 0) as sort_order, m.category_id,
     coalesce(sc.name, p.category) as category,
     i.quantity as stock_count,
@@ -134,6 +136,7 @@ export type ItemRow = Pick<
     | 'sort_order'
     | 'category_id'
   > &
+  SizeColumns &
   Pick<CatalogVariationRow, 'price_cents' | 'sku'> & {
     id: string;
     variation_id: string | null;
@@ -390,6 +393,11 @@ export class CatalogSearchService {
       orderByDate: r.order_by_date,
       rank: r.rank,
       maxPerCustomer: r.max_per_customer,
+      // Its own packed size (grams, cm) for courier rates; null where its category's or the shop's is used.
+      parcelWeightG: r.parcel_weight_g,
+      parcelLengthCm: r.parcel_length_cm,
+      parcelWidthCm: r.parcel_width_cm,
+      parcelHeightCm: r.parcel_height_cm,
       createdAt: r.created_at,
       squareCreatedAt: r.square_created_at,
       addedHereAt: r.added_here_at,
