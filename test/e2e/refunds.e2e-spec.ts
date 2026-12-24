@@ -914,6 +914,47 @@ describe('a refund the provider accepted but has not finished', () => {
     },
   );
 
+  it('an email that could not go out is dropped once staff have made the refund again', async () => {
+    const [p] = PROVIDERS;
+    await freshStock();
+    const paid = await buy([p.item], p.provider);
+    const now = { status: 'PENDING' };
+    const saved = process.env.OWNER_EMAILS;
+    process.env.OWNER_EMAILS = '';
+    const fake = accepting(p, now);
+    const alerts = shop.app.get(OrderAlertsService);
+    /** As if the wait after the failed try were over. */
+    const tryAgain = async () => {
+      await pglite.query(
+        "update public.order_events set data = data - 'tried_at' where order_id = $1 and event_type = 'refund_failed'",
+        [paid.id],
+      );
+      await alerts.notifyPending();
+      await alerts.idle();
+    };
+    try {
+      await refund(paid.id, { amountCents: 300 }).expect(409);
+      now.status = 'FAILED';
+      expect(await check.run()).toEqual({ checked: 1, completed: 0, failed: 1 });
+      await alerts.idle();
+      // made again, and this one is accepted: only part of the order, so its status stays 'paid'
+      now.status = 'COMPLETED';
+      await refund(paid.id, { amountCents: 300 }).expect(409);
+      process.env.OWNER_EMAILS = 'owner@spinhobby.com';
+      await tryAgain();
+      expect(alertMails(fake)).toHaveLength(0);
+      await check.run();
+      await tryAgain();
+      expect(alertMails(fake)).toHaveLength(0);
+      expect((await order(paid.id)).status).toBe('paid');
+    } finally {
+      fake.restore();
+      if (saved === undefined) delete process.env.OWNER_EMAILS;
+      else process.env.OWNER_EMAILS = saved;
+    }
+    await settle(paid.id);
+  });
+
   it('one found ended by the person asking is told to them, not emailed', async () => {
     const [p] = PROVIDERS;
     await freshStock();
