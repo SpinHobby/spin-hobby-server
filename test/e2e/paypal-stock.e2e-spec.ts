@@ -69,9 +69,9 @@ const available = async (variationId: string): Promise<number> =>
 const withProviders = async <T>(work: () => Promise<T>): Promise<T> => {
   const mock = mockFetch({
     '/v2/orders': () => ({ order: { id: `SQ-${unique()}` } }),
+    // a Square charge, and a PayPal refund (/v2/payments/captures/.../refund), of which only the HTTP status is read
     '/v2/payments': () => ({ payment: { id: `PAY-${unique()}`, status: 'COMPLETED' } }),
     '/v1/oauth2/token': () => ({ access_token: 'tok' }),
-    '/refund': () => ({ id: `RF-${unique()}`, status: 'COMPLETED' }),
     '/capture': () => ({
       status: 'COMPLETED',
       purchase_units: [
@@ -262,13 +262,16 @@ describe('with HOLD_PAYPAL_UNITS on', () => {
 
   it('leaves pre-order units out, as Square stock is not what they are sold from', async () => {
     const item = await product(5, { preorder: true });
-    await buy('paypal', item, 2);
+    const orderId = await buy('paypal', item, 2);
     await squareCount(item, 5);
     // the pre-order has closed and the product now sells from Square's stock
     await pglite.query(
       "update public.product_metadata set availability = 'auto', order_by_date = null where square_item_id = $1",
       [item.replace(/_V$/, '')],
     );
+    expect(await available(item)).toBe(5);
+    // the line itself is left out, not only the order's 'preorder_reserved' status
+    await pglite.query("update public.orders set status = 'paid' where id = $1", [orderId]);
     expect(await available(item)).toBe(5);
   });
 });
