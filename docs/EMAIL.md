@@ -238,6 +238,8 @@ With `RESTOCK_EMAILS=on` it also goes out by itself (`restock-news.service.ts`, 
   for a hidden, closed, sold-out or pre-order product.
 - At most one round of emails per product an hour, counting a staff press, and at most 20 emails tried a round in all, longest waiting first.
   The hour is read from the alerts' own `notified_at`, so it survives a restart; an alert that is asked for again loses that time.
+- An address the mail provider refuses keeps waiting too, but is tried after everyone else from then on, so it does not take the
+  others' places in a round. The server remembers this until it restarts.
 - It never queues: at 80% of Resend's limit, or when Resend answers "wait" (429), the round stops and the alerts keep waiting.
   A staff press still queues, as before.
 - Each alert is marked before its email is sent, so two servers, or a round and a staff press, never send it twice. If the email does not
