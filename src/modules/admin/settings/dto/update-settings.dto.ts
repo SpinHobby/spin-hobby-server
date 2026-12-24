@@ -1,4 +1,5 @@
 import { AppError } from '../../../../common/errors.js';
+import { isPhotoSide, type PhotoSide } from '../../../../common/photo-side.js';
 import { Flag, OptionalText, Provided, Rule } from '../../../../common/validation/decorators.js';
 import { storefrontLayout, type StorefrontLayout } from '../layout.js';
 import { themeId, type StorefrontTheme } from '../themes.js';
@@ -54,6 +55,14 @@ export class UpdateSettingsDto {
   @Provided()
   @Rule(themeId)
   storefront_theme?: StorefrontTheme;
+
+  /** The longest side product photos are kept at, in pixels: 2048 (Standard), 3072 (High) or 4096 (Maximum). Never enlarges a photo. */
+  @Provided()
+  @Rule((value) => {
+    if (!isPhotoSide(value)) throw new AppError('Choose a photo size: 2048, 3072 or 4096.');
+    return value;
+  })
+  photo_max_side?: PhotoSide;
 
   @Provided()
   @Rule(wholeNumber('shipping_standard_cents'))

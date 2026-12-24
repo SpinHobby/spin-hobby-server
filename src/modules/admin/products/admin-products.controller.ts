@@ -31,6 +31,7 @@ import { PhotoFrameDto } from './dto/photo-frame.dto.js';
 import { ChannelPhotosDto } from './dto/channel-photos.dto.js';
 import { CatalogSearchService } from './catalog-search.service.js';
 import { LabelsService } from './labels.service.js';
+import { SQUARE_PHOTO_BYTES } from '../../cashier/image-processing.js';
 import { AddPhotoDto, PhotoOrderDto } from './dto/photos.dto.js';
 import { QuickAddDto } from './dto/quick-add.dto.js';
 import { AddStockDto } from './dto/add-stock.dto.js';
@@ -159,7 +160,7 @@ export class AdminProductsController {
     const res = await fetch(url, { signal: AbortSignal.timeout(20_000) }).catch(() => null);
     if (!res?.ok) throw new AppError('That photo could not be loaded.', 502);
     const bytes = Buffer.from(await res.arrayBuffer());
-    if (!bytes.length || bytes.length > 10 * 1024 * 1024)
+    if (!bytes.length || bytes.length > SQUARE_PHOTO_BYTES)
       throw new AppError('That photo has an unexpected size.', 502);
     return new StreamableFile(bytes, { type: res.headers.get('content-type') ?? 'image/jpeg' });
   }
@@ -293,6 +294,7 @@ export class AdminProductsController {
         squareItemId,
         Buffer.from(dto.data, 'base64'),
         dto.replaces,
+        dto.maxSide,
       )),
     };
   }

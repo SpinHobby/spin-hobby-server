@@ -31,7 +31,9 @@ vi.spyOn(photos, 'list').mockImplementation(async (id: string) => {
   if (!PHOTOS[id]) throw new AppError('Product not found.', 404);
   return { shown: PHOTOS[id], hidden: [] };
 });
-const add = vi.spyOn(photos, 'add').mockResolvedValue({ created: 'NEW', shown: [], hidden: [] });
+const add = vi
+  .spyOn(photos, 'add')
+  .mockResolvedValue({ created: 'NEW', saved: { width: 1, height: 1 }, shown: [], hidden: [] });
 
 /** A connected photo computer. */
 async function worker(label = 'Gaming PC') {
@@ -294,7 +296,12 @@ describe('deciding on improved photos', () => {
     const w = await worker();
     for (let i = 0; i < 2; i++) await w.submit((await w.claim())!.id).expect(200);
     add
-      .mockResolvedValueOnce({ created: 'N1', shown: [], hidden: [] })
+      .mockResolvedValueOnce({
+        created: 'N1',
+        saved: { width: 1, height: 1 },
+        shown: [],
+        hidden: [],
+      })
       .mockRejectedValueOnce(new AppError('Square said no.'));
     const r = (
       await http.post(`/admin/photo-batches/${b.batchId}/apply`).set(asStaff).send({}).expect(200)

@@ -1,13 +1,12 @@
 import sharp, { type OutputInfo, type Sharp } from 'sharp';
 import { AppError } from '../../../common/errors.js';
 import { oneAtATime } from '../../../common/photo-queue.js';
-import { MAX_PHOTO_SIDE } from '../../cashier/image-processing.js';
 import { photoBlendOn } from '../../../config/storage.config.js';
 import { blendOnBackground } from './blend-photo.js';
 
-/** The finished photo is a square this many pixels wide: the same as the longest side the shop keeps any photo at (MAX_PHOTO_SIDE), so a
- *  cut-out on the shop background is as sharp as the photo it came from (it was 1600: spin-hobby#110). */
-export const PHOTO_SIZE = MAX_PHOTO_SIDE;
+/** The finished photo is a square this many pixels wide (it was 1600: spin-hobby#110), whatever photo size the shop chose: the product is
+ *  scaled to fill the square, so a bigger one would only enlarge it, and this work already needs the most memory of all photo steps. */
+export const PHOTO_SIZE = 3072;
 /** Space left around the product on each side, as a share of the square (the admin's preview uses the same). */
 export const PHOTO_PADDING = 0.08;
 

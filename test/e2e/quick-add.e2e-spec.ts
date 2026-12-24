@@ -125,10 +125,12 @@ describe('add a product straight into Square', () => {
           categoryId: 'SQCAT',
         }),
       );
-      expect(s.photos).toHaveBeenCalledWith('SQ_QA', 'Rem Figure', [
-        expect.any(Buffer),
-        expect.any(Buffer),
-      ]);
+      expect(s.photos).toHaveBeenCalledWith(
+        'SQ_QA',
+        'Rem Figure',
+        [expect.any(Buffer), expect.any(Buffer)],
+        3072,
+      );
       expect(s.stock).toHaveBeenCalledWith('SQ_QA_V', 3);
 
       const listed = (await http.get('/admin/catalog?q=SQ_QA').set(as).expect(200)).body.items[0];

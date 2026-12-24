@@ -44,9 +44,9 @@ export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 /**
  * An image made smaller in bytes until it fits `limit` (the storage bucket's own limit too): first saved again more tightly at full size,
- * then a little smaller each time (85% of the width and height), keeping its type and transparency. Photos are kept up to 3072 px since
- * 2026-11-20 (spin-hobby#110), and a 3072 px cut-out on a transparent square can be a PNG over 5 MB: adding a product then failed with
- * "Images must be under 5 MB". Null when it cannot be read or still does not fit.
+ * then a little smaller each time (85% of the width and height), keeping its type and transparency. Photos are kept at 3072 px since
+ * 2026-11-20 (spin-hobby#110; the shop can now choose up to 4096), and a 3072 px cut-out on a transparent square can be a PNG over 5 MB:
+ * adding a product then failed with "Images must be under 5 MB". Null when it cannot be read or still does not fit.
  */
 export async function fitUnderLimit(
   bytes: Buffer,

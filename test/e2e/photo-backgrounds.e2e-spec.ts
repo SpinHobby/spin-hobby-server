@@ -209,9 +209,12 @@ describe('a photo from the photo computer, on the shop background', () => {
       .jobs[0];
     expect(ready.cutout).toMatch(/\/imports\//);
 
-    const add = vi
-      .spyOn(photos, 'add')
-      .mockResolvedValue({ created: 'IMG_CLEAR', shown: [], hidden: [] });
+    const add = vi.spyOn(photos, 'add').mockResolvedValue({
+      created: 'IMG_CLEAR',
+      saved: { width: 1, height: 1 },
+      shown: [],
+      hidden: [],
+    });
     await http
       .post(`/admin/photo-batches/photos/${job.id}/apply`)
       .set(asStaff)
@@ -320,9 +323,12 @@ describe('a photo from the photo computer, on the shop background', () => {
       shown: [{ id: 'IMG_2', url: 'https://sq.example/2.jpg' }],
       hidden: [],
     });
-    const add = vi
-      .spyOn(photos, 'add')
-      .mockResolvedValue({ created: 'IMG_WHITE2', shown: [], hidden: [] });
+    const add = vi.spyOn(photos, 'add').mockResolvedValue({
+      created: 'IMG_WHITE2',
+      saved: { width: 1, height: 1 },
+      shown: [],
+      hidden: [],
+    });
     await http
       .post('/admin/photo-batches')
       .set(asStaff)
@@ -358,7 +364,12 @@ describe('a photo from the photo computer, on the shop background', () => {
     expect(before.older).toBeGreaterThanOrEqual(1);
 
     // made transparent later: the cut-out takes the white square's place, which is deleted (it was made from the same cut-out)
-    add.mockResolvedValue({ created: 'IMG_CLEAR2', shown: [], hidden: [] });
+    add.mockResolvedValue({
+      created: 'IMG_CLEAR2',
+      saved: { width: 1, height: 1 },
+      shown: [],
+      hidden: [],
+    });
     const remove = vi.spyOn(photos, 'remove').mockResolvedValue({
       shown: [{ id: 'IMG_CLEAR2', url: 'https://sq.example/c2.png' }],
       hidden: [],
@@ -384,7 +395,12 @@ describe('a photo from the photo computer, on the shop background', () => {
     await pglite.query(
       "insert into public.product_cutouts (square_item_id, image_id, cutout_url, transparent) values ('BG2', 'IMG_BAKED', (select cutout_url from public.product_cutouts where image_id = 'IMG_CLEAR2'), false)",
     );
-    add.mockResolvedValue({ created: 'IMG_BAKED_CLEAR', shown: [], hidden: [] });
+    add.mockResolvedValue({
+      created: 'IMG_BAKED_CLEAR',
+      saved: { width: 1, height: 1 },
+      shown: [],
+      hidden: [],
+    });
     const all = (
       await http.post('/admin/photo-backgrounds/make-transparent').set(asStaff).expect(200)
     ).body;

@@ -45,8 +45,17 @@ describe('UpdateSettingsDto', () => {
     [{ low_stock_threshold: 'lots' }, 'Invalid low_stock_threshold.'],
     [{ handling_days_min: -2 }, 'Invalid handling_days_min.'],
     [{ fx_cad_usd: 0 }, 'Invalid fx_cad_usd.'],
+    [{ photo_max_side: 8000 }, 'Choose a photo size: 2048, 3072 or 4096.'],
+    [{ photo_max_side: null }, 'Choose a photo size: 2048, 3072 or 4096.'],
   ])('rejects %j', async (input, message) => {
     await expect(body(UpdateSettingsDto, input)).rejects.toMatchObject({ message, status: 400 });
+  });
+
+  it('accepts the three photo sizes', async () => {
+    for (const photo_max_side of [2048, 3072, 4096])
+      expect(sentFields(await body(UpdateSettingsDto, { photo_max_side }))).toEqual({
+        photo_max_side,
+      });
   });
 
   it('accepts whole numbers sent as text, as the admin form does', async () => {
