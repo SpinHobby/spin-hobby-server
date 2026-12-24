@@ -42,6 +42,8 @@ type DueAlert = StorefrontProductRow & {
 @Injectable()
 export class RestockNewsService {
   private readonly logger = new Logger(RestockNewsService.name);
+  /** Alerts whose last email did not go, and when it was tried. Kept in memory: after a restart they get their old turn once more. */
+  private readonly refused = new Map<string, number>();
 
   constructor(
     private readonly db: Db,
@@ -113,11 +115,13 @@ export class RestockNewsService {
   /**
    * Sends the restock emails that are due. Returns how many went out. Never queues: a queued email would go out later, when the item
    * may have sold again. When Resend's limit for news is near, or the mail provider cannot be reached, the round stops and the
-   * alerts wait for a later one. An address the provider refuses is passed over, so it cannot keep the others waiting.
+   * alerts wait for a later one. An address the provider refuses is passed over and from then on tried after all the others, so it
+   * cannot keep them waiting.
    */
   async sendDue(now = new Date()) {
     if (this.off()) return 0;
-    const due = await this.due(now);
+    const lastRefused = (alert: DueAlert) => this.refused.get(alert.alert_id) ?? 0;
+    const due = (await this.due(now)).sort((a, b) => lastRefused(a) - lastRefused(b));
     const held = await this.quotes.held([...new Set(due.map((a) => a.alert_variation_id))]);
     let tried = 0;
     let sent = 0;
@@ -135,7 +139,11 @@ export class RestockNewsService {
         return 'no-room' as const;
       });
       if (result === 'no-room') break;
-      if (result === 'sent') sent++;
+      if (result === 'failed') this.refused.set(alert.alert_id, now.getTime());
+      if (result === 'sent') {
+        this.refused.delete(alert.alert_id);
+        sent++;
+      }
     }
     if (sent) this.logger.log(`Sent ${sent} restock email${sent === 1 ? '' : 's'}.`);
     return sent;
