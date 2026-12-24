@@ -169,7 +169,7 @@ describe("recognising a tab's token", () => {
     expect(fresh.holdToken).not.toBe(old.holdToken);
   });
 
-  it('reads the orders by their primary key, never the whole table (the planner, with sequential scans priced out)', async () => {
+  it('never reads the whole orders table: the newest by their primary key, any age by the hash (the planner, with sequential scans priced out)', async () => {
     const literal = KNOWN_HOLD_TOKEN.replace('$1', `'${'0'.repeat(64)}'`)
       .replace('$2::bigint', '5000')
       .replace('$3::int', '7');
@@ -186,10 +186,10 @@ describe("recognising a tab's token", () => {
     const bounded = await plan(literal);
     expect(bounded).toMatch(/Index (Only )?Scan.* using orders_pkey on orders/);
     expect(bounded).not.toMatch(/Seq Scan on orders/);
-    // the lookup before the bound could only read every row
+    // a quote looks however old the order is (OWN_SETTLED, quote.service.ts)
     const unbounded = await plan(
       "select id from public.orders where provider_metadata ->> 'hold_token_hash' = 'x' limit 1",
     );
-    expect(unbounded).toMatch(/Seq Scan on orders/);
+    expect(unbounded).toMatch(/using orders_hold_token_idx on orders/);
   });
 });

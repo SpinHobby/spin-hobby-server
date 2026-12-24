@@ -222,6 +222,51 @@ describe('20261218020000_order_shop_restocked_at', () => {
   });
 });
 
+/** Whether a signed-in or anonymous account may select from the table, and how many policies are there to let one. */
+const directReads = async (pglite: PGlite, table: string) =>
+  (
+    await pglite.query<{ can: boolean; policies: number }>(
+      `select has_any_column_privilege('authenticated', 'public.' || $1, 'select')
+              or has_any_column_privilege('anon', 'public.' || $1, 'select') as can,
+              (select count(*)::int from pg_policies
+                where schemaname = 'public' and tablename = $1) as policies`,
+      [table],
+    )
+  ).rows[0];
+
+describe('20261223132500_orders_private_and_proof_index', () => {
+  it('ends direct reads of existing orders, indexes the checkout proof, keeps every row, and is safe to run twice', async () => {
+    const FILE = '20261223132500_orders_private_and_proof_index.sql';
+    const { pglite } = await createDatabase({ migrations: FILES.filter((f) => f < FILE) });
+    await pglite.exec(
+      `insert into public.orders (status, provider, subtotal_cents, shipping_cents, total_cents, shipping_method, billing_email, billing_address, shipping_address, provider_metadata)
+       values ('paid', 'square', 1000, 0, 1000, 'standard', 'fan@example.com', '{}', '{}', '{"hold_token_hash": "abc"}'),
+              ('paid', 'square', 2000, 0, 2000, 'standard', 'fan@example.com', '{}', '{}', '{}');
+       insert into public.order_items (order_id, square_item_id, square_variation_id, name, unit_price_cents, quantity)
+       select id, 'FIG', 'FIG_V', 'Figure', 1000, 1 from public.orders;`,
+    );
+    const rows = async () => [
+      (await pglite.query('select * from public.orders order by id')).rows,
+      (await pglite.query('select * from public.order_items order by id')).rows,
+    ];
+    const before = await rows();
+    for (const table of ['orders', 'order_items'])
+      expect(await directReads(pglite, table)).toEqual({ can: true, policies: 1 });
+    const sql = readFileSync(join(SOURCE, FILE), 'utf8');
+    for (const run of ['first', 'second']) {
+      await pglite.exec(sql);
+      for (const table of ['orders', 'order_items'])
+        expect(await directReads(pglite, table), run).toEqual({ can: false, policies: 0 });
+      expect(await rows(), run).toEqual(before);
+      const index = await pglite.query(
+        "select 1 from pg_indexes where tablename = 'orders' and indexname = 'orders_hold_token_idx'",
+      );
+      expect(index.rows, run).toHaveLength(1);
+    }
+    await pglite.close();
+  });
+});
+
 /** The whole API starting on such a database: it starts, and GET /health shows the problem without going 503. */
 describe('migrations on /health', () => {
   const saved = { ...process.env };
@@ -291,16 +336,13 @@ describe('migrations on /health', () => {
   });
 });
 
-describe("an order's history (order_events)", () => {
-  it('cannot be read directly by a signed-in account, only through the API', async () => {
-    const { pglite } = await createDatabase();
-    const { rows } = await pglite.query<{ can: boolean; policies: number }>(
-      `select has_table_privilege('authenticated', 'public.order_events', 'select')
-              or has_table_privilege('anon', 'public.order_events', 'select') as can,
-              (select count(*)::int from pg_policies
-                where tablename = 'order_events' and 'authenticated' = any(roles)) as policies`,
-    );
-    expect(rows[0]).toEqual({ can: false, policies: 0 });
-    await pglite.close();
-  });
+describe('orders, their items and their history', () => {
+  it.each(['orders', 'order_items', 'order_events'])(
+    '%s cannot be read directly by a signed-in account, only through the API',
+    async (table) => {
+      const { pglite } = await createDatabase();
+      expect(await directReads(pglite, table)).toEqual({ can: false, policies: 0 });
+      await pglite.close();
+    },
+  );
 });
