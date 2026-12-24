@@ -298,7 +298,7 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
 - **A refund with no certain answer stays pending.** Only a final refusal (the rule charges go by,
   `payments/square-answers.ts`) marks a refund failed. A timeout, a 5xx or a conflict keeps it counted as refunded, staff
   are told it is not confirmed yet (`REFUND_UNCONFIRMED`), and the next request for the order finishes it with its own
-  key before anything else (`OrderRefundsService`).
+  key before anything else (`OrderRefundsService`). If the provider turns our keys down on that repeat, it still waits.
 - **A refund the provider accepted is not done until it says COMPLETED.** Until then its row stays pending, a
   `refund_pending` event holds the provider's id for it, staff read `REFUND_PENDING`, and the buyer is not emailed, no unit
   goes back on sale and the order can't be shipped or handed over when the refund covers all that is left (its label is

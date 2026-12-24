@@ -582,6 +582,36 @@ describe('partial refunds add up', () => {
   );
 
   it.each([
+    ['square', squareError(401, 'UNAUTHORIZED')],
+    ['paypal', answered(403, { name: 'NOT_AUTHORIZED' })],
+  ] as const)(
+    '%s: keys turned down on a repeat say nothing about the first try, so the refund still waits',
+    async (provider, keysTurnedDown) => {
+      const paid = await buy([SQR], provider);
+      const requestKey = `turned-down-${paid.id}`;
+      let answer: (() => unknown) | undefined = answered(504, '');
+      const fake = providers({ refund: () => answer?.() });
+      const press = () => refund(paid.id, { amountCents: 300, requestKey });
+      try {
+        await press().expect(502);
+        answer = keysTurnedDown;
+        expect((await press().expect(502)).body.code).toBe('REFUND_UNCONFIRMED');
+        expect((await order(paid.id)).refunded_cents).toBe(300);
+        answer = undefined;
+        expect((await press().expect(200)).body).toMatchObject({ refundedCents: 300 });
+
+        // on a first try they are a plain refusal: nothing was asked before it
+        answer = keysTurnedDown;
+        await refund(paid.id, { amountCents: 200 }).expect(502);
+        expect((await order(paid.id)).refunded_cents).toBe(300);
+      } finally {
+        fake.restore();
+      }
+      await settle(paid.id);
+    },
+  );
+
+  it.each([
     ['square', squareError(400, 'INVALID_VALUE')],
     ['paypal', answered(422, { name: 'UNPROCESSABLE_ENTITY' })],
   ] as const)('%s: a final refusal still lets the refund go', async (provider, refused) => {
@@ -1046,6 +1076,32 @@ describe('a refund the provider accepted but has not finished', () => {
         .set('Authorization', staff.auth)
         .expect(200);
       expect(slip.text).toContain('Refund in progress: do not pack or hand over.');
+      now.status = 'COMPLETED';
+      await check.run();
+    } finally {
+      fake.restore();
+    }
+  });
+
+  it('a pickup order whose whole refund is on its way is not marked ready or handed over', async () => {
+    const [p] = PROVIDERS;
+    await freshStock();
+    const paid = await buy([p.item], p.provider);
+    await pglite.query("update public.orders set delivery_method = 'pickup' where id = $1", [
+      paid.id,
+    ]);
+    const now = { status: 'PENDING' };
+    const fake = accepting(p, now);
+    try {
+      await refund(paid.id).expect(409);
+      for (const step of ['pickup-ready', 'picked-up']) {
+        const res = await http
+          .post(`/admin/orders/${paid.id}/${step}`)
+          .set('Authorization', staff.auth)
+          .expect(409);
+        expect(res.body.error).toContain('being refunded in full');
+      }
+      expect((await order(paid.id)).status).toBe('paid');
       now.status = 'COMPLETED';
       await check.run();
     } finally {
