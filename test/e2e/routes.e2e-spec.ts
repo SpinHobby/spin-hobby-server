@@ -140,6 +140,7 @@ const EXPECTED: string[] = [
   'GET /admin/photo-proxy [staff]',
   'GET /admin/product-backgrounds [staff]',
   'GET /admin/product-backgrounds/box-art-candidates [staff]',
+  'GET /admin/product-backgrounds/transparent-candidates [staff]',
   'GET /admin/product-lists/items [staff]',
   'GET /admin/product-lists/saved [staff]',
   'GET /admin/product-lists/saved/:id [staff]',
