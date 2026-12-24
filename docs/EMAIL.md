@@ -220,6 +220,8 @@ A shopper can follow a maker or a character from a product's page for products n
   bought (in stock, priced, with a photo, not hidden), if it was listed in the last 14 days. So neither a restock
   of an old listing nor a pre-order from months ago that has now arrived is sent. A product hidden or sold before the email goes is
   left out.
+- An item the shopper also pressed "Notify me" on is left out when a restock email has told them about it, or will by itself because the
+  item is in stock (see "Back in stock"), so they get one email about it.
 - It never queues (`queue: false`): near Resend's limit for news, or when Resend answers "wait" (429), the round stops and the products
   keep waiting. If sending fails outright, a warning is logged and that email is not tried again.
 - Each email has a link to stop each follow, and one that stops them all, which is also what the mail app's own Unsubscribe button uses.

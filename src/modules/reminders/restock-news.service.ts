@@ -19,6 +19,11 @@ const IN_STOCK = `public.catalog_variations v
      join public.inventory_snapshots i on i.square_variation_id = v.square_variation_id and i.quantity > 0
      join (select * from public.storefront_products where ${BUYABLE_SQL}) p on p.id = v.square_item_id and v.is_sellable`;
 
+/** An alert (a) that can still be emailed by itself: asked in the last ALERT_LASTS_DAYS before $1, with no stop from its address since. */
+const STILL_WAITING = `a.notified_at is null
+          and a.created_at > $1::timestamptz - make_interval(days => ${ALERT_LASTS_DAYS})
+          and not exists (select 1 from public.marketing_stops s where s.email = a.email and s.stopped_at >= a.created_at)`;
+
 /** One waiting "Notify me". `asked_at` tells two askings of the same alert apart. */
 interface WaitingAlert {
   id: string;
@@ -92,24 +97,39 @@ export class RestockNewsService {
   }
 
   /**
-   * The alerts to email now, oldest first: asked in the last ALERT_LASTS_DAYS, the item in stock, nobody emailed about that product in
-   * the last PRODUCT_PAUSE_MINUTES (by staff or by itself), and no stop from that address since it asked.
+   * The alerts to email now, oldest first: still waiting, the item in stock, and nobody emailed about that product in the last
+   * PRODUCT_PAUSE_MINUTES (by staff or by itself).
    */
   private due(now: Date) {
     return this.db.many<DueAlert>(
       `select p.*, i.quantity, a.id as alert_id, a.email, a.created_at as asked_at, a.square_variation_id as alert_variation_id
          from ${IN_STOCK}
          join public.stock_alerts a on a.square_variation_id = v.square_variation_id
-        where a.notified_at is null
-          and a.created_at > $1::timestamptz - make_interval(days => $2)
-          and not exists (select 1 from public.marketing_stops s where s.email = a.email and s.stopped_at >= a.created_at)
+        where ${STILL_WAITING}
           and not exists (select 1 from public.stock_alerts told
                             join public.catalog_variations tv on tv.square_variation_id = told.square_variation_id
                            where tv.square_item_id = v.square_item_id
-                             and told.notified_at > $1::timestamptz - make_interval(mins => $3))
+                             and told.notified_at > $1::timestamptz - make_interval(mins => $2))
         order by a.created_at, a.id`,
-      [now.toISOString(), ALERT_LASTS_DAYS, PRODUCT_PAUSE_MINUTES],
+      [now.toISOString(), PRODUCT_PAUSE_MINUTES],
     );
+  }
+
+  /**
+   * The products this address needs no other email about: a restock email has told it, or will by itself in this or a later round
+   * because the item is in stock.
+   */
+  async toldAbout(email: string, now: Date) {
+    const rows = await this.db.many<{ id: string }>(
+      `select distinct av.square_item_id as id from public.stock_alerts a
+         join public.catalog_variations av on av.square_variation_id = a.square_variation_id
+        where a.email = $2
+          and (a.notified_at is not null
+               or ($3 and ${STILL_WAITING}
+                   and a.square_variation_id in (select v.square_variation_id from ${IN_STOCK})))`,
+      [now.toISOString(), email, this.off() === null],
+    );
+    return new Set(rows.map((r) => r.id));
   }
 
   /**
