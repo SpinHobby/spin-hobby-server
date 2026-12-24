@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { StorefrontProductRow } from '../../database/rows.js';
+import { broadcastHtml } from '../../modules/broadcasts/broadcast.email.js';
 import {
   setLiveSales,
   shownPrice,
@@ -78,6 +79,7 @@ const everyPriceEmail = (p: StorefrontProductRow) => ({
   win_back: email.winBackHtml([p], token),
   preorder_news: email.preorderNewsHtml([p], [{ kind: 'all', name: 'all', token }]),
   request: email.requestAnswerHtml(p.name, true, null, p),
+  news: broadcastHtml('New this week', [p], token),
 });
 
 afterEach(() => setLiveSales(null));
