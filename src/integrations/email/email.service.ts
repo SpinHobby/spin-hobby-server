@@ -502,8 +502,8 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * New arrivals from the makers and characters someone follows: the products, how many more there are, a link that stops all of these
-   * emails (first, so the mail app's own Unsubscribe button uses it) and one for each follow.
+   * New arrivals of the series, makers and characters someone follows: the products, how many more there are, a link that stops all of
+   * these emails (first, so the mail app's own Unsubscribe button uses it) and one for each follow.
    */
   arrivalNewsHtml(
     products: StorefrontProductRow[],
