@@ -542,7 +542,7 @@ export class SquareCatalogClient {
   }
 
   /**
-   * Adds photos to an item (converted to JPEG; the first becomes the main picture).
+   * Adds photos to an item (see `processForSquare`; the first becomes the main picture).
    * Returns how many were saved, so a caller that deletes its own copies can check they all arrived.
    */
   async attachPhotos(itemId: string, name: string, photos: Buffer[]): Promise<number> {

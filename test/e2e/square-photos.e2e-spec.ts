@@ -19,7 +19,7 @@ const fake = {
   all: new Set(['A', 'B', 'C']),
   deleted: [] as string[],
   nextId: 1,
-  created: [] as unknown[],
+  created: [] as { data: Buffer; contentType: string }[],
 };
 const spies = [
   vi.spyOn(square, 'readImageIds').mockImplementation(async () => [...fake.shown]),
@@ -34,7 +34,7 @@ const spies = [
   vi.spyOn(square, 'createImage').mockImplementation(async (_item, _name, photo) => {
     const id = `NEW${fake.nextId++}`;
     fake.all.add(id);
-    fake.created.push(photo.contentType);
+    fake.created.push(photo);
     return id;
   }),
   vi.spyOn(square, 'deleteImages').mockImplementation(async (ids) => {
@@ -96,6 +96,8 @@ describe('Square product photos', () => {
     expect(ids(res.body.shown)).toEqual(['B', 'NEW1', 'C']); // the edit took A's place
     expect(ids(res.body.hidden)).toEqual(['A']); // the original is kept, hidden
     expect(fake.deleted).toEqual([]);
+    // the edit was finished already, so Square got the very same file
+    expect(fake.created).toEqual([{ data: Buffer.from(png, 'base64'), contentType: 'image/png' }]);
   });
 
   it('adds a plain new photo at the end', async () => {
