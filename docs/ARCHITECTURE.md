@@ -192,6 +192,7 @@ also warns about badly formatted values (`config/validate-env.ts`).
 | `supabase` | Supabase Auth: sign in, sign up, password reset |
 | `storage` | Photo uploads (Supabase Storage, or the local disk in development) |
 | `email` | Resend: confirmations, shipping notices, restock alerts |
+| `easypost` | EasyPost: courier rates at checkout, and buying shipping labels (Admin > Orders, off without `SHIPPING_LABELS=on`) |
 | `sentry` | Optional error reporting |
 
 Keep these dumb: they translate between our code and the outside service. Business decisions

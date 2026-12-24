@@ -80,6 +80,9 @@ import { OrderRefundsService } from './orders/order-refunds.service.js';
 import { OrdersModule } from '../orders/orders.module.js';
 import { AdminPickupController } from './orders/admin-pickup.controller.js';
 import { AdminPickupService } from './orders/admin-pickup.service.js';
+import { ShippingModule } from '../shipping/shipping.module.js';
+import { ShippingLabelsController } from './orders/shipping-labels.controller.js';
+import { ShippingLabelsService } from './orders/shipping-labels.service.js';
 import { AdminProductsController } from './products/admin-products.controller.js';
 import { AdminProductsService } from './products/admin-products.service.js';
 import { CatalogSearchService } from './products/catalog-search.service.js';
@@ -119,6 +122,7 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     SquareModule,
     StorageModule,
     StoreModule,
+    ShippingModule,
     SquareSyncModule,
   ],
   controllers: [
@@ -132,6 +136,7 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     CharacterHealthController,
     AdminOrdersController,
     AdminPickupController,
+    ShippingLabelsController,
     AdminCategoriesController,
     AdminMerchController,
     AdminSettingsController,
@@ -198,6 +203,7 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     OrdersExportService,
     OrderRefundsService,
     AdminPickupService,
+    ShippingLabelsService,
     AdminSettingsService,
     AdminHomepageService,
     AdminEventsService,
