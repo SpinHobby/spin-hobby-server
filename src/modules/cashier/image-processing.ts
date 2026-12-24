@@ -1,5 +1,9 @@
 import { Logger } from '@nestjs/common';
 import sharp from 'sharp';
+import { AppError } from '../../common/errors.js';
+import { oneAtATime } from '../../common/photo-queue.js';
+import { forwardJpegPhotos } from '../../config/storage.config.js';
+import { finishedPhoto, type PhotoFile } from './finished-photo.js';
 
 const logger = new Logger('ImageProcessing');
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -13,6 +17,14 @@ export const MAX_PHOTO_SIDE = 3072;
 // Matches the storefront's off-white page background ($neutral-50) so product
 // photos blend into the page instead of showing a hard white/gray box edge.
 const BACKGROUND = { r: 250, g: 250, b: 250, alpha: 1 };
+// A slightly damaged photo is still a usable one: it is read as far as it goes.
+const READ_DAMAGED = { failOn: 'none' } as const;
+
+/** The original is never sent in place of a photo that cannot be read: it would take along all the camera wrote into it, its location too. */
+function unreadable(error: unknown): AppError {
+  logger.error(`Error processing photo: ${errorText(error)}`);
+  return new AppError('That photo cannot be read. Save it as a JPEG or PNG and try again.');
+}
 
 // Cleans up a cashier-captured photo for the storefront: auto-orients from
 // EXIF, trims uniform-color table/background edges where present, and
@@ -41,9 +53,12 @@ export interface ArtworkCrop {
 // first with a small margin (already baked into the coordinates upstream)
 // keeps the panel fully inside the frame even after the straightening
 // rotation nudges it. Falls back to the original buffer on any failure,
-// matching processProductPhoto's philosophy of never failing the whole save
-// over a best-effort cleanup step.
+// so a best-effort cleanup step never fails the whole save.
 export async function cropToArtworkRegion(buffer: Buffer, crop: ArtworkCrop): Promise<Buffer> {
+  return oneAtATime(() => artworkRegion(buffer, crop));
+}
+
+async function artworkRegion(buffer: Buffer, crop: ArtworkCrop): Promise<Buffer> {
   try {
     const oriented = sharp(buffer).rotate();
     const meta = await oriented.metadata();
@@ -79,11 +94,15 @@ export async function cropToArtworkRegion(buffer: Buffer, crop: ArtworkCrop): Pr
 /**
  * A product photo for the shop: upright, its plain background edges trimmed, at most MAX_PHOTO_SIDE on the long side (never enlarged), in its
  * own shape. No square canvas: the storefront frames each photo itself (a tall photo starts at the figure's face and can be dragged), so
- * bars round it only cost resolution.
+ * bars round it only cost resolution. Throws when it cannot be read.
  */
 export async function processProductPhoto(buffer: Buffer): Promise<Buffer> {
+  return oneAtATime(() => trimmedJpeg(buffer));
+}
+
+async function trimmedJpeg(buffer: Buffer): Promise<Buffer> {
   try {
-    let working = sharp(buffer).rotate();
+    let working = sharp(buffer, READ_DAMAGED).rotate();
     try {
       working = sharp(await working.trim({ threshold: 24 }).toBuffer());
     } catch {
@@ -102,21 +121,25 @@ export async function processProductPhoto(buffer: Buffer): Promise<Buffer> {
       .jpeg({ quality: 90 })
       .toBuffer();
   } catch (error) {
-    logger.error(`Error processing product photo, using original: ${errorText(error)}`);
-    return buffer;
+    throw unreadable(error);
   }
 }
 
 /**
  * Prepares a photo the admin edited for Square: upright, at most MAX_PHOTO_SIDE on the long side, nothing cropped or
- * recoloured (the admin already framed it). A picture with a transparent background stays a PNG; anything else
- * becomes a high-quality JPEG. Falls back to the original bytes if it cannot be read.
+ * recoloured (the admin already framed it). One that is already so goes as it is, whatever its transparency. Of the
+ * others, a picture with a transparent background stays a PNG; anything else becomes a high-quality JPEG. Throws
+ * when it cannot be read.
  */
-export async function processEditedPhoto(
-  buffer: Buffer,
-): Promise<{ data: Buffer; contentType: string }> {
+export async function processEditedPhoto(buffer: Buffer): Promise<PhotoFile> {
+  return (
+    (await finishedPhoto(buffer, MAX_PHOTO_SIDE)) ?? (await oneAtATime(() => savedAgain(buffer)))
+  );
+}
+
+async function savedAgain(buffer: Buffer): Promise<PhotoFile> {
   try {
-    const image = sharp(buffer).rotate();
+    const image = sharp(buffer, READ_DAMAGED).rotate();
     const { hasAlpha } = await image.metadata();
     const resized = image.resize({
       width: MAX_PHOTO_SIDE,
@@ -124,31 +147,34 @@ export async function processEditedPhoto(
       fit: 'inside',
       withoutEnlargement: true,
     });
-    if (hasAlpha && !(await sharp(buffer).stats()).isOpaque)
+    if (hasAlpha && !(await sharp(buffer, READ_DAMAGED).stats()).isOpaque)
       return { data: await resized.png().toBuffer(), contentType: 'image/png' };
     return {
       data: await resized.flatten({ background: BACKGROUND }).jpeg({ quality: 92 }).toBuffer(),
       contentType: 'image/jpeg',
     };
   } catch (error) {
-    logger.error(`Error processing edited photo, using original: ${errorText(error)}`);
-    return { data: buffer, contentType: 'image/jpeg' };
+    throw unreadable(error);
   }
 }
 
 /**
- * What Square receives for a photo: a picture with a transparent background (a cut-out) stays a PNG as it is, and
- * every other photo gets the usual tidy-up (trimmed, centred on a clean square, JPEG).
+ * What Square receives for a new product's photo: a picture with a transparent background (a cut-out) stays a PNG, as it
+ * is when it is already finished, and every other photo gets the usual tidy-up (plain edges trimmed, JPEG). That
+ * includes a PNG that could be see-through but is not, such as a screenshot, so its pixels are looked at first. With
+ * PHOTO_FORWARD_JPEGS=on a finished JPEG also goes as it is.
  */
-export async function processForSquare(
-  buffer: Buffer,
-): Promise<{ data: Buffer; contentType: string }> {
-  try {
-    const { hasAlpha } = await sharp(buffer).metadata();
-    if (hasAlpha && !(await sharp(buffer).stats()).isOpaque)
-      return await processEditedPhoto(buffer);
-  } catch {
-    /* fall through to the usual processing */
-  }
-  return { data: await processProductPhoto(buffer), contentType: 'image/jpeg' };
+export async function processForSquare(buffer: Buffer): Promise<PhotoFile> {
+  const finished = await finishedPhoto(buffer, MAX_PHOTO_SIDE);
+  if (finished?.contentType === 'image/jpeg' && forwardJpegPhotos()) return finished;
+  return oneAtATime(async () => {
+    try {
+      const { hasAlpha } = await sharp(buffer).metadata();
+      if (hasAlpha && !(await sharp(buffer, READ_DAMAGED).stats()).isOpaque)
+        return finished ?? (await processEditedPhoto(buffer));
+    } catch {
+      /* fall through to the usual processing */
+    }
+    return { data: await processProductPhoto(buffer), contentType: 'image/jpeg' };
+  });
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import {
   MAX_PHOTO_SIDE,
@@ -53,5 +53,144 @@ describe('product photos keep their resolution (spin-hobby#110)', () => {
     const out = await sharp(sent.data).metadata();
     expect(sent.contentType).toBe('image/jpeg');
     expect(Math.max(out.width, out.height)).toBeGreaterThan(2000);
+  });
+});
+
+describe('photos that are already finished reach Square as they are', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  /** A block on a see-through picture: a cut-out, as the photo computer sends it. */
+  const cutout = (side = 400) =>
+    sharp({
+      create: {
+        width: side,
+        height: side,
+        channels: 4,
+        background: { r: 0, g: 0, b: 0, alpha: 0 },
+      },
+    }).composite([
+      {
+        input: {
+          create: { width: 200, height: 200, channels: 3, background: { r: 200, g: 40, b: 90 } },
+        },
+        left: 100,
+        top: 100,
+      },
+    ]);
+  /** A PNG with an alpha channel in which nothing is see-through, and plain edges: a screenshot, for example. */
+  const opaqueWithAlpha = async () =>
+    sharp(await tallPhoto(600, 800))
+      .ensureAlpha()
+      .png()
+      .toBuffer();
+  const carriesNothing = async (photo: Buffer) => {
+    const { exif, xmp, iptc, orientation } = await sharp(photo).metadata();
+    return [exif, xmp, iptc, orientation].every((part) => part === undefined);
+  };
+  /** A phone's GPS position, as sharp writes it into a file. */
+  const GPS = { IFD3: { GPSLatitudeRef: 'N', GPSLatitude: '51/1 2/1 0/1' } };
+
+  it('forwards an edited JPEG and an edited PNG, see-through or not', async () => {
+    const jpeg = await tallPhoto(1500, 2000);
+    expect(await processEditedPhoto(jpeg)).toEqual({ data: jpeg, contentType: 'image/jpeg' });
+    for (const png of [await cutout().png().toBuffer(), await opaqueWithAlpha()]) {
+      const sent = await processEditedPhoto(png);
+      expect(sent.data).toBe(png);
+      expect(sent.contentType).toBe('image/png');
+    }
+  });
+
+  it("forwards a new product's see-through PNG", async () => {
+    const png = await cutout().png().toBuffer();
+    const sent = await processForSquare(png);
+    expect(sent.data).toBe(png);
+    expect(sent.contentType).toBe('image/png');
+  });
+
+  it("trims a new product's PNG that has an alpha channel but nothing see-through, as before", async () => {
+    const sent = await processForSquare(await opaqueWithAlpha());
+    const out = await sharp(sent.data).metadata();
+    expect(sent.contentType).toBe('image/jpeg');
+    expect(out.width).toBeLessThan(400);
+  });
+
+  it("trims a new product's JPEG unless PHOTO_FORWARD_JPEGS is on", async () => {
+    const jpeg = await tallPhoto(600, 800);
+    vi.stubEnv('PHOTO_FORWARD_JPEGS', '');
+    const trimmed = await processForSquare(jpeg);
+    expect(trimmed.data).toEqual(await processProductPhoto(jpeg));
+    expect((await sharp(trimmed.data).metadata()).width).toBeLessThan(400);
+
+    vi.stubEnv('PHOTO_FORWARD_JPEGS', 'on');
+    expect((await processForSquare(jpeg)).data).toBe(jpeg);
+    const withPlace = await sharp(jpeg).withExif(GPS).toBuffer();
+    const sent = await processForSquare(withPlace);
+    expect((await sharp(sent.data).metadata()).width).toBeLessThan(400);
+    expect(await carriesNothing(sent.data)).toBe(true);
+  });
+
+  it('makes a photo with a place in it again, without the place', async () => {
+    for (const photo of [
+      await sharp(await tallPhoto(600, 800))
+        .withExif(GPS)
+        .toBuffer(),
+      await cutout().withExif(GPS).png().toBuffer(),
+    ]) {
+      expect((await sharp(photo).metadata()).exif).toBeDefined();
+      for (const send of [processEditedPhoto, processForSquare]) {
+        const sent = await send(photo);
+        expect(sent.data).not.toEqual(photo);
+        expect(await carriesNothing(sent.data)).toBe(true);
+      }
+    }
+  });
+
+  it('makes a photo that was cut short again too, without the place in it', async () => {
+    const whole = await sharp(await tallPhoto(600, 800))
+      .withExif(GPS)
+      .toBuffer();
+    const damaged = whole.subarray(0, Math.round(whole.length * 0.6));
+    expect((await sharp(damaged).metadata()).exif).toBeDefined();
+    for (const send of [processEditedPhoto, processForSquare])
+      expect(await carriesNothing((await send(damaged)).data)).toBe(true);
+  });
+
+  it('refuses a photo it cannot read instead of sending the original, and goes on with the next', async () => {
+    const withPlace = await sharp(await tallPhoto(600, 800))
+      .withExif(GPS)
+      .toBuffer();
+    const headerOnly = withPlace.subarray(0, 400);
+    for (const send of [processEditedPhoto, processForSquare])
+      await expect(send(headerOnly)).rejects.toThrow('cannot be read');
+    expect((await processForSquare(withPlace)).contentType).toBe('image/jpeg');
+  });
+
+  it('turns a photo upright, scales a big one down and saves a WebP as a JPEG', async () => {
+    const lying = await sharp(await tallPhoto(800, 600))
+      .withMetadata({ orientation: 6 })
+      .toBuffer();
+    const upright = await sharp((await processEditedPhoto(lying)).data).metadata();
+    expect([upright.width, upright.height, upright.orientation]).toEqual([600, 800, undefined]);
+
+    const big = await processEditedPhoto(
+      await cutout(MAX_PHOTO_SIDE + 100)
+        .png()
+        .toBuffer(),
+    );
+    expect((await sharp(big.data).metadata()).width).toBe(MAX_PHOTO_SIDE);
+
+    const webp = await sharp(await tallPhoto(600, 800))
+      .webp()
+      .toBuffer();
+    const saved = await processEditedPhoto(webp);
+    expect(saved.contentType).toBe('image/jpeg');
+    expect((await sharp(saved.data).metadata()).format).toBe('jpeg');
+  });
+
+  it('handles several photos at once without any waiting for itself', async () => {
+    const png = await opaqueWithAlpha();
+    const jpeg = await tallPhoto(600, 800);
+    const sent = await Promise.all([png, jpeg, png, jpeg].map(processForSquare));
+    expect(sent.map((s) => s.contentType)).toEqual(Array(4).fill('image/jpeg'));
   });
 });
