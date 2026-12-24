@@ -157,6 +157,23 @@ Table: `model_jobs` (migration `20261205090000_model_jobs.sql`, which also makes
 `20261205110000_model_jobs_page.sql`). The rules are in
 `admin/model-jobs/model-job-rules.ts`.
 
+## Where the face is (large pictures framed on it)
+
+A large, cropped picture of a product (behind a home page banner ad) is framed on the photo's focus point (`photo_focus`): x and y in percent,
+and a zoom of 1 to 4. Staff can set one by hand; the photo computer can find the rest. Only with `FACE_POINTS=on`: otherwise a claim
+answers an empty list and a report keeps nothing.
+
+1. **Claim.** `POST /gleamshelf/face-points/claim` answers `{ photos: [{ productId, imageUrl }] }`: the main photos of up to 20 products
+   shoppers can see that have no point and have not been answered or cleared before, in product order. Send `{ after: <the last productId> }`
+   for the next ones, until the list is empty. Nothing is reserved.
+2. **Report.** `POST /gleamshelf/face-points/report` with `{ productId, imageUrl, point: { x, y, zoom } }`, or `point: null` when there is no
+   face. A photo it could not look at is not reported, so it is offered again on the next run. `saved` is false when the answer was not used.
+
+The first answer for a photo is kept and a person's choice always wins: a point staff set is never changed, and a photo whose point they
+cleared is not asked about again. A new main photo is. Both routes need the app's token.
+
+Table: `photo_face_looks`, and `photo_focus.set_by` (`person` or `app`), in the migration `20261223195754_face_points.sql`.
+
 ## Not done yet
 
 - A badge in the sidebar with the number of drafts and of new photos waiting to be checked.
