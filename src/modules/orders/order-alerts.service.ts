@@ -45,12 +45,12 @@ const OFF_SQUARE_VARIATIONS = `select distinct oi.square_variation_id
    and o.square_order_id is null and o.status = 'paid' and o.paid_at > now() - interval '30 days'`;
 
 /**
- * The money alerts (a `charge_unanswered_alert`, `paid_after_cancel`, `payment_held_alert` or `refund_failed` event, written `delivered: false`) whose
- * email has not reached every address yet, of the last month (Resend's monthly limit can hold one that long), while they still need a
- * person: a charge still unsure, a late payment not yet refunded or shipped, money still held for a cancelled order, a refund that
- * did not go through and was not made up for. Events from
- * before delivery was recorded (no `delivered` key) count as delivered. One that was tried and failed waits longer each time (10
- * minutes after the first try, then 20, 40... at most 4 hours), so a mail service that stays down neither floods it nor the log.
+ * The money alerts (a `charge_unanswered_alert`, `paid_after_cancel`, `payment_held_alert` or `refund_failed` event, written
+ * `delivered: false`) whose email has not reached every address yet, of the last month (Resend's monthly limit can hold one that long),
+ * while they still need a person: a charge still unsure, a late payment not yet refunded or shipped, money still held for a cancelled
+ * order, a refund that did not go through and that nobody has made again since (the email asks for exactly that). Events from before
+ * delivery was recorded (no `delivered` key) count as delivered. One that was tried and failed waits longer each time (10 minutes after
+ * the first try, then 20, 40... at most 4 hours), so a mail service that stays down neither floods it nor the log.
  */
 const UNDELIVERED_ALERTS = `select e.id
   from public.order_events e
@@ -63,7 +63,9 @@ const UNDELIVERED_ALERTS = `select e.id
            < now() - make_interval(mins => least(5 * power(2, coalesce((e.data ->> 'tries')::int, 0)), 240)::int))
    and case e.event_type when 'charge_unanswered_alert' then ${CHARGE_UNSURE}
                          when 'payment_held_alert' then ${HELD_FOR_CANCELLED}
-                         when 'refund_failed' then o.status <> 'refunded'
+                         when 'refund_failed' then not exists (
+                           select 1 from public.order_refunds later
+                            where later.order_id = e.order_id and later.seq > (e.data ->> 'refund')::int and later.status <> 'failed')
                          else o.status::text = any($1::text[]) end
  order by e.id
  limit 50`;
