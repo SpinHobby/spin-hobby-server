@@ -49,7 +49,7 @@ Gleamshelf is also a photo computer: a gaming PC left on overnight that improves
 
 **The shop's older photos.** Admin, Photos also lists the products shoppers can see whose main photo is not on the shop background yet
 (`GET /admin/product-backgrounds/transparent-candidates`, staff, read only) and sends the ticked ones in groups of 100: main photo only, cut out from the real
-photo, never drawn. Turned-down and drawn photos are listed apart and not ticked. Photos with a cut-out and a background of their own, products whose first photo
+photo, never drawn. Turned-down photos (also when the old one was brought back) and drawn ones are listed apart and not ticked. Photos with a cut-out and a background of their own, products whose first photo
 in Square is not on the website, and products kept in our own database are only named, with where to change them.
 
 The Photos and Descriptions screens do not ask for their lists on a timer: they wait at `GET /admin/job-news?kind=photos|descriptions&since=<version>` (staff;

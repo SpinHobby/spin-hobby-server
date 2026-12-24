@@ -34,7 +34,7 @@ const CANDIDATES_SHOWN = 500;
 type MissingKind =
   /** Nothing in the way: the photo computer can cut it out. */
   | 'ready'
-  /** A new photo of it was made before, and a person chose not to use it. */
+  /** A new photo of it was made before, and a person chose not to use it or brought the old photo back. */
   | 'turnedDown'
   /** It is a clean product photo drawn by the photo computer: cutting that out spoils a box-art picture. */
   | 'drawn'
@@ -46,9 +46,9 @@ type MissingKind =
   | 'notInSquare';
 
 /**
- * The products shoppers can see whose main photo on the website is no transparent cut-out, each with its kind. A product that had a clean
- * photo used on any of its photos counts as drawn, unless its main photo is the one that was replaced (the old photo was brought back):
- * which new photo came from which job is not kept, and a person can still tick it.
+ * The products shoppers can see whose main photo on the website is no transparent cut-out, each with its kind. A main photo that a used
+ * job replaced is back because someone brought it back. A product that had a clean photo used on any of its photos counts as drawn: which
+ * new photo came from which job is not kept, and a person can still tick it.
  */
 const MISSING_TRANSPARENT = `
   select p.square_item_id, p.name, main.image_url,
@@ -60,10 +60,10 @@ const MISSING_TRANSPARENT = `
            when main.id <> (select pi.id from public.product_images pi
                              where pi.square_item_id = p.square_item_id order by pi.sort_order limit 1) then 'otherFirstPhoto'
            when exists (select 1 from public.photo_jobs j
-                         where j.image_id = main.square_image_id and j.status = 'rejected') then 'turnedDown'
+                         where j.image_id = main.square_image_id and j.status in ('rejected', 'applied')) then 'turnedDown'
            when exists (select 1 from public.photo_jobs j
                          where j.square_item_id = p.square_item_id and j.status = 'applied'
-                           and j.details->>'modeUsed' = 'clean' and j.image_id <> main.square_image_id) then 'drawn'
+                           and j.details->>'modeUsed' = 'clean') then 'drawn'
            else 'ready'
          end as kind
     from public.storefront_products sp

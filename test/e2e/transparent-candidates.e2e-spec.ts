@@ -140,17 +140,20 @@ describe('the products whose main photo is not on the shop background yet', () =
     expect(ids(got.ready)).toContain('TC_NO');
   });
 
-  it('lists a drawn clean photo apart, but not when the old photo was brought back', async () => {
+  it('lists a drawn clean photo apart, and an old photo that was brought back with the turned-down ones', async () => {
     await product('TC_DRAWN', ['DRAWN_NEW']);
     await job('TC_DRAWN', 'DRAWN_OLD', 'applied', 'clean');
     await product('TC_BACK', ['BACK_OLD']);
     await job('TC_BACK', 'BACK_OLD', 'applied', 'clean');
+    await product('TC_UNDONE', ['UNDONE_OLD']);
+    await job('TC_UNDONE', 'UNDONE_OLD', 'applied', 'product');
     // an improved photo from the time before cut-outs were kept is a real photo
     await product('TC_REAL', ['REAL_NEW']);
     await job('TC_REAL', 'REAL_OLD', 'applied', 'product');
     const got = await list();
     expect(ids(got.drawn)).toEqual(['TC_DRAWN']);
-    expect(ids(got.ready)).toEqual(expect.arrayContaining(['TC_BACK', 'TC_REAL']));
+    expect(ids(got.turnedDown)).toEqual(['TC_BACK', 'TC_UNDONE']);
+    expect(ids(got.ready)).toContain('TC_REAL');
   });
 
   it('lists apart what a batch cannot help with: a cut-out that is not transparent, another first photo in Square, photos not in Square', async () => {
