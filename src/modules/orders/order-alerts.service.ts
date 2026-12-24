@@ -7,6 +7,7 @@ import { orderAlertEmails, orderAlertsOff, paymentAlertEmails } from '../../conf
 import { isStaging } from '../../config/app.config.js';
 import { CHARGE_UNSURE } from './unsure-charge.js';
 import { HELD_FOR_CANCELLED } from './held-payment.js';
+import { OUTSIDE_SQUARE, UNSHIPPED } from './outside-square.js';
 import { ALSO_PAID_IDS, AWAITING_DECISION } from './paid-after-cancel.js';
 import { UNSURE_ELSEWHERE } from './short-stock.js';
 
@@ -30,7 +31,7 @@ const UNSHIPPED_ORDERS_FOR = `select o.id, min(oi.name) as name, sum(oi.quantity
   join public.order_items oi on oi.order_id = o.id
   left join public.catalog_products p on p.square_item_id = oi.square_item_id
  where oi.square_variation_id = $1 and not oi.is_preorder and coalesce(p.source, 'square') = 'square'
-   and o.status = 'paid' and o.paid_at > now() - interval '30 days'
+   and ${UNSHIPPED}
  group by o.id, o.paid_at, o.square_order_id
  order by o.paid_at desc, o.id desc`;
 
@@ -41,8 +42,7 @@ const UNSHIPPED_ORDERS_FOR = `select o.id, min(oi.name) as name, sum(oi.quantity
 const OFF_SQUARE_VARIATIONS = `select distinct oi.square_variation_id
   from public.orders o
   join public.order_items oi on oi.order_id = o.id
- where oi.square_variation_id = any($1::text[]) and not oi.is_preorder
-   and o.square_order_id is null and o.status = 'paid' and o.paid_at > now() - interval '30 days'`;
+ where oi.square_variation_id = any($1::text[]) and ${OUTSIDE_SQUARE}`;
 
 /**
  * The money alerts (a `charge_unanswered_alert`, `paid_after_cancel` or `payment_held_alert` event, written `delivered: false`) whose
@@ -123,8 +123,9 @@ let warnedNoRecipients = false;
  * For each Square-stocked line of an order: how many it bought, what the stock snapshot says is left, and how many units paid web orders
  * (this one included) have taken that the snapshot does not show. The same rule as QuoteService.held: a paid order counts until Square's
  * count catches up with it (paid after synced_at). Except that Square's count never catches up with an order paid without a Square order
- * (PayPal, a test payment), so one of those counts until it is shipped (paid in the last 30 days, as in UNSHIPPED_ORDERS_FOR).
- * Hand-entered products are left out: the website is their only seller, and markPaid takes their sale off the snapshot itself.
+ * (PayPal, a test payment), so one of those counts until it is shipped (OUTSIDE_SQUARE; QuoteService.held does so only with
+ * HOLD_PAYPAL_UNITS on). Hand-entered products are left out: the website is their only seller, and markPaid takes their sale off the
+ * snapshot itself.
  *
  * Two things beside those: `square_count`, the last count Square's webhook gave since the order was paid (the snapshot is floored at 0,
  * so only this still shows that more were sold than there were), and, for a payment that arrived after a cancel ($2), `unsure`, the
@@ -137,7 +138,7 @@ const STOCK_AFTER_PAYMENT = `select it.square_variation_id, min(it.name) as name
          where oi.square_variation_id = it.square_variation_id and not oi.is_preorder
            and o.paid_at is not null and o.status not in ('pending', 'cancelled', 'refunded')
            and (s.synced_at is null or o.paid_at > s.synced_at
-                or (o.square_order_id is null and o.status = 'paid' and o.paid_at > now() - interval '30 days'))) as sold_since,
+                or ${OUTSIDE_SQUARE})) as sold_since,
        (select (c.count ->> 'quantity')::numeric::int
           from public.webhook_events w
           cross join lateral jsonb_path_query(w.payload, '$.data.object.inventory_counts[*]') as c(count)
