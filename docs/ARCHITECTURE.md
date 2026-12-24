@@ -213,6 +213,17 @@ Keep these dumb: they translate between our code and the outside service. Busine
 
 The server never trusts prices from the browser: step 2 always recalculates from the database.
 
+### What a parcel weighs, and what shipping it costs
+
+`ShippingRatesService` prices a cart as one parcel. Each part of an item's packed size (weight, length, width, height) comes from the
+product, else the nearest category that has it, else the shop's default (`shipping/packed-size.ts`). Two staff endpoints
+(`AdminShippingService`) read the same sizes and rates:
+
+- `GET /admin/shipping/packed-sizes`: how many visible products use their own size, their category's, or only the shop's default, with
+  the list of the last ones. A product counts as having its own size when any part of it is set.
+- `POST /admin/products/:id/shipping-range`: the cheapest courier's full price for one of the product to a few fixed places, before the
+  free-shipping rule. It asks EasyPost (kept for 20 minutes, like checkout's), buys nothing, and says when it is the shop's flat price.
+
 ### Where a product lives: Square or our database
 
 Every product is one row in `catalog_products`, and `source` says where it is managed: `square` (synced from Square) or `manual` (added in the admin, id starts with `manual-`). The admin list shows this, where its photos are kept (`photoSource`: Square, our storage, elsewhere, none) and whether it is on the website.
@@ -247,6 +258,13 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   an order is paid.
 - When a shopper starts checkout, their items are **held** for `ORDER_HOLD_MINUTES` (30). Available
   stock everywhere is `stock − holds`, so two people can't buy the last one.
+- **Square never hears of a PayPal sale**, so its next stock update puts the sold unit back in our copy of the count. With
+  `HOLD_PAYPAL_UNITS=on` (off by default) quotes and checkout keep such a unit out of reach until its order is shipped,
+  refunded or cancelled, or 30 days after payment (`orders/outside-square.ts`, the rule the oversell alerts always use).
+  Staff then lower Square's count when they ship the order: before that the unit is taken off twice, and if nobody does it
+  the unit is for sale again. Product pages show the snapshot itself, so one can still say "in stock" until the cart or
+  checkout refuses it. An in-stock unit bought together with a pre-order is not covered: that order is
+  `preorder_reserved`, not `paid`.
 - A background job cancels unpaid orders after the hold ends, except one whose charge is unsure (asked for, with no
   definite answer yet): that one keeps its items and its code use held, with no time limit, until the provider answers
   or staff cancel it (`orders/unsure-charge.ts`). A payment arriving for an expired order is refused (`ORDER_EXPIRED`)
