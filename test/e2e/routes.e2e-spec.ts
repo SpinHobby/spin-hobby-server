@@ -367,6 +367,8 @@ const EXPECTED: string[] = [
   'POST /gleamshelf/describe-jobs/:id/progress [public]',
   'POST /gleamshelf/describe-jobs/:id/result [public]',
   'POST /gleamshelf/describe-jobs/claim [public]',
+  'POST /gleamshelf/face-points/claim [public]',
+  'POST /gleamshelf/face-points/report [public]',
   'POST /gleamshelf/imports [public]',
   'POST /gleamshelf/jobs/:id/fail [public]',
   'POST /gleamshelf/jobs/:id/progress [public]',
