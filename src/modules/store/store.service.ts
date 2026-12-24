@@ -17,7 +17,10 @@ export class StoreService {
     return row;
   }
 
-  /** The longest side the shop keeps product photos at. A database that has not run the setting's migration yet has the default. */
+  /**
+   * The longest side the shop keeps product photos at: a limit on what is sent to Square. Until the owner chooses one it is the default,
+   * which photos from the photo computer reach; the admin's own uploads are smaller until then (the website decides their size).
+   */
   async photoSide(): Promise<PhotoSide> {
     return (await this.settings()).photo_max_side ?? DEFAULT_PHOTO_SIDE;
   }

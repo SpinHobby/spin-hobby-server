@@ -130,7 +130,10 @@ describe('Square product photos', () => {
     const choose = (photo_max_side: number) =>
       http.put('/admin/settings').set({ Authorization: owner.auth }).send({ photo_max_side });
 
-    expect(await add({})).toBe(3072); // the setting was never touched
+    // the setting was never touched: it says so, and the server's own limit is used
+    const before = await http.get('/admin/settings').set({ Authorization: owner.auth }).expect(200);
+    expect(before.body.settings.photo_max_side).toBeNull();
+    expect(await add({})).toBe(3072);
     expect(await add({ maxSide: 4096 })).toBe(4096);
     const saved = await choose(2048).expect(200);
     expect(saved.body.settings.photo_max_side).toBe(2048);
