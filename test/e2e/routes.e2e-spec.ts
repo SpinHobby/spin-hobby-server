@@ -83,6 +83,7 @@ const EXPECTED: string[] = [
   'GET /admin/accounts/roles [owner]',
   'GET /admin/analytics [staff]',
   'GET /admin/analytics/sources [owner]',
+  'GET /admin/analytics/tests [staff]',
   'GET /admin/audit/access [owner]',
   'GET /admin/audit/documents [auditor]',
   'GET /admin/audit/documents/:id [auditor]',

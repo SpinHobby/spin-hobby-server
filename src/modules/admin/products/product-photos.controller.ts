@@ -21,12 +21,12 @@ export class ProductPhotosController {
 
   /**
    * The products that show on a background of their own (not the shop background): product id to the background's address, null for plain
-   * white. The website asks once and draws each transparent photo on it.
+   * white. The website asks once and draws each transparent photo on it. `boxArt` lists the ones whose background is their box art.
    */
   @Get('backgrounds')
   @Header('Cache-Control', 'public, max-age=30')
   async ownBackgrounds() {
-    return { success: true, items: await this.productBackgrounds.publicBackgrounds() };
+    return { success: true, ...(await this.productBackgrounds.publicBackgrounds()) };
   }
 
   /** The photo by its Square id (`image`) or its address (`src`: in Square, or an eBay copy); `b` only tells caches the background changed. */
