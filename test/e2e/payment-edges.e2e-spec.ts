@@ -129,6 +129,24 @@ const squareCount = (variationId: string, quantity: string) => {
     .send(raw)
     .expect(200);
 };
+/** A signed Square payment.updated delivery: what became of a payment. */
+const squareWebhook = (payment: unknown) => {
+  const raw = JSON.stringify({
+    event_id: `evt-${unique()}`,
+    type: 'payment.updated',
+    created_at: new Date().toISOString(),
+    data: { type: 'payment', object: { payment } },
+  });
+  const signature = createHmac('sha256', 'whsec')
+    .update('https://api.spinhobby.com/webhooks/square' + raw)
+    .digest('base64');
+  return http
+    .post('/webhooks/square')
+    .set('Content-Type', 'application/json')
+    .set('x-square-hmacsha256-signature', signature)
+    .send(raw)
+    .expect(200);
+};
 
 const declined = () =>
   new Response(
@@ -544,6 +562,38 @@ describe('a charge Square refused for certain, though not as a declined card', (
       expect(row.provider_metadata.capture_answered_for).toBeUndefined();
       expect(await types(id)).toEqual(['created']);
       expect(await warnings(item)).toEqual([expect.objectContaining({ code: 'OUT_OF_STOCK' })]);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('still records a completed payment Square tells of after the order was let go, as paid after a cancel', async () => {
+    let payment: Record<string, unknown> = {};
+    // the shop asks Square for the payment itself before it records what a webhook says
+    const mock = square({ charge: invalidRequest, list: () => ({ payment }) });
+    try {
+      const id = (await intent(await oneOff())).body.orderId;
+      await pay(id).expect(402);
+      const released = await order(id);
+      expect(released.status).toBe('cancelled');
+
+      payment = {
+        id: `SQ-PAY-${unique()}`,
+        status: 'COMPLETED',
+        order_id: released.square_order_id,
+        amount_money: { amount: Number(released.total_cents), currency: 'CAD' },
+        receipt_url: 'https://sq/r',
+      };
+      await squareWebhook(payment);
+      await alertsDone();
+      expect(await order(id)).toMatchObject({ status: 'paid', provider_payment_id: payment.id });
+      const late = (await events(id)).filter((e) => e.event_type === 'paid_after_cancel');
+      expect(late).toHaveLength(1);
+      expect(late[0].data).toMatchObject({
+        payment_id: payment.id,
+        via: 'square_webhook',
+        cancel_event: 'payment_failed',
+      });
     } finally {
       mock.restore();
     }

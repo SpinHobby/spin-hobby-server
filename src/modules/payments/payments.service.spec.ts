@@ -11,7 +11,14 @@ const answered = (status: number, code = 'INVALID_VALUE') =>
  * A checkout whose charge Square answers with `error`; `again`: an earlier attempt of it had no definite answer; `first`: there was no
  * earlier attempt.
  */
-const setup = (error: Error, { again = false, first = !again, released = true } = {}) => {
+const setup = (
+  error: Error,
+  {
+    again = false,
+    first = !again,
+    released = true,
+  }: { again?: boolean; first?: boolean; released?: boolean } = {},
+) => {
   const order = {
     id: 7,
     status: 'pending',

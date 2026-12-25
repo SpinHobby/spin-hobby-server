@@ -51,7 +51,7 @@ const alreadyPaid = (order: Pick<OrderRow, 'status'>) =>
 
 /**
  * Square refused the card itself (declined, wrong CVV, insufficient funds): its category for these is PAYMENT_METHOD_ERROR, and no
- * money moved. Of anything else, only a final refusal of the request (squareRefusedForCertain) says the same; a timeout, a 5xx or an
+ * money moved. Of anything else, only a final refusal of the request (squareRefusalIsFinal) says the same; a timeout, a 5xx or an
  * idempotency conflict leaves the outcome unknown, so the order must stay as it is.
  */
 export const squareDeclined = (error: unknown) =>
@@ -320,8 +320,13 @@ export class PaymentsService {
             ))
           ) {
             this.squareOrders.closeLater(order.id);
+            // nothing else would tell the shop of a setup fault that makes Square refuse every charge; its text may repeat the email sent
+            const refusal = error as SquareRequestError;
+            this.logger.warn(
+              `Order #${order.id}: Square refused the charge (HTTP ${refusal.httpStatus}, ${refusal.squareCategories.join(', ')}, ${refusal.squareCodes.join(', ')}): ${refusal.message.replace(/\S+@\S+/g, '(email)')}`,
+            );
             throw new AppError(
-              'The payment could not be taken. You have not been charged. You can try again or use another card.',
+              'The payment could not be taken. You have not been charged. You can try again or use another card. If it happens again, please contact us.',
               402,
               'PAYMENT_DECLINED',
             );
