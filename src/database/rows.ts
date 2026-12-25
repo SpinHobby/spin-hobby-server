@@ -160,6 +160,11 @@ export interface ProductMetadataRow {
   product_type?: string | null;
   /** The version its box names ("Flower Dress", "SUMMER ver."). */
   product_version?: string | null;
+  /** The item's condition and its box's (modules/catalog/product-condition.ts); null: not said. */
+  condition?: string | null;
+  box_condition?: string | null;
+  /** The photos show the very box the buyer gets. Only staff say so: it is a promise to the buyer. */
+  photos_show_box?: boolean;
   jan_code: string | null;
   compare_at_cents: number | null;
   max_per_customer: number | null;
@@ -259,6 +264,11 @@ export interface StorefrontProductRow {
   product_type?: string | null;
   /** The version its box names ("Flower Dress", "SUMMER ver."). */
   product_version?: string | null;
+  /** The item's condition and its box's (modules/catalog/product-condition.ts); null: not said. */
+  condition?: string | null;
+  box_condition?: string | null;
+  /** The photos show the very box the buyer gets. Only staff say so: it is a promise to the buyer. */
+  photos_show_box?: boolean;
   /** Its 3D model, when it has one that is not hidden (product_models; built by the view with these camelCase keys). */
   model?: StorefrontModel | null;
   price_cents: number;
