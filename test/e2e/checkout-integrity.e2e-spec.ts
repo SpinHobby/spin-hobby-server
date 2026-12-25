@@ -396,6 +396,30 @@ describe('stock is re-checked before every charge', () => {
     expect(await events(mine.body.orderId)).toEqual(['created', 'sold_out']);
     await notFoundByBuyer(mine.body.orderId);
   });
+
+  it('starts only one of two charges for the last unit when both checkouts had outlived their hold', async () => {
+    await oneOff('LASTONE');
+    const orders = app.get(OrdersService);
+    const outlived = async (email: string) => {
+      const id = (await intent('LASTONE_V', { email }).expect(200)).body.orderId as number;
+      await pglite.query(
+        "update public.orders set created_at = now() - interval '45 minutes' where id = $1",
+        [id],
+      );
+      return id;
+    };
+    const ids = [await outlived('one@example.com'), await outlived('two@example.com')];
+    // both pass the check before either charge starts
+    for (const id of ids)
+      await orders.assertCapturable({ id, status: 'pending', provider_metadata: {} });
+    const [first, second] = await Promise.allSettled(ids.map((id) => orders.beginCapture(id)));
+    expect(first.status).toBe('fulfilled');
+    expect(second).toMatchObject({ status: 'rejected', reason: { code: 'ORDER_EXPIRED' } });
+    expect((await order(ids[1])).status).toBe('cancelled');
+    expect(await events(ids[1])).toEqual(['created', 'sold_out']);
+    // a retry of the charge that started is not judged by the stock again
+    await expect(orders.beginCapture(ids[0])).resolves.toMatchObject({ again: true });
+  });
 });
 
 describe('a code with one use', () => {
