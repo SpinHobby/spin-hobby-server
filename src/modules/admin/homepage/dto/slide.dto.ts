@@ -2,7 +2,13 @@ import { AppError } from '../../../../common/errors.js';
 import { OptionalText, Provided, Rule, Text } from '../../../../common/validation/decorators.js';
 import { OptionalSortOrder, SortOrder } from '../../dto/sort-order.js';
 import type { PhotoFrame } from '../../products/photo-frames.service.js';
-import { backdropValue, optionalMoment, photoFocusValue, pickedProducts } from '../banner.js';
+import {
+  adEventId,
+  backdropValue,
+  optionalMoment,
+  photoFocusValue,
+  pickedProducts,
+} from '../banner.js';
 
 /** A new homepage banner. */
 export class CreateSlideDto {
@@ -35,6 +41,10 @@ export class CreateSlideDto {
 
   @Rule((v) => optionalMoment(v, 'endsAt', 'end'))
   endsAt: string | null = null;
+
+  /** The event the ad is for: on top of the dates, it shows only while that event is visible, confirmed and not over. */
+  @Rule(adEventId)
+  eventId: string | null = null;
 
   /** What shows behind the words: product photos, the photo in `imageUrl`, or the products in `productIds`. */
   @Rule((v) => (v === undefined || v === null ? 'products' : backdropValue(v)))
@@ -89,6 +99,11 @@ export class UpdateSlideDto {
   @Provided()
   @Rule((v) => optionalMoment(v, 'endsAt', 'end'))
   endsAt?: string | null;
+
+  /** Null unties the ad from its event. */
+  @Provided()
+  @Rule(adEventId)
+  eventId?: string | null;
 
   @Provided()
   @Rule((v) => backdropValue(v))

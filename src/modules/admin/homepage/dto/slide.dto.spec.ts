@@ -86,6 +86,24 @@ describe('photoFocus', () => {
   });
 });
 
+describe('eventId', () => {
+  const eventId = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+
+  it('ties an ad to an event, and null or blank ties it to none', async () => {
+    expect(await body(CreateSlideDto, { headline: 'x', eventId })).toMatchObject({ eventId });
+    expect(await body(CreateSlideDto, { headline: 'x' })).toMatchObject({ eventId: null });
+    expect(sentFields(await body(UpdateSlideDto, { eventId }))).toEqual({ eventId });
+    expect(sentFields(await body(UpdateSlideDto, { eventId: '' }))).toEqual({ eventId: null });
+    expect(sentFields(await body(UpdateSlideDto, { headline: 'x' }))).toEqual({ headline: 'x' });
+  });
+
+  it.each(['new-1', 7])('refuses %j', async (sent) => {
+    await expect(body(UpdateSlideDto, { eventId: sent })).rejects.toMatchObject({
+      message: 'eventId must be the id of an event.',
+    });
+  });
+});
+
 describe('ReorderSlidesDto', () => {
   it('takes a list of ids', async () => {
     expect(await body(ReorderSlidesDto, { ids: ['a', 'b'] })).toMatchObject({ ids: ['a', 'b'] });
