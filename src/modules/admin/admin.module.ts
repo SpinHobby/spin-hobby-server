@@ -20,6 +20,8 @@ import { AdminModelJobsController } from './model-jobs/admin-model-jobs.controll
 import { GleamshelfModelJobsController } from './model-jobs/gleamshelf-model-jobs.controller.js';
 import { ModelJobsService } from './model-jobs/model-jobs.service.js';
 import { ModelFiles } from './model-jobs/model-files.js';
+import { GleamshelfFacePointsController } from './products/gleamshelf-face-points.controller.js';
+import { FacePointsService } from './products/face-points.service.js';
 import { Module } from '@nestjs/common';
 import { GoogleDriveModule } from '../../integrations/google-drive/google-drive.module.js';
 import { AdminAccountsController } from './accounts/admin-accounts.controller.js';
@@ -166,6 +168,7 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     GleamshelfController,
     AdminModelJobsController,
     GleamshelfModelJobsController,
+    GleamshelfFacePointsController,
     ProductListsController,
     ReceiptsController,
     ReceiptReaderController,
@@ -197,6 +200,7 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     ChannelPhotosService,
     PhotoFramesService,
     PhotoFocusService,
+    FacePointsService,
     CatalogHealthService,
     CharacterHealthService,
     AdminRequestsService,

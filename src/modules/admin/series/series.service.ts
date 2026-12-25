@@ -77,7 +77,10 @@ export class SeriesService {
     if (!series) throw new AppError('Enter a series name.');
     if (aliases.length)
       await this.db.exec(
-        `update public.series set aliases = (select array(select distinct unnest(aliases || $2::text[]))) where id = $1`,
+        // each name once, in the order they were entered: the first Japanese one is shown on the website (japaneseName)
+        `update public.series set aliases = array(
+           select name from unnest(aliases || $2::text[]) with ordinality as entered(name, place)
+            group by name order by min(place)) where id = $1`,
         [series.id, aliases],
       );
     if (series.created)
