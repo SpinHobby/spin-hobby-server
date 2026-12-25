@@ -23,6 +23,8 @@ export type PackingSlipOrder = Pick<OrderRow, 'id'> &
     /** The order's stage and its label (order-stage.ts), as the Orders screen shows it. */
     stage?: OrderStage;
     stage_label?: string;
+    /** A refund of the whole order is on its way (order-stage.ts). */
+    refunding?: boolean;
     /** Refunded so far (REFUND_TOTALS_AS_JSON): a checkout let go before payment was never charged, so nothing was refunded. */
     refunded_cents?: number | string | null;
   };
@@ -38,6 +40,9 @@ const NOT_TO_PACK: Partial<Record<OrderStage, string>> = {
 const NOT_PAID_CANCELLED = 'Cancelled before payment: do not pack.';
 const unpaidCancel = (order: PackingSlipOrder) =>
   order.status === 'cancelled' && !(Number(order.refunded_cents ?? 0) > 0);
+
+/** Its money is on its way back (order-stage.ts, refundingRest). */
+const REFUNDING = 'Refund in progress: do not pack or hand over.';
 
 /** The countries the shop ships to, by name: a US parcel's slip says so in full. */
 const COUNTRY_NAMES: Record<string, string> = { CA: 'Canada', US: 'United States' };
@@ -88,7 +93,11 @@ function slipSection(order: PackingSlipOrder) {
   ]
     .filter(Boolean)
     .join(' · ');
-  const stop = unpaidCancel(order) ? NOT_PAID_CANCELLED : order.stage && NOT_TO_PACK[order.stage];
+  const stop = unpaidCancel(order)
+    ? NOT_PAID_CANCELLED
+    : order.refunding
+      ? REFUNDING
+      : order.stage && NOT_TO_PACK[order.stage];
   const warning = stop ? `<p class="stop"><strong>${escape(stop)}</strong></p>` : '';
   const gift = order.gift_hide_prices
     ? `<p class="gift"><strong>Gift order:</strong> leave the receipt and anything priced out of the box.</p>`

@@ -80,6 +80,7 @@ import { AdminOrdersController } from './orders/admin-orders.controller.js';
 import { AdminOrdersService } from './orders/admin-orders.service.js';
 import { OrdersExportService } from './orders/orders-export.service.js';
 import { OrderRefundsService } from './orders/order-refunds.service.js';
+import { RefundCheckService } from './orders/refund-check.service.js';
 import { OrdersModule } from '../orders/orders.module.js';
 import { AdminPickupController } from './orders/admin-pickup.controller.js';
 import { AdminPickupService } from './orders/admin-pickup.service.js';
@@ -211,6 +212,7 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     AdminOrdersService,
     OrdersExportService,
     OrderRefundsService,
+    RefundCheckService,
     AdminPickupService,
     ShippingLabelsService,
     AdminShippingService,
