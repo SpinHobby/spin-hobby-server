@@ -297,6 +297,17 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   returned, for a month at most (`orders/held-payment.ts`).
 - **A Square payment recorded after the fact is dated when Square took it** (`paid_at`; `payment_recorded_at` in its
   metadata is when the shop learned of it), so a stock count Square sent in between is known to include the sale.
+- **A refund with no certain answer stays pending.** Only a final refusal (the rule charges go by,
+  `payments/square-answers.ts`) marks a refund failed. A timeout, a 5xx or a conflict keeps it counted as refunded, staff
+  are told it is not confirmed yet (`REFUND_UNCONFIRMED`), and the next request for the order finishes it with its own
+  key before anything else (`OrderRefundsService`). If the provider turns our keys down on that repeat, it still waits.
+- **A refund the provider accepted is not done until it says COMPLETED.** Until then its row stays pending, a
+  `refund_pending` event holds the provider's id for it, staff read `REFUND_PENDING`, and the buyer is not emailed, no unit
+  goes back on sale and the order can't be shipped or handed over when the refund covers all that is left (its label is
+  "Refund pending", `refundingRest` in `admin/orders/order-stage.ts`). It is then looked up, never sent again, by the next
+  request for the order and by `RefundCheckService`, every `REFUND_CHECK_INTERVAL_MINUTES` (default 5; 0 = never). One that
+  ends FAILED, REJECTED or CANCELLED is marked failed (`refund_failed` event), no longer counts, and can be refunded again;
+  when the check found it, the owner and staff get one "Refund did not go through" email.
 - **A refund puts back what the payment took.** A hand-entered unit that was already gone when the payment arrived is
   noted in the order's `check_stock` event, and the refund does not put it on sale. A unit it does free goes first to a
   paid, unshipped order that was short of it (a `stock_moved` event on both), and only then on sale

@@ -98,11 +98,13 @@ Resend's free plan allows about 100 emails a day and 3,000 a month (check resend
 (`email_usage`, per UTC day) and, near a limit, keeps emails in a queue (`email_queue`) instead of losing them:
 
 - news and reminders (restock alerts, cart reminders, pre-order news) stop at 80% of the limit, leaving the rest for what matters;
+- the owner's emails to the list (Send news) stop at 60%, leaving a part for the emails shoppers asked for;
 - sign-up codes and order emails (receipts, shipped, refunds) keep going until the limit itself;
 - anything Resend turns away with 429 is queued too;
-- the emails about money that need a person ("Payment unanswered", "Paid after it was cancelled" and "Payment to settle", for a
-  cancelled order the provider still holds money for) are never queued: until one is really sent it counts as not delivered, and it is
-  written again from the order as it is at the next try;
+- the emails about money that need a person ("Payment unanswered", "Paid after it was cancelled", "Payment to settle", for a
+  cancelled order the provider still holds money for, and "Refund did not go through", for a refund the provider accepted and then
+  ended unpaid, found by the refund check every `REFUND_CHECK_INTERVAL_MINUTES`, default 5) are never queued: until one is really
+  sent it counts as not delivered, and it is written again from the order as it is at the next try;
 - every 10 minutes (`EMAIL_QUEUE_INTERVAL_MINUTES`) waiting emails go out while there is room: codes first, then orders, welcome
   emails, news; oldest first within each.
 
@@ -155,8 +157,12 @@ The website's footer has a small sign-up (behind its `emailSignup` flag). It is 
   (`/mailing-list/stop`) opened in a browser shows a small page on the API that asks first (like the other stop links, so it works
   even when the website is down or its sign-up is off); a POST to it (the mail app's own button) unsubscribes at once. Unsubscribing
   also adds the address to `marketing_stops` (no win-back email). Joining again later starts a new `pending` and needs the new link.
-- **The owner** sees the counts (confirmed, waiting, unsubscribed, by where they signed up) and downloads a CSV of confirmed
-  subscribers in Admin > Dashboard (`GET /admin/mailing-list`, `GET /admin/mailing-list/export`, owner only). Each CSV row has its own
+- **On the list** means one thing everywhere (`ON_THE_LIST` in `mailing-list.service.ts`): `confirmed`, and no stop link that
+  writes to `marketing_stops` (the list's own, cart reminder, review request, win-back) used since the confirmation. That table keeps
+  when an address last said stop, so a yes confirmed from the inbox after that counts, and a stop in the same instant wins. Send news, the
+  owner's counts and the CSV all use it. Someone who is `confirmed` but stopped since counts as unsubscribed, and can join again.
+- **The owner** sees the counts (confirmed, waiting, unsubscribed, by where they signed up) and downloads a CSV of the people on the
+  list in Admin > Dashboard (`GET /admin/mailing-list`, `GET /admin/mailing-list/export`, owner only). Each CSV row has its own
   unsubscribe link, to put in any email sent to them by another tool.
 - **The server switch:** `EMAIL_SIGNUP=on|off`. On by default locally and on staging, **off on the live site** until it is set to
   `on`; off, asking to join is refused (503) and the website hides the form, while confirming, unsubscribing and the owner's view keep
@@ -176,15 +182,16 @@ says which. Off, drafts and previews still work and every send is refused with t
 4. **Send**: the owner confirms the number of people, and the request carries it. If the list has changed since, it is refused with the
    new number.
 
-Who gets it: `confirmed` rows whose address is not in `marketing_stops`, taken at step 4 and checked again just before each email. As
-nothing clears `marketing_stops`, someone who once pressed a stop link and later joined the list again gets none; the screen says how
-many there are.
+Who gets it: everyone on the list as described above, the same people as in the CSV, taken at step 4 and checked again just before
+each email. Someone who pressed a stop link after confirming gets none, and the screen says how many there are; if they join and
+confirm again later, they get news again.
 
 How it goes out: a round every minute, at most 50 emails, half a second apart (Resend takes only a few a second from the whole
-account). They count as news, so they stop at 80% of the daily and monthly limits and order emails and sign-in codes keep the rest;
-restock alerts and reminders share those 80%, so a long broadcast can hold them back too. The people left wait in
+account). They stop at 60% of the daily and monthly limits (`BROADCAST_SHARE`). Other news goes on to 80%, so however long a broadcast
+takes, each day keeps some room for restock alerts, new arrivals and reminders; order emails and sign-in codes keep the rest. More of
+them than that room holds in one day wait for the next, and the confirmation screen says so. The people left wait in
 `broadcast_recipients`, not in `email_queue`, whose emails go out later without the checks above. On the free plan (100 a day) a list
-of 300 takes about four days: a longer list needs a paid plan and higher `RESEND_DAILY_LIMIT` and `RESEND_MONTHLY_LIMIT`.
+of 300 takes about five days: a longer list needs a paid plan and higher `RESEND_DAILY_LIMIT` and `RESEND_MONTHLY_LIMIT`.
 
 - **Never twice.** One row per person and broadcast, claimed before its email is sent. An email the mail provider refused, or did not
   answer about, is recorded as `failed` and not tried again; one a server was sending when it stopped is recorded the same way ten
@@ -218,6 +225,8 @@ A shopper can follow a series, a maker or a character from a product's page for 
   bought (in stock, priced, with a photo, not hidden), if it was listed in the last 14 days. So neither a restock
   of an old listing nor a pre-order from months ago that has now arrived is sent. A product hidden or sold before the email goes is
   left out.
+- An item the shopper also pressed "Notify me" on is left out when a restock email has told them about it, or will by itself because the
+  item is in stock (see "Back in stock"), so they get one email about it.
 - It never queues (`queue: false`): near Resend's limit for news, or when Resend answers "wait" (429), the round stops and the products
   keep waiting. If sending fails outright, a warning is logged and that email is not tried again.
 - Each email has a link to stop each follow, and one that stops them all, which is also what the mail app's own Unsubscribe button uses.
@@ -236,6 +245,8 @@ With `RESTOCK_EMAILS=on` it also goes out by itself (`restock-news.service.ts`, 
   for a hidden, closed, sold-out or pre-order product.
 - At most one round of emails per product an hour, counting a staff press, and at most 20 emails tried a round in all, longest waiting first.
   The hour is read from the alerts' own `notified_at`, so it survives a restart; an alert that is asked for again loses that time.
+- An address the mail provider refuses keeps waiting too, but is tried after everyone else from then on, so it does not take the
+  others' places in a round. The server remembers this until it restarts.
 - It never queues: at 80% of Resend's limit, or when Resend answers "wait" (429), the round stops and the alerts keep waiting.
   A staff press still queues, as before.
 - Each alert is marked before its email is sent, so two servers, or a round and a staff press, never send it twice. If the email does not

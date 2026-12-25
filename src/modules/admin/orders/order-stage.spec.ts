@@ -158,8 +158,8 @@ const cases: [
     { refunded_cents: 5000 },
     {},
     'to_ship',
-    'To ship',
-    ['ship'],
+    'Refund pending',
+    [],
     false,
   ],
 ];
@@ -171,6 +171,15 @@ describe('orderStage', () => {
       label,
       actions,
       partlyRefunded: partly,
+      refunding: label === 'Refund pending',
+    });
+  });
+
+  it('a free order is not taken for one being refunded', () => {
+    expect(orderStage(order({ total_cents: 0 }))).toMatchObject({
+      label: 'To ship',
+      refunding: false,
+      actions: ['ship'],
     });
   });
 
@@ -184,6 +193,13 @@ describe('orderStage', () => {
     }
   });
 
+  it('says in the label that the last refund failed', () => {
+    expect(withStage({ ...order({}), refund_failed: {} }).stage_label).toBe(
+      'To ship, refund failed',
+    );
+    expect(withStage({ ...order({}), refund_failed: null }).stage_label).toBe('To ship');
+  });
+
   it('adds the stage, its label and the actions to an admin order row, changing nothing else', () => {
     const row = { ...order({ delivery_method: 'pickup' }), id: 9, pickup_ready: true };
     expect(withStage(row)).toEqual({
@@ -191,6 +207,7 @@ describe('orderStage', () => {
       stage: 'ready_for_pickup',
       stage_label: 'Ready for pickup',
       partly_refunded: false,
+      refunding: false,
       actions: ['pickup_ready', 'picked_up', 'refund', 'cancel'],
     });
   });

@@ -45,16 +45,17 @@ const OFF_SQUARE_VARIATIONS = `select distinct oi.square_variation_id
  where oi.square_variation_id = any($1::text[]) and ${OUTSIDE_SQUARE}`;
 
 /**
- * The money alerts (a `charge_unanswered_alert`, `paid_after_cancel` or `payment_held_alert` event, written `delivered: false`) whose
- * email has not reached every address yet, of the last month (Resend's monthly limit can hold one that long), while they still need a
- * person: a charge still unsure, a late payment not yet refunded or shipped, money still held for a cancelled order. Events from
- * before delivery was recorded (no `delivered` key) count as delivered. One that was tried and failed waits longer each time (10
- * minutes after the first try, then 20, 40... at most 4 hours), so a mail service that stays down neither floods it nor the log.
+ * The money alerts (a `charge_unanswered_alert`, `paid_after_cancel`, `payment_held_alert` or `refund_failed` event, written
+ * `delivered: false`) whose email has not reached every address yet, of the last month (Resend's monthly limit can hold one that long),
+ * while they still need a person: a charge still unsure, a late payment not yet refunded or shipped, money still held for a cancelled
+ * order, a refund that did not go through and that nobody has made again since (the email asks for exactly that). Events from before
+ * delivery was recorded (no `delivered` key) count as delivered. One that was tried and failed waits longer each time (10 minutes after
+ * the first try, then 20, 40... at most 4 hours), so a mail service that stays down neither floods it nor the log.
  */
 const UNDELIVERED_ALERTS = `select e.id
   from public.order_events e
   join public.orders o on o.id = e.order_id
- where e.event_type in ('charge_unanswered_alert', 'paid_after_cancel', 'payment_held_alert')
+ where e.event_type in ('charge_unanswered_alert', 'paid_after_cancel', 'payment_held_alert', 'refund_failed')
    and e.data ->> 'delivered' = 'false'
    and e.created_at > now() - interval '31 days'
    and (e.data ->> 'tried_at' is null
@@ -62,6 +63,9 @@ const UNDELIVERED_ALERTS = `select e.id
            < now() - make_interval(mins => least(5 * power(2, coalesce((e.data ->> 'tries')::int, 0)), 240)::int))
    and case e.event_type when 'charge_unanswered_alert' then ${CHARGE_UNSURE}
                          when 'payment_held_alert' then ${HELD_FOR_CANCELLED}
+                         when 'refund_failed' then not exists (
+                           select 1 from public.order_refunds later
+                            where later.order_id = e.order_id and later.seq > (e.data ->> 'refund')::int and later.status <> 'failed')
                          else o.status::text = any($1::text[]) end
  order by e.id
  limit 50`;
@@ -98,7 +102,8 @@ const LATE_ALERT_OF = `select id from public.order_events
 interface AlertEvent {
   id: number;
   order_id: number;
-  event_type: 'charge_unanswered_alert' | 'paid_after_cancel' | 'payment_held_alert';
+  event_type:
+    'charge_unanswered_alert' | 'paid_after_cancel' | 'payment_held_alert' | 'refund_failed';
   data: {
     stage?: 'stuck' | 'reminder';
     sent_to?: string[];
@@ -106,6 +111,7 @@ interface AlertEvent {
     cancelled_by?: 'staff' | 'hold' | 'other';
     charge_unanswered?: boolean;
     stock_checked?: boolean;
+    amount_cents?: number;
   };
 }
 
@@ -114,7 +120,14 @@ const ALERT_NAMES: Record<AlertEvent['event_type'], string> = {
   charge_unanswered_alert: 'Payment-unanswered',
   paid_after_cancel: 'Paid-after-cancel',
   payment_held_alert: 'Payment-to-settle',
+  refund_failed: 'Refund-failed',
 };
+
+/** The alerts whose orders GET /health counts as well (StuckPaymentsService). */
+const ON_HEALTH = new Set<AlertEvent['event_type']>([
+  'charge_unanswered_alert',
+  'payment_held_alert',
+]);
 
 /** Logged once per process: alerts are on but nobody is named to get them. */
 let warnedNoRecipients = false;
@@ -200,7 +213,7 @@ export class OrderAlertsService implements OnModuleDestroy {
   /**
    * OrdersService.flagUnanswered's hook: every money alert not yet delivered to all of the shop's addresses goes to those it has not
    * reached ("Payment unanswered" with the payment check's last reason, "Still unanswered", "Paid after it was cancelled", "Payment to
-   * settle"). Best effort, waited for at most ALERT_WAIT_MS.
+   * settle", "Refund did not go through"). Best effort, waited for at most ALERT_WAIT_MS.
    */
   notifyPending(): Promise<void> {
     return this.bounded(this.deliverAlerts());
@@ -462,7 +475,7 @@ export class OrderAlertsService implements OnModuleDestroy {
     if (!recipients.length || (due.length && !this.email.configured)) {
       if (!warned)
         this.logger.warn(
-          `Order #${orderId}: no one could be emailed (${what} alert): ${recipients.length ? 'email is not set up' : 'set OWNER_EMAILS and STAFF_EMAILS'}. It is tried again later${alert.event_type === 'paid_after_cancel' ? '' : '; it shows on /health'}.`,
+          `Order #${orderId}: no one could be emailed (${what} alert): ${recipients.length ? 'email is not set up' : 'set OWNER_EMAILS and STAFF_EMAILS'}. It is tried again later${ON_HEALTH.has(alert.event_type) ? '; it shows on /health' : ''}.`,
         );
       await this.db.exec(SETTLE_ALERT, [eventId, false, true]);
       return;
@@ -509,6 +522,11 @@ export class OrderAlertsService implements OnModuleDestroy {
       return {
         subject: `${staging}Payment to settle: order #${orderId} was cancelled`,
         html: this.email.heldPaymentHtml(order, items, typeof reason === 'string' ? reason : null),
+      };
+    if (alert.event_type === 'refund_failed')
+      return {
+        subject: `${staging}Refund did not go through: order #${orderId}`,
+        html: this.email.refundFailedHtml(order, items, Number(alert.data.amount_cents)),
       };
     if (alert.event_type === 'charge_unanswered_alert') {
       const reminder = alert.data.stage === 'reminder';

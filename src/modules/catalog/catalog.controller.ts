@@ -4,6 +4,7 @@ import { RateLimit } from '../../common/guards/rate-limit.guard.js';
 import { CatalogService, RANKING_MAX } from './catalog.service.js';
 import { RecommendationsService } from './recommendations.service.js';
 import { ProductQuery } from './dto/product-query.dto.js';
+import { japaneseName } from './japanese-name.js';
 import { publicProduct } from './product.mapper.js';
 import { squareApplicationId, squareLocationId } from '../../config/square.config.js';
 
@@ -50,6 +51,7 @@ export class CatalogController {
         productType: row.product_type ?? null,
         version: row.product_version ?? null,
         categoryPath: row.category_path ?? null,
+        seriesJapanese: japaneseName(row.series, row.series_aliases),
         createdAt: row.created_at,
         updatedAt: row.updated_at,
       })),

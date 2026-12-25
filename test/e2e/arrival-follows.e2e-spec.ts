@@ -266,6 +266,86 @@ describe('sending', () => {
   });
 });
 
+describe('a follower who also pressed "Notify me" on the item', () => {
+  const both = 'both@example.com';
+  /** One whole round of the scheduler: the subjects that reached the address. */
+  const subjects = async () => {
+    clock += 900_000;
+    const before = mail.calls.length;
+    await scheduler.run(new Date(clock));
+    return mail.calls
+      .slice(before)
+      .map((c) => c.body as Sent)
+      .filter((m) => m.to[0] === both)
+      .map((m) => m.subject);
+  };
+  const notifyMe = (id: string) =>
+    http
+      .post('/alerts')
+      .send({ email: both, variationId: `${id}_V` })
+      .expect(200);
+
+  beforeEach(async () => {
+    vi.stubEnv('RESTOCK_EMAILS', 'on');
+    await pglite.query('delete from public.stock_alerts');
+    await pglite.query('delete from public.arrival_followers where email = $1', [both]);
+    await follow(both, 'maker', 'Sega');
+  });
+
+  it('gets one email about it', async () => {
+    await product('ONE1', { maker: 'Sega', stock: 0 });
+    await notifyMe('ONE1');
+    await setStock('ONE1', 3);
+    expect(await subjects()).toEqual(['Product ONE1 is back at Spin Hobby']);
+    clock += 24 * 3_600_000;
+    expect(await subjects()).toEqual([]);
+  });
+
+  it('still hears of the other arrivals, without that item among them', async () => {
+    await product('ONE2', { maker: 'Sega', stock: 0 });
+    await notifyMe('ONE2');
+    await setStock('ONE2', 3);
+    await product('OTHER2', { maker: 'Sega' });
+    expect(await subjects()).toEqual([
+      'Product ONE2 is back at Spin Hobby',
+      'New in stock: Product OTHER2',
+    ]);
+  });
+
+  it('gets one email when the restock email has to wait for a later round', async () => {
+    await product('ONE3', { maker: 'Sega', stock: 0 });
+    await notifyMe('ONE3');
+    await setStock('ONE3', 3);
+    // the first try is turned away, and the arrivals of the same round are not
+    let tries = 0;
+    answer = () => (++tries === 1 ? new Response('{}', { status: 422 }) : { id: 'mail' });
+    expect(await subjects()).toEqual(['Product ONE3 is back at Spin Hobby']);
+    expect(await subjects()).toEqual(['Product ONE3 is back at Spin Hobby']);
+    expect(await subjects()).toEqual([]);
+  });
+
+  it('hears of it as an arrival when no restock email will come', async () => {
+    vi.stubEnv('RESTOCK_EMAILS', 'off');
+    await product('ONE4', { maker: 'Sega', stock: 0 });
+    await notifyMe('ONE4');
+    await setStock('ONE4', 3);
+    expect(await subjects()).toEqual(['New in stock: Product ONE4']);
+  });
+
+  it('hears of it as an arrival after a stop that came between asking and following', async () => {
+    await product('ONE5', { maker: 'Sega', stock: 0 });
+    await notifyMe('ONE5');
+    await pglite.query(
+      `insert into public.marketing_stops (email, stopped_at)
+       select email, created_at from public.stock_alerts where email = $1`,
+      [both],
+    );
+    await setStock('ONE5', 3);
+    expect(await subjects()).toEqual(['New in stock: Product ONE5']);
+    await pglite.query('delete from public.marketing_stops where email = $1', [both]);
+  });
+});
+
 describe('stopping', () => {
   it('stops one follow after a confirm button, or all of them in one click', async () => {
     await product('STOP1', { maker: 'Taito', character: 'Hatsune Miku' });
