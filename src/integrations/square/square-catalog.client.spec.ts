@@ -739,12 +739,9 @@ describe('SquareCatalogClient.attachPhotos', () => {
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false)
       .mockResolvedValueOnce(true);
-    const saved = await client.attachPhotos('ITEM1', 'Rem', [
-      Buffer.from('a'),
-      Buffer.from('b'),
-      Buffer.from('c'),
-    ]);
+    const photos = [Buffer.from('a'), Buffer.from('b'), Buffer.from('c')];
+    const saved = await client.attachPhotos('ITEM1', 'Rem', photos, 2048);
     expect(saved).toBe(2);
-    expect(attach.mock.calls.map((c) => c[3])).toEqual([true, false, false]); // only the first is the main picture
+    expect(attach.mock.calls.map((c) => c[4])).toEqual([true, false, false]); // only the first is the main picture
   });
 });

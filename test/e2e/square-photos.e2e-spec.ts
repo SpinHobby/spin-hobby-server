@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SquareCatalogClient } from '../../src/integrations/square/square-catalog.client.js';
 import { SquareSyncService } from '../../src/modules/square-sync/square-sync.service.js';
@@ -6,7 +7,7 @@ import { startShop } from '../support/shop.js';
 
 const shop = await startShop();
 afterAll(shop.close);
-const { http, staff, shopper } = shop;
+const { http, owner, staff, shopper } = shop;
 const square = shop.app.get(SquareCatalogClient);
 const sync = shop.app.get(SquareSyncService);
 const as = { Authorization: staff.auth };
@@ -19,7 +20,7 @@ const fake = {
   all: new Set(['A', 'B', 'C']),
   deleted: [] as string[],
   nextId: 1,
-  created: [] as unknown[],
+  created: [] as { data: Buffer; contentType: string }[],
 };
 const spies = [
   vi.spyOn(square, 'readImageIds').mockImplementation(async () => [...fake.shown]),
@@ -34,7 +35,7 @@ const spies = [
   vi.spyOn(square, 'createImage').mockImplementation(async (_item, _name, photo) => {
     const id = `NEW${fake.nextId++}`;
     fake.all.add(id);
-    fake.created.push(photo.contentType);
+    fake.created.push(photo);
     return id;
   }),
   vi.spyOn(square, 'deleteImages').mockImplementation(async (ids) => {
@@ -96,6 +97,8 @@ describe('Square product photos', () => {
     expect(ids(res.body.shown)).toEqual(['B', 'NEW1', 'C']); // the edit took A's place
     expect(ids(res.body.hidden)).toEqual(['A']); // the original is kept, hidden
     expect(fake.deleted).toEqual([]);
+    // the edit was finished already, so Square got the very same file
+    expect(fake.created).toEqual([{ data: Buffer.from(png, 'base64'), contentType: 'image/png' }]);
   });
 
   it('adds a plain new photo at the end', async () => {
@@ -105,6 +108,44 @@ describe('Square product photos', () => {
       .send({ contentType: 'image/png', data: png })
       .expect(200);
     expect(ids(res.body.shown)).toEqual(['B', 'NEW1', 'C', 'NEW2']);
+  });
+
+  it('keeps a photo at the size the shop chose, or at the one asked for this photo', async () => {
+    const big = await sharp({
+      create: { width: 3000, height: 5000, channels: 3, background: { r: 200, g: 40, b: 90 } },
+    })
+      .jpeg()
+      .toBuffer();
+    const add = async (extra: object) => {
+      const res = await http
+        .post('/admin/products/PRZ1/photos')
+        .set(as)
+        .send({ contentType: 'image/jpeg', data: big.toString('base64'), ...extra })
+        .expect(200);
+      const { width, height } = await sharp(fake.created.at(-1)!.data).metadata();
+      expect(res.body.saved).toEqual({ width, height });
+      await http.delete(`/admin/products/PRZ1/photos/${res.body.created}`).set(as).expect(200);
+      return height;
+    };
+    const choose = (photo_max_side: number) =>
+      http.put('/admin/settings').set({ Authorization: owner.auth }).send({ photo_max_side });
+
+    // the setting was never touched: it says so, and the server's own limit is used
+    const before = await http.get('/admin/settings').set({ Authorization: owner.auth }).expect(200);
+    expect(before.body.settings.photo_max_side).toBeNull();
+    expect(await add({})).toBe(3072);
+    expect(await add({ maxSide: 4096 })).toBe(4096);
+    const saved = await choose(2048).expect(200);
+    expect(saved.body.settings.photo_max_side).toBe(2048);
+    expect(await add({})).toBe(2048);
+    await choose(5000).expect(400);
+    await choose(3072).expect(200);
+    await http
+      .post('/admin/products/PRZ1/photos')
+      .set(as)
+      .send({ contentType: 'image/png', data: png, maxSide: 5000 })
+      .expect(400);
+    fake.deleted = [];
   });
 
   it('deletes a photo only when asked, and takes it off the product first', async () => {
