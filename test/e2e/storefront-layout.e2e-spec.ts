@@ -108,4 +108,51 @@ describe('storefront layout', () => {
     expect(after.columns).toBe(4);
     await put(null).expect(200);
   });
+
+  it('takes a sponsor badge the event has allowed, beside the announcement, and refuses the rest', async () => {
+    const put = (layout: unknown) =>
+      http
+        .put('/admin/settings')
+        .set('Authorization', owner.auth)
+        .send({ storefront_layout: layout });
+    const shown = async () => (await http.get('/checkout/config').expect(200)).body.layout;
+    const news = { text: 'Closed Dec 24-28', link: null, startsAt: null, endsAt: null };
+    const good = {
+      text: 'Sponsor of Example Con',
+      link: 'https://example.com/con',
+      startsAt: '2027-05-01T06:00:00.000Z',
+      endsAt: '2027-05-24T06:00:00.000Z',
+      allowed: true,
+    };
+
+    expect((await shown()).sponsor).toBeNull();
+    await http
+      .put('/admin/settings')
+      .set('Authorization', staff.auth)
+      .send({ storefront_layout: { sponsor: good } })
+      .expect(403);
+    for (const bad of [
+      { ...good, text: '<b>Sponsor</b>' },
+      { ...good, link: 'http://example.com' },
+      { ...good, link: '//evil.example' },
+      { ...good, endsAt: '2027-04-30T06:00:00.000Z' },
+      { ...good, allowed: false },
+      { ...good, allowed: undefined },
+    ])
+      await put({ sponsor: bad }).expect(400);
+    expect((await shown()).sponsor).toBeNull();
+
+    await put({ announcement: news, sponsor: good }).expect(200);
+    expect(await shown()).toMatchObject({ announcement: news, sponsor: good });
+
+    // a website from before the badge sends back the layout it was given, with the field it doesn't know: nothing is lost
+    const kept = await shown();
+    await put({ ...kept, columns: 4 }).expect(200);
+    expect(await shown()).toEqual({ ...kept, columns: 4 });
+
+    // blank words take the badge away and leave the announcement
+    await put({ ...kept, sponsor: { ...good, text: ' ' } }).expect(200);
+    expect(await shown()).toMatchObject({ announcement: news, sponsor: null });
+    await put(null).expect(200);
+  });
 });
