@@ -1,5 +1,6 @@
 import { AppError } from '../../../common/errors.js';
 import { type MomentEdge, shopMomentIso } from '../../../common/shop-moment.js';
+import { isUuid } from '../categories/category-id.js';
 import { numberBetween } from '../products/dto/photo-frame.dto.js';
 import type { PhotoFrame } from '../products/photo-frames.service.js';
 
@@ -28,6 +29,13 @@ export function pickedProducts(value: unknown): string[] {
   const ids = [...new Set(value as string[])];
   if (ids.length > MAX_PICKED) throw new AppError(`Pick at most ${MAX_PICKED} products for an ad.`);
   return ids;
+}
+
+/** The event an ad is tied to, or null for none. */
+export function adEventId(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  if (!isUuid(value)) throw new AppError('eventId must be the id of an event.');
+  return value;
 }
 
 /** The point an ad's own photo is framed on, and how far in; null for the middle of the photo. */
