@@ -22,6 +22,8 @@ import { ModelJobsService } from './model-jobs/model-jobs.service.js';
 import { ModelFiles } from './model-jobs/model-files.js';
 import { JobNewsController } from './job-news/job-news.controller.js';
 import { watchJobRoutes } from './job-news/job-news.middleware.js';
+import { GleamshelfFacePointsController } from './products/gleamshelf-face-points.controller.js';
+import { FacePointsService } from './products/face-points.service.js';
 import { type MiddlewareConsumer, Module, type NestModule } from '@nestjs/common';
 import { GoogleDriveModule } from '../../integrations/google-drive/google-drive.module.js';
 import { AdminAccountsController } from './accounts/admin-accounts.controller.js';
@@ -80,12 +82,15 @@ import { AdminOrdersController } from './orders/admin-orders.controller.js';
 import { AdminOrdersService } from './orders/admin-orders.service.js';
 import { OrdersExportService } from './orders/orders-export.service.js';
 import { OrderRefundsService } from './orders/order-refunds.service.js';
+import { RefundCheckService } from './orders/refund-check.service.js';
 import { OrdersModule } from '../orders/orders.module.js';
 import { AdminPickupController } from './orders/admin-pickup.controller.js';
 import { AdminPickupService } from './orders/admin-pickup.service.js';
 import { ShippingModule } from '../shipping/shipping.module.js';
 import { ShippingLabelsController } from './orders/shipping-labels.controller.js';
 import { ShippingLabelsService } from './orders/shipping-labels.service.js';
+import { AdminShippingController } from './shipping/admin-shipping.controller.js';
+import { AdminShippingService } from './shipping/admin-shipping.service.js';
 import { AdminProductsController } from './products/admin-products.controller.js';
 import { AdminProductsService } from './products/admin-products.service.js';
 import { CatalogSearchService } from './products/catalog-search.service.js';
@@ -141,6 +146,7 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     AdminOrdersController,
     AdminPickupController,
     ShippingLabelsController,
+    AdminShippingController,
     AdminCategoriesController,
     AdminMerchController,
     AdminSettingsController,
@@ -166,6 +172,7 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     AdminModelJobsController,
     GleamshelfModelJobsController,
     JobNewsController,
+    GleamshelfFacePointsController,
     ProductListsController,
     ReceiptsController,
     ReceiptReaderController,
@@ -197,6 +204,7 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     ChannelPhotosService,
     PhotoFramesService,
     PhotoFocusService,
+    FacePointsService,
     CatalogHealthService,
     CharacterHealthService,
     AdminRequestsService,
@@ -207,8 +215,10 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     AdminOrdersService,
     OrdersExportService,
     OrderRefundsService,
+    RefundCheckService,
     AdminPickupService,
     ShippingLabelsService,
+    AdminShippingService,
     AdminSettingsService,
     AdminHomepageService,
     AdminEventsService,
