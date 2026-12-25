@@ -444,9 +444,11 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
    * has used a once-per-customer one on another order, so nobody is charged a price that no longer holds), and marks the charge as
    * started so no new checkout cancels it while money may move.
    * Returns the attempt's capture_started_at (for noteAnsweredFailure), and whether an earlier one had no definite answer (`again`: the
-   * provider may answer this attempt with that one's payment).
+   * provider may answer this attempt with that one's payment). `first`: no attempt came before it, however an earlier one was answered.
    */
-  async beginCapture(orderId: number): Promise<{ startedAt: string; again: boolean }> {
+  async beginCapture(
+    orderId: number,
+  ): Promise<{ startedAt: string; again: boolean; first: boolean }> {
     const outcome = await this.db.transaction(async (tx) => {
       // before the order's row, as in createFromQuote, so the two never wait for each other
       const items = await this.db.many<Pick<OrderItemRow, 'square_variation_id'>>(
@@ -522,7 +524,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         [orderId, claimed],
         tx,
       );
-      return started!;
+      return { ...started!, first: !order.provider_metadata?.capture_started_at };
     });
     if (outcome instanceof AppError) throw outcome;
     return outcome;

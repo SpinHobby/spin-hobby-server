@@ -24,7 +24,7 @@ import { testPaymentsActive } from './test-payments.js';
 import { AnalyticsService } from '../analytics/analytics.service.js';
 import { ProviderTimeoutError } from '../../integrations/provider-fetch.js';
 import { squareListSettledMs } from '../../config/payments.config.js';
-import { squareRefusedForCertain } from './square-answers.js';
+import { squareRefusalIsFinal, squareRefusedForCertain } from './square-answers.js';
 import { CHARGE_UNSURE, UNSURE_SINCE, everyAttemptRefused } from '../orders/unsure-charge.js';
 import { OWN_CHECKING_MESSAGE } from '../orders/own-hold.js';
 import { orderHoldMinutes } from '../../config/orders.config.js';
@@ -274,7 +274,7 @@ export class PaymentsService {
       await this.orders.releaseBeforeCapture(order.id, { reason: 'square_order_failed' });
       throw error;
     }
-    const { startedAt, again } = await this.orders.beginCapture(order.id);
+    const { startedAt, again, first } = await this.orders.beginCapture(order.id);
     // Double charges are impossible because one order has exactly one payment key, spin-hobby-payment-{orderId}, whatever happens:
     //  - a retry of the same order (a double click, a timeout tried again) returns Square's first answer instead of charging again;
     //  - a declined order is cancelled below, so trying again means a new checkout, a new order and so a new key; the old order can
@@ -306,10 +306,13 @@ export class PaymentsService {
           await this.orders.noteAnsweredFailure(order.id, startedAt).catch((e: unknown) => {
             this.logger.warn(`Order #${order.id}: could not note Square's answer: ${errorText(e)}`);
           });
-          // This refusal speaks for this attempt only: with an earlier one still unsure (`again`), or a newer one started since
-          // (ifCaptureStartedAt), money may still move for the order, so it keeps its hold and the buyer is not told otherwise.
+          // This refusal speaks for this attempt only: with an earlier one (not `first`: a final refusal would have let the order go),
+          // or a newer one started since (ifCaptureStartedAt), money may still move for the order, so it keeps its hold and the buyer
+          // is not told otherwise.
+          // Letting go also ends the payment check's look at the order, so it takes the stricter rule (squareRefusalIsFinal).
           if (
-            !again &&
+            first &&
+            squareRefusalIsFinal(error) &&
             (await this.orders.releaseFailedCapture(
               order.id,
               { square_code: (error as SquareRequestError).squareCode ?? null },

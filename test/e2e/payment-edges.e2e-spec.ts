@@ -499,6 +499,34 @@ describe('a charge Square refused for certain, though not as a declined card', (
     }
   });
 
+  it('leaves the order to the payment check when one of the errors is not known to be final, after a retry too', async () => {
+    let answer: () => unknown = () =>
+      new Response(
+        JSON.stringify({
+          errors: [
+            { category: 'INVALID_REQUEST_ERROR', code: 'INVALID_VALUE', detail: 'Refused.' },
+            { category: 'API_ERROR', code: 'INTERNAL_SERVER_ERROR', detail: 'Refused.' },
+          ],
+        }),
+        { status: 400, headers: { 'content-type': 'application/json' } },
+      );
+    const mock = square({ charge: () => answer() });
+    try {
+      const id = (await intent(await oneOff())).body.orderId;
+      expect((await pay(id).expect(502)).body.code).toBeUndefined();
+      expect((await order(id)).status).toBe('pending');
+      expect(await types(id)).toEqual(['created']);
+
+      // a final refusal of the next attempt says nothing of the first one
+      answer = invalidRequest;
+      expect((await pay(id).expect(502)).body.code).toBeUndefined();
+      expect((await order(id)).status).toBe('pending');
+      expect(await types(id)).toEqual(['created']);
+    } finally {
+      mock.restore();
+    }
+  });
+
   it('keeps the hold when another attempt for the same order started meanwhile (a double press)', async () => {
     const item = await oneOff();
     let id = 0;
