@@ -611,6 +611,49 @@ describe('partial refunds add up', () => {
     },
   );
 
+  it('a full refund with no answer still offers Refund, and pressing it again finishes that same refund', async () => {
+    const paid = await buy([SQR], 'square');
+    let settled = false;
+    const fake = providers({ refund: () => (settled ? undefined : answered(504, '')()) });
+    const listed = async () =>
+      (
+        await http
+          .get('/admin/orders')
+          .query({ q: String(paid.id), limit: 100 })
+          .set('Authorization', staff.auth)
+          .expect(200)
+      ).body.items.find((o: any) => o.id === paid.id);
+    try {
+      expect((await refund(paid.id).expect(502)).body.code).toBe('REFUND_UNCONFIRMED');
+      // the drawer opens from the list's row or from the order itself
+      for (const read of [await order(paid.id), await listed()])
+        expect(read).toMatchObject({
+          status: 'paid',
+          stage_label: 'Refund pending',
+          actions: ['refund'],
+          refund_pending: { amount_cents: paid.total_cents, accepted: false },
+        });
+      expect(refundMails(fake)).toHaveLength(0);
+
+      settled = true;
+      expect((await refund(paid.id).expect(200)).body).toMatchObject({
+        status: 'refunded',
+        amountCents: paid.total_cents,
+        refundedCents: paid.total_cents,
+        customerEmailed: true,
+      });
+      expect(callsTo(fake, '/v2/refunds').map((c) => c.body.idempotency_key)).toEqual(
+        Array(2).fill(`spin-hobby-refund-${paid.id}-n1`),
+      );
+      expect(refundMails(fake)).toHaveLength(1);
+    } finally {
+      fake.restore();
+    }
+    const done = await order(paid.id);
+    expect(done).toMatchObject({ status: 'refunded', stage: 'refunded', refund_pending: null });
+    expect(done.actions).not.toContain('refund');
+  });
+
   it.each([
     ['square', squareError(400, 'INVALID_VALUE')],
     ['paypal', answered(422, { name: 'UNPROCESSABLE_ENTITY' })],
