@@ -1,7 +1,14 @@
 import { AppError } from '../../../../common/errors.js';
 import { OptionalText, Provided, Rule, Text } from '../../../../common/validation/decorators.js';
 import { OptionalSortOrder, SortOrder } from '../../dto/sort-order.js';
-import { backdropValue, optionalMoment, pickedProducts } from '../banner.js';
+import type { PhotoFrame } from '../../products/photo-frames.service.js';
+import {
+  adEventId,
+  backdropValue,
+  optionalMoment,
+  photoFocusValue,
+  pickedProducts,
+} from '../banner.js';
 
 /** A new homepage banner. */
 export class CreateSlideDto {
@@ -13,6 +20,10 @@ export class CreateSlideDto {
 
   @OptionalText(1000)
   imageUrl: string | null = null;
+
+  /** The point of the photo in `imageUrl` to keep in view, and how far in. */
+  @Rule(photoFocusValue)
+  photoFocus: PhotoFrame | null = null;
 
   @OptionalText(1000)
   linkUrl: string | null = null;
@@ -30,6 +41,10 @@ export class CreateSlideDto {
 
   @Rule((v) => optionalMoment(v, 'endsAt', 'end'))
   endsAt: string | null = null;
+
+  /** The event the ad is for: on top of the dates, it shows only while that event is visible, confirmed and not over. */
+  @Rule(adEventId)
+  eventId: string | null = null;
 
   /** What shows behind the words: product photos, the photo in `imageUrl`, or the products in `productIds`. */
   @Rule((v) => (v === undefined || v === null ? 'products' : backdropValue(v)))
@@ -60,6 +75,11 @@ export class UpdateSlideDto {
   @OptionalText(1000)
   imageUrl?: string | null;
 
+  /** When it is left out and `imageUrl` changes, the old photo's point is cleared. */
+  @Provided()
+  @Rule(photoFocusValue)
+  photoFocus?: PhotoFrame | null;
+
   @Provided()
   @OptionalText(1000)
   linkUrl?: string | null;
@@ -79,6 +99,11 @@ export class UpdateSlideDto {
   @Provided()
   @Rule((v) => optionalMoment(v, 'endsAt', 'end'))
   endsAt?: string | null;
+
+  /** Null unties the ad from its event. */
+  @Provided()
+  @Rule(adEventId)
+  eventId?: string | null;
 
   @Provided()
   @Rule((v) => backdropValue(v))

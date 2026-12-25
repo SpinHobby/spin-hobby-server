@@ -30,23 +30,25 @@ export class AdminEventsService {
       dto.boothInfo,
       dto.isVisible,
       dto.sortOrder,
+      dto.isConfirmed ?? null,
     ];
   }
 
   async create(adminId: string, dto: EventDto) {
     const event = await this.db.one<StoreEventRow>(
-      `insert into public.store_events (name, city, start_date, end_date, booth_info, is_visible, sort_order)
-       values ($1, $2, $3, $4, $5, $6, $7) returning *`,
+      `insert into public.store_events (name, city, start_date, end_date, booth_info, is_visible, sort_order, is_confirmed)
+       values ($1, $2, $3, $4, $5, $6, $7, coalesce($8, false)) returning *`,
       this.values(dto),
     );
     await this.log.write(adminId, 'event.created', event!.id, { name: dto.name });
     return event;
   }
 
-  /** Replaces every field of the event (a field left out becomes blank). */
+  /** Replaces every field of the event (a field left out becomes blank), except that `isConfirmed` left out keeps the mark it had. */
   async replace(adminId: string, id: string, dto: EventDto) {
     const event = await this.db.one<StoreEventRow>(
-      `update public.store_events set name = $2, city = $3, start_date = $4, end_date = $5, booth_info = $6, is_visible = $7, sort_order = $8
+      `update public.store_events set name = $2, city = $3, start_date = $4, end_date = $5, booth_info = $6, is_visible = $7, sort_order = $8,
+              is_confirmed = coalesce($9, is_confirmed)
         where id = $1 returning *`,
       [id, ...this.values(dto)],
     );
