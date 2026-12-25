@@ -687,8 +687,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const parent = new Map(categories.map((c) => [c.id, c.parentId]));
     const categoryTotals: Record<string, number> = {};
     const categoryBuyable: Record<string, number> = {};
-    for (const row of rows) {
-      const orderable = row.buyable || (row.status === 'pre' && row.price_cents > 0);
+    for (const { buyable, ...row } of rows) {
+      const orderable = buyable || (row.status === 'pre' && row.price_cents > 0);
       if (row.category)
         squareCategories.set(row.category, (squareCategories.get(row.category) ?? 0) + 1);
       if (row.status === 'in' || row.status === 'low') status.in += 1;
