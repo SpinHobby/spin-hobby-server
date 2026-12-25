@@ -87,9 +87,7 @@ const orderLabel = (row: LabelRow | null): OrderLabel | null =>
 /** Why no label may be bought for the order, or null when one may: it must be one staff can ship now, within Canada. */
 function whyNoLabel(order: LabelOrder): string | null {
   if (isPickup(order)) return 'This order is picked up in Calgary, so it needs no shipping label.';
-  // a refund still waiting for its answer can cover the whole order before its status says so
-  const refunded = order.refunded_cents > 0 && order.refunded_cents >= order.total_cents;
-  if (refunded || order.shipped_at || !orderStage(order).actions.includes('ship'))
+  if (order.shipped_at || !orderStage(order).actions.includes('ship'))
     return 'Only a paid order that has not shipped can have a shipping label.';
   if (order.shipping_address?.country !== 'CA')
     return 'Labels can be bought here for orders within Canada only. Buy this one with its customs form at the courier.';

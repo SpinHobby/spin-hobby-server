@@ -1,4 +1,7 @@
-import { paymentRecoveryIntervalMinutes } from '../../../config/payments.config.js';
+import {
+  paymentRecoveryIntervalMinutes,
+  refundCheckIntervalMinutes,
+} from '../../../config/payments.config.js';
 import { ALSO_PAID_IDS, awaitsDecision, STOCK_FLAGGED } from '../../orders/paid-after-cancel.js';
 import { CHARGE_UNSURE, STUCK_AFTER_MINUTES, UNSURE_SINCE } from '../../orders/unsure-charge.js';
 import { UNSETTLED_CHARGE } from '../../payments/stuck-payments.service.js';
@@ -12,7 +15,10 @@ import { UNSETTLED_CHARGE } from '../../payments/stuck-payments.service.js';
  *    not known then. The check keeps asking for a week at most (`watching`), until the provider says it took nothing
  *    (`nothing_taken_at`) or a person must settle it there (`needs_person`, with the `reason`);
  *  - paid_after_cancel: a payment arrived after it was cancelled (orders/paid-after-cancel.ts); `open` while it still waits for staff
- *    to refund or ship it.
+ *    to refund or ship it;
+ *  - refund_pending: a refund the provider has not finished (`accepted`: it said yes, so the refund check follows it; else its answer
+ *    was lost). It counts as refunded, but the buyer has not been told and no item went back on sale;
+ *  - refund_failed: the provider ended the order's last refund without paying it back, and nobody has refunded it since.
  * And `stock_short`, on every order: a `check_stock` event, so some of its units may be gone and a refund should not put them on sale.
  */
 
@@ -42,6 +48,19 @@ export const PAYMENT_FACTS_AS_JSON = `(case when ${CHARGE_UNSURE} then jsonb_bui
      from public.order_events e
     where e.order_id = o.id and e.event_type = 'paid_after_cancel'
     order by e.id desc limit 1) as paid_after_cancel,
+  (select jsonb_build_object('at', r.created_at, 'amount_cents', r.amount_cents, 'provider', o.provider, 'accepted',
+            exists (select 1 from public.order_events e where e.order_id = o.id and e.event_type = 'refund_pending'
+                       and (e.data ->> 'refund')::int = r.seq))
+     from public.order_refunds r
+    where r.order_id = o.id and r.status = 'pending'
+    order by r.seq limit 1) as refund_pending,
+  (select jsonb_build_object('at', e.created_at, 'amount_cents', r.amount_cents, 'provider', o.provider)
+     from public.order_refunds r
+     join public.order_events e on e.order_id = r.order_id and e.event_type = 'refund_failed' and (e.data ->> 'refund')::int = r.seq
+    where r.order_id = o.id
+      and not exists (select 1 from public.order_refunds later
+                       where later.order_id = r.order_id and later.seq > r.seq and later.status <> 'failed')
+    order by r.seq desc limit 1) as refund_failed,
   ${STOCK_FLAGGED} as stock_short`;
 
 export interface PaymentUnanswered {
@@ -82,12 +101,24 @@ export interface PaidAfterCancel {
   open: boolean;
 }
 
+export interface RefundPending {
+  at: string;
+  amount_cents: number;
+  provider: 'square' | 'paypal';
+  accepted: boolean;
+  /** The refund check is running (REFUND_CHECK_INTERVAL_MINUTES above 0): with it off, only repeating the refund asks the provider. */
+  refund_check_on: boolean;
+}
+export type RefundFailed = Pick<RefundPending, 'at' | 'amount_cents' | 'provider'>;
+
 type FactsRow = {
   status: string;
   shipped_at?: string | null;
   payment_unanswered?: Omit<PaymentUnanswered, 'payment_check_on'> | null;
   cancelled_unanswered?: CancelledUnanswered | null;
   paid_after_cancel?: Omit<PaidAfterCancel, 'open'> | null;
+  refund_pending?: Omit<RefundPending, 'refund_check_on'> | null;
+  refund_failed?: RefundFailed | null;
 };
 
 /** The admin's order with its payment facts finished (always present, null when they do not apply). */
@@ -109,5 +140,9 @@ export function withPaymentFacts<T extends FactsRow>(order: T) {
           open: awaitsDecision(order),
         }
       : null,
+    refund_pending: order.refund_pending
+      ? { ...order.refund_pending, refund_check_on: refundCheckIntervalMinutes() > 0 }
+      : null,
+    refund_failed: order.refund_failed ?? null,
   };
 }
