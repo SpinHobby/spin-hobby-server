@@ -5,6 +5,7 @@ import { CatalogService, RANKING_MAX } from './catalog.service.js';
 import { RecommendationsService } from './recommendations.service.js';
 import { ProductQuery } from './dto/product-query.dto.js';
 import { conditionFields } from './product-condition.js';
+import { japaneseName } from './japanese-name.js';
 import { publicProduct } from './product.mapper.js';
 import { squareApplicationId, squareLocationId } from '../../config/square.config.js';
 
@@ -52,6 +53,7 @@ export class CatalogController {
         version: row.product_version ?? null,
         ...conditionFields(row),
         categoryPath: row.category_path ?? null,
+        seriesJapanese: japaneseName(row.series, row.series_aliases),
         createdAt: row.created_at,
         updatedAt: row.updated_at,
       })),

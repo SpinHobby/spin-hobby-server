@@ -221,7 +221,7 @@ export class AdminProductsController {
     };
   }
 
-  /** Where the face is in each of the product's photos (the ones an admin has set), by address. */
+  /** Where the face is in each of the product's photos (the ones that have a point), by address. */
   @Get('products/:id/photo-focus')
   async photoFocus(@Param('id') squareItemId: string) {
     return { success: true, focus: await this.focus.list(squareItemId) };

@@ -7,6 +7,7 @@ import { orderAlertEmails, orderAlertsOff, paymentAlertEmails } from '../../conf
 import { isStaging } from '../../config/app.config.js';
 import { CHARGE_UNSURE } from './unsure-charge.js';
 import { HELD_FOR_CANCELLED } from './held-payment.js';
+import { OUTSIDE_SQUARE, UNSHIPPED } from './outside-square.js';
 import { ALSO_PAID_IDS, AWAITING_DECISION } from './paid-after-cancel.js';
 import { UNSURE_ELSEWHERE } from './short-stock.js';
 
@@ -30,7 +31,7 @@ const UNSHIPPED_ORDERS_FOR = `select o.id, min(oi.name) as name, sum(oi.quantity
   join public.order_items oi on oi.order_id = o.id
   left join public.catalog_products p on p.square_item_id = oi.square_item_id
  where oi.square_variation_id = $1 and not oi.is_preorder and coalesce(p.source, 'square') = 'square'
-   and o.status = 'paid' and o.paid_at > now() - interval '30 days'
+   and ${UNSHIPPED}
  group by o.id, o.paid_at, o.square_order_id
  order by o.paid_at desc, o.id desc`;
 
@@ -41,20 +42,20 @@ const UNSHIPPED_ORDERS_FOR = `select o.id, min(oi.name) as name, sum(oi.quantity
 const OFF_SQUARE_VARIATIONS = `select distinct oi.square_variation_id
   from public.orders o
   join public.order_items oi on oi.order_id = o.id
- where oi.square_variation_id = any($1::text[]) and not oi.is_preorder
-   and o.square_order_id is null and o.status = 'paid' and o.paid_at > now() - interval '30 days'`;
+ where oi.square_variation_id = any($1::text[]) and ${OUTSIDE_SQUARE}`;
 
 /**
- * The money alerts (a `charge_unanswered_alert`, `paid_after_cancel` or `payment_held_alert` event, written `delivered: false`) whose
- * email has not reached every address yet, of the last month (Resend's monthly limit can hold one that long), while they still need a
- * person: a charge still unsure, a late payment not yet refunded or shipped, money still held for a cancelled order. Events from
- * before delivery was recorded (no `delivered` key) count as delivered. One that was tried and failed waits longer each time (10
- * minutes after the first try, then 20, 40... at most 4 hours), so a mail service that stays down neither floods it nor the log.
+ * The money alerts (a `charge_unanswered_alert`, `paid_after_cancel`, `payment_held_alert` or `refund_failed` event, written
+ * `delivered: false`) whose email has not reached every address yet, of the last month (Resend's monthly limit can hold one that long),
+ * while they still need a person: a charge still unsure, a late payment not yet refunded or shipped, money still held for a cancelled
+ * order, a refund that did not go through and that nobody has made again since (the email asks for exactly that). Events from before
+ * delivery was recorded (no `delivered` key) count as delivered. One that was tried and failed waits longer each time (10 minutes after
+ * the first try, then 20, 40... at most 4 hours), so a mail service that stays down neither floods it nor the log.
  */
 const UNDELIVERED_ALERTS = `select e.id
   from public.order_events e
   join public.orders o on o.id = e.order_id
- where e.event_type in ('charge_unanswered_alert', 'paid_after_cancel', 'payment_held_alert')
+ where e.event_type in ('charge_unanswered_alert', 'paid_after_cancel', 'payment_held_alert', 'refund_failed')
    and e.data ->> 'delivered' = 'false'
    and e.created_at > now() - interval '31 days'
    and (e.data ->> 'tried_at' is null
@@ -62,6 +63,9 @@ const UNDELIVERED_ALERTS = `select e.id
            < now() - make_interval(mins => least(5 * power(2, coalesce((e.data ->> 'tries')::int, 0)), 240)::int))
    and case e.event_type when 'charge_unanswered_alert' then ${CHARGE_UNSURE}
                          when 'payment_held_alert' then ${HELD_FOR_CANCELLED}
+                         when 'refund_failed' then not exists (
+                           select 1 from public.order_refunds later
+                            where later.order_id = e.order_id and later.seq > (e.data ->> 'refund')::int and later.status <> 'failed')
                          else o.status::text = any($1::text[]) end
  order by e.id
  limit 50`;
@@ -98,7 +102,8 @@ const LATE_ALERT_OF = `select id from public.order_events
 interface AlertEvent {
   id: number;
   order_id: number;
-  event_type: 'charge_unanswered_alert' | 'paid_after_cancel' | 'payment_held_alert';
+  event_type:
+    'charge_unanswered_alert' | 'paid_after_cancel' | 'payment_held_alert' | 'refund_failed';
   data: {
     stage?: 'stuck' | 'reminder';
     sent_to?: string[];
@@ -106,6 +111,7 @@ interface AlertEvent {
     cancelled_by?: 'staff' | 'hold' | 'other';
     charge_unanswered?: boolean;
     stock_checked?: boolean;
+    amount_cents?: number;
   };
 }
 
@@ -114,7 +120,14 @@ const ALERT_NAMES: Record<AlertEvent['event_type'], string> = {
   charge_unanswered_alert: 'Payment-unanswered',
   paid_after_cancel: 'Paid-after-cancel',
   payment_held_alert: 'Payment-to-settle',
+  refund_failed: 'Refund-failed',
 };
+
+/** The alerts whose orders GET /health counts as well (StuckPaymentsService). */
+const ON_HEALTH = new Set<AlertEvent['event_type']>([
+  'charge_unanswered_alert',
+  'payment_held_alert',
+]);
 
 /** Logged once per process: alerts are on but nobody is named to get them. */
 let warnedNoRecipients = false;
@@ -123,8 +136,9 @@ let warnedNoRecipients = false;
  * For each Square-stocked line of an order: how many it bought, what the stock snapshot says is left, and how many units paid web orders
  * (this one included) have taken that the snapshot does not show. The same rule as QuoteService.held: a paid order counts until Square's
  * count catches up with it (paid after synced_at). Except that Square's count never catches up with an order paid without a Square order
- * (PayPal, a test payment), so one of those counts until it is shipped (paid in the last 30 days, as in UNSHIPPED_ORDERS_FOR).
- * Hand-entered products are left out: the website is their only seller, and markPaid takes their sale off the snapshot itself.
+ * (PayPal, a test payment), so one of those counts until it is shipped (OUTSIDE_SQUARE; QuoteService.held does so only with
+ * HOLD_PAYPAL_UNITS on). Hand-entered products are left out: the website is their only seller, and markPaid takes their sale off the
+ * snapshot itself.
  *
  * Two things beside those: `square_count`, the last count Square's webhook gave since the order was paid (the snapshot is floored at 0,
  * so only this still shows that more were sold than there were), and, for a payment that arrived after a cancel ($2), `unsure`, the
@@ -137,7 +151,7 @@ const STOCK_AFTER_PAYMENT = `select it.square_variation_id, min(it.name) as name
          where oi.square_variation_id = it.square_variation_id and not oi.is_preorder
            and o.paid_at is not null and o.status not in ('pending', 'cancelled', 'refunded')
            and (s.synced_at is null or o.paid_at > s.synced_at
-                or (o.square_order_id is null and o.status = 'paid' and o.paid_at > now() - interval '30 days'))) as sold_since,
+                or ${OUTSIDE_SQUARE})) as sold_since,
        (select (c.count ->> 'quantity')::numeric::int
           from public.webhook_events w
           cross join lateral jsonb_path_query(w.payload, '$.data.object.inventory_counts[*]') as c(count)
@@ -199,7 +213,7 @@ export class OrderAlertsService implements OnModuleDestroy {
   /**
    * OrdersService.flagUnanswered's hook: every money alert not yet delivered to all of the shop's addresses goes to those it has not
    * reached ("Payment unanswered" with the payment check's last reason, "Still unanswered", "Paid after it was cancelled", "Payment to
-   * settle"). Best effort, waited for at most ALERT_WAIT_MS.
+   * settle", "Refund did not go through"). Best effort, waited for at most ALERT_WAIT_MS.
    */
   notifyPending(): Promise<void> {
     return this.bounded(this.deliverAlerts());
@@ -461,7 +475,7 @@ export class OrderAlertsService implements OnModuleDestroy {
     if (!recipients.length || (due.length && !this.email.configured)) {
       if (!warned)
         this.logger.warn(
-          `Order #${orderId}: no one could be emailed (${what} alert): ${recipients.length ? 'email is not set up' : 'set OWNER_EMAILS and STAFF_EMAILS'}. It is tried again later${alert.event_type === 'paid_after_cancel' ? '' : '; it shows on /health'}.`,
+          `Order #${orderId}: no one could be emailed (${what} alert): ${recipients.length ? 'email is not set up' : 'set OWNER_EMAILS and STAFF_EMAILS'}. It is tried again later${ON_HEALTH.has(alert.event_type) ? '; it shows on /health' : ''}.`,
         );
       await this.db.exec(SETTLE_ALERT, [eventId, false, true]);
       return;
@@ -508,6 +522,11 @@ export class OrderAlertsService implements OnModuleDestroy {
       return {
         subject: `${staging}Payment to settle: order #${orderId} was cancelled`,
         html: this.email.heldPaymentHtml(order, items, typeof reason === 'string' ? reason : null),
+      };
+    if (alert.event_type === 'refund_failed')
+      return {
+        subject: `${staging}Refund did not go through: order #${orderId}`,
+        html: this.email.refundFailedHtml(order, items, Number(alert.data.amount_cents)),
       };
     if (alert.event_type === 'charge_unanswered_alert') {
       const reminder = alert.data.stage === 'reminder';
