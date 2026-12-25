@@ -62,6 +62,8 @@ export interface StageFacts {
    * there, even when a later refund was recorded.
    */
   refund_recorded?: boolean | null;
+  /** The refund the provider has not finished (payment-facts.ts), on the admin's orders only; `accepted`: it said yes to it. */
+  refund_pending?: { accepted: boolean } | null;
 }
 
 /** The same facts as STAGE_FACTS_AS_JSON, from an order's history already in hand. */
@@ -111,7 +113,8 @@ export const REFUNDING_MESSAGE =
  *  - Mark shipped for a paid shipped order (an arrived pre-order too), never for a pickup.
  *  - Ready for pickup and Picked up for a paid pickup order not collected yet ("Ready" again only re-sends an email that failed).
  *  - Put items back on sale for a fully refunded order whose refunds were all recorded by the refund tools and whose items did not go back.
- *  - Nothing while the refund of everything left is on its way; the label then says so.
+ *  - Nothing while the refund of everything left is on its way; the label then says so. Only Refund if the provider never answered it:
+ *    the refund check follows accepted refunds alone, so repeating this one, with its own key, is what settles it.
  */
 export function orderStage(order: StageOrder, facts: StageFacts = {}): StageAnswer {
   const total = cents(order.total_cents);
@@ -166,12 +169,13 @@ export function orderStage(order: StageOrder, facts: StageFacts = {}): StageAnsw
       actions = [];
   }
   const refunding = refundingRest(order);
+  if (refunding) actions = facts.refund_pending?.accepted === false ? ['refund'] : [];
   return {
     stage,
     label: refunding ? REFUND_PENDING_LABEL : STAGE_LABEL[stage],
     partlyRefunded: refunded > 0 && refunded < total && order.status !== 'refunded',
     refunding,
-    actions: refunding ? [] : actions,
+    actions,
   };
 }
 
