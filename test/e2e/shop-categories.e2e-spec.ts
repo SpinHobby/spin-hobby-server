@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, it } from 'vitest';
+import { seedProduct } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
 
 const shop = await startShop();
 afterAll(shop.close);
-const { http, staff, shopper } = shop;
+const { http, pglite, staff, shopper } = shop;
 
 describe('shop categories', () => {
   const ids: Record<string, string> = {};
@@ -143,5 +144,62 @@ describe('shop categories', () => {
       'Goods',
       'Scale Figures',
     ]);
+  });
+
+  it('says how many items of each category can be bought or pre-ordered now', async () => {
+    const top = (await create('Keychains').expect(200)).body.category.id;
+    const soldOut = (await create('Only Sold Out', top).expect(200)).body.category.id;
+    const preorder = (await create('Only Pre-orders', top).expect(200)).body.category.id;
+    const closed = (await create('Only Closed Pre-orders', top).expect(200)).body.category.id;
+    const mixed = (await create('Mixed', top).expect(200)).body.category.id;
+    const base = { category: 'Keychains', priceCents: 1200 };
+    const photo = (id: string) => ({ id, name: id, image: `https://img/${id}.jpg` });
+    const pre = {
+      availability: 'preorder' as const,
+      orderBy: new Date(Date.now() + 20 * 86_400_000).toISOString(),
+    };
+    const past = { ...pre, orderBy: new Date(Date.now() - 20 * 86_400_000).toISOString() };
+    await seedProduct(pglite, { ...base, ...photo('KS1'), stock: 0 });
+    await seedProduct(pglite, { ...base, ...photo('KP1'), ...pre });
+    await seedProduct(pglite, { ...base, ...photo('KC1'), ...past });
+    await seedProduct(pglite, { ...base, ...photo('KM1'), stock: 0 });
+    await seedProduct(pglite, { ...base, ...photo('KM2'), ...pre });
+    await seedProduct(pglite, { ...base, ...photo('KM3'), stock: 12 });
+    await seedProduct(pglite, { ...base, ...photo('KM4'), stock: 2 }); // low stock can still be bought
+    await seedProduct(pglite, { ...base, ...photo('KM5'), stock: 5, priceCents: 0 }); // no price yet
+    // hidden from the website: in neither number
+    await seedProduct(pglite, { ...base, ...photo('KM6'), stock: 5, availability: 'hidden' });
+    await seedProduct(pglite, { ...base, ...photo('KM7'), ...past });
+    await seedProduct(pglite, { ...base, ...photo('KM8'), ...pre, priceCents: 0 }); // open, but no price yet
+    for (const [categoryId, products] of [
+      [soldOut, ['KS1']],
+      [preorder, ['KP1']],
+      [closed, ['KC1']],
+      [mixed, ['KM1', 'KM2', 'KM3', 'KM4', 'KM5', 'KM6', 'KM7', 'KM8']],
+    ] as const)
+      await http
+        .post('/admin/products/bulk-category')
+        .set('Authorization', staff.auth)
+        .send({ ids: products, categoryId })
+        .expect(200);
+
+    const { shopCategories } = (await http.get('/products/facets').expect(200)).body;
+    // a category nobody can buy from now is still listed, with 0; a parent counts its whole branch
+    expect(
+      Object.fromEntries(shopCategories.map((c: any) => [c.name, [c.total, c.buyable]])),
+    ).toEqual({
+      Keychains: [10, 4],
+      'Only Sold Out': [1, 0],
+      'Only Pre-orders': [1, 1],
+      'Only Closed Pre-orders': [1, 0],
+      Mixed: [7, 3],
+    });
+    // the same items as the lists show: the buyable filter's, and the priced ones of the pre-orders section
+    for (const c of shopCategories) {
+      const list = `/products?categoryId=${c.id}`;
+      const buyable = await http.get(`${list}&buyable=true`).expect(200);
+      const preorders = await http.get(`${list}&group=preorders&min=0.01`).expect(200);
+      expect(buyable.body.total + preorders.body.total, c.name).toBe(c.buyable);
+    }
   });
 });
