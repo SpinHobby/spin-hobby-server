@@ -1,6 +1,7 @@
 import { AppError } from '../../../common/errors.js';
 import { findsBlocksEnabled } from '../../../config/app.config.js';
 import { announcement, type Announcement } from './announcement.js';
+import { sponsor, type Sponsor } from './sponsor.js';
 
 /** The homepage's blocks, top to bottom by default. `shop` is the product grid, which is never hidden. */
 export const LAYOUT_SECTIONS = [
@@ -49,6 +50,8 @@ export interface StorefrontLayout {
   logo: (typeof LOGOS)[number];
   /** The owner's own message for the top bar, with its dates and an optional countdown (announcement.ts); null: none. */
   announcement: Announcement | null;
+  /** The sponsorship badge in the top bar, with its dates (sponsor.ts); null: none. */
+  sponsor: Sponsor | null;
 }
 
 export const DEFAULT_LAYOUT: StorefrontLayout = {
@@ -61,6 +64,7 @@ export const DEFAULT_LAYOUT: StorefrontLayout = {
   announcementBar: true,
   logo: 'badge',
   announcement: null,
+  sponsor: null,
 };
 
 function pick<T>(field: string, allowed: readonly T[], value: unknown, fallback: T): T {
@@ -105,6 +109,7 @@ export function storefrontLayout(value: unknown): StorefrontLayout {
     announcementBar: v.announcementBar ?? DEFAULT_LAYOUT.announcementBar,
     logo: pick('logo', LOGOS, v.logo, DEFAULT_LAYOUT.logo),
     announcement: announcement(v.announcement),
+    sponsor: sponsor(v.sponsor),
   };
 }
 
@@ -120,22 +125,27 @@ export function shopperLayout(value: unknown): StorefrontLayout {
 }
 
 /**
- * The stored layout, read back. An announcement saved under older rules that a later release refuses is dropped (no message, the
- * free-shipping line shows) rather than failing the whole answer, which would stop the storefront loading. Anything else wrong
- * still throws, as before.
+ * The stored layout, read back. An announcement or a sponsor badge saved under older rules that a later release refuses is dropped,
+ * each on its own (the other stays), rather than failing the whole answer, which would stop the storefront loading. Anything else
+ * wrong still throws, as before.
  */
 function storedLayout(value: unknown): StorefrontLayout {
-  try {
+  if (typeof value !== 'object' || value === null || Array.isArray(value))
     return storefrontLayout(value);
+  const v = value as Record<string, unknown>;
+  return storefrontLayout({
+    ...v,
+    announcement: orNone(announcement, v.announcement),
+    sponsor: orNone(sponsor, v.sponsor),
+  });
+}
+
+/** What `check` makes of a stored value, or null when it refuses it. */
+function orNone<T>(check: (value: unknown) => T | null, value: unknown): T | null {
+  try {
+    return check(value);
   } catch (error) {
-    const v = value as Record<string, unknown> | null;
-    if (
-      !(error instanceof AppError) ||
-      typeof v !== 'object' ||
-      v === null ||
-      v.announcement == null
-    )
-      throw error;
-    return storefrontLayout({ ...v, announcement: null });
+    if (error instanceof AppError) return null;
+    throw error;
   }
 }

@@ -59,6 +59,51 @@ describe('UpdateSlideDto', () => {
   });
 });
 
+describe('photoFocus', () => {
+  it('takes a point and a zoom, rounds them, and can be cleared', async () => {
+    expect(
+      await body(CreateSlideDto, { headline: 'x', photoFocus: { x: 12.345, y: 0, zoom: 3, w: 1 } }),
+    ).toMatchObject({ photoFocus: { x: 12.35, y: 0, zoom: 3 } });
+    expect(await body(CreateSlideDto, { headline: 'x' })).toMatchObject({ photoFocus: null });
+    expect(sentFields(await body(UpdateSlideDto, { photoFocus: null }))).toEqual({
+      photoFocus: null,
+    });
+    expect(sentFields(await body(UpdateSlideDto, { headline: 'x' }))).toEqual({ headline: 'x' });
+  });
+
+  it.each([
+    [{ x: -1, y: 50, zoom: 1 }, '"x" must be a number from 0 to 100.'],
+    [{ x: 50, y: 101, zoom: 1 }, '"y" must be a number from 0 to 100.'],
+    [{ x: 50, y: 50, zoom: 0.9 }, '"zoom" must be a number from 1 to 3.'],
+    [{ x: 50, y: 50, zoom: 3.1 }, '"zoom" must be a number from 1 to 3.'],
+    [{ x: 50, y: 50 }, '"zoom" must be a number from 1 to 3.'],
+    ['middle', 'photoFocus must hold x, y and zoom.'],
+  ])('refuses %j', async (photoFocus, message) => {
+    await expect(body(UpdateSlideDto, { photoFocus })).rejects.toMatchObject({ message });
+    await expect(body(CreateSlideDto, { headline: 'x', photoFocus })).rejects.toMatchObject({
+      message,
+    });
+  });
+});
+
+describe('eventId', () => {
+  const eventId = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+
+  it('ties an ad to an event, and null or blank ties it to none', async () => {
+    expect(await body(CreateSlideDto, { headline: 'x', eventId })).toMatchObject({ eventId });
+    expect(await body(CreateSlideDto, { headline: 'x' })).toMatchObject({ eventId: null });
+    expect(sentFields(await body(UpdateSlideDto, { eventId }))).toEqual({ eventId });
+    expect(sentFields(await body(UpdateSlideDto, { eventId: '' }))).toEqual({ eventId: null });
+    expect(sentFields(await body(UpdateSlideDto, { headline: 'x' }))).toEqual({ headline: 'x' });
+  });
+
+  it.each(['new-1', 7])('refuses %j', async (sent) => {
+    await expect(body(UpdateSlideDto, { eventId: sent })).rejects.toMatchObject({
+      message: 'eventId must be the id of an event.',
+    });
+  });
+});
+
 describe('ReorderSlidesDto', () => {
   it('takes a list of ids', async () => {
     expect(await body(ReorderSlidesDto, { ids: ['a', 'b'] })).toMatchObject({ ids: ['a', 'b'] });
