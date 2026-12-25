@@ -4,7 +4,7 @@ import { AppError } from '../../common/errors.js';
 import { seriesKey } from '../../common/series-key.js';
 import { Db } from '../../database/db.service.js';
 import { AiUsageService } from './ai-usage.service.js';
-import type { ArtworkCrop } from './image-processing.js';
+import { photoForAi, type ArtworkCrop } from './image-processing.js';
 import type { StickerBox } from './photo-polish.js';
 import { PRODUCT_CATEGORIES } from './product-categories.js';
 import { cleanBarcode } from '../../common/barcode.js';
@@ -149,7 +149,7 @@ export class IdentifyService {
   ) {}
 
   /**
-   * One question to Claude about one photo, answered as JSON in the given shape. Checks the monthly AI budget
+   * One question to Claude about one photo (shown at most 1200 px, whatever its size), answered as JSON in the given shape. Checks the monthly AI budget
    * first, records what the call cost, and turns every failure into a message the admin can act on.
    */
   private async ask(
@@ -168,6 +168,7 @@ export class IdentifyService {
     }
     if (!anthropicConfigured()) throw new AppError('Photo identification is not configured.', 503);
     this.client ??= new Anthropic();
+    const shown = await photoForAi(photo);
 
     let response: Anthropic.Beta.BetaMessage;
     try {
@@ -188,8 +189,8 @@ export class IdentifyService {
                 type: 'image',
                 source: {
                   type: 'base64',
-                  media_type: photo.mimetype as ImageType,
-                  data: photo.buffer.toString('base64'),
+                  media_type: shown.mimetype as ImageType,
+                  data: shown.buffer.toString('base64'),
                 },
               },
               { type: 'text', text: prompt },

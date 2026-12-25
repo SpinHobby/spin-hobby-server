@@ -90,7 +90,7 @@ export async function createApp(driver: DbDriver) {
 export async function signUp(
   pglite: PGlite,
   email: string,
-  role?: 'customer' | 'staff' | 'owner',
+  role?: 'customer' | 'accountant' | 'staff' | 'owner',
   options: { fresh?: boolean } = {},
 ) {
   const id = randomUUID();

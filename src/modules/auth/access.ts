@@ -15,10 +15,11 @@ import { atLeast } from './roles.js';
 
 /**
  * public: anyone (user attached if signed in) · user: any signed-in account · staff: staff and every role above (roles.ts) ·
- * auditor: owners and the staff the owner allowed into Audit · owner: owner and above. A suspended or banned account is refused
+ * auditor: may look at Audit (owners, accountants, and the staff the owner allowed) · bookkeeper: may also change things there (the same
+ * without accountants) · owner: owner and above. A suspended or banned account is refused
  * everywhere but public routes, where it counts as signed out.
  */
-export type AccessLevel = 'public' | 'user' | 'staff' | 'auditor' | 'owner';
+export type AccessLevel = 'public' | 'user' | 'staff' | 'auditor' | 'bookkeeper' | 'owner';
 const ACCESS_KEY = 'spinhobby:access';
 /** Who may call a route. Anything above `public` is also shown as needing a bearer token in the API docs. */
 export const Access = (level: AccessLevel) =>
@@ -47,6 +48,8 @@ export class AccessGuard implements CanActivate {
     if (!user) throw unauthorized();
     if (level === 'staff' && !atLeast(user.role, 'staff')) throw forbidden();
     if (level === 'auditor' && !user.canAudit) throw forbidden();
+    if (level === 'bookkeeper' && !(user.canAudit && atLeast(user.role, 'staff')))
+      throw forbidden();
     if (level === 'owner' && !atLeast(user.role, 'owner')) throw forbidden();
     return true;
   }

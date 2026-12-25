@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { AppError } from '../../common/errors.js';
+import { oneAtATime } from '../../common/photo-queue.js';
 import { storagePathFromUrl } from '../../modules/catalog/photo-location.js';
 import { isProduction, port, publicApiUrl } from '../../config/app.config.js';
 import { supabaseServiceKey, supabaseUrl } from '../../config/supabase.config.js';
@@ -15,13 +16,37 @@ export const IMAGE_TYPES: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
 };
+/**
+ * True only for an address our own upload can produce: a file in our storage bucket (production) or in the local uploads folder
+ * (development). The host is checked, not only the path, so an address on someone else's site never passes.
+ */
+export function isOurStorageUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  if (!storagePathFromUrl(value)) return false;
+  const base = supabaseUrl();
+  if (base && url.origin === new URL(base).origin) {
+    return url.pathname.startsWith(`/storage/v1/object/public/${IMAGE_BUCKET}/`);
+  }
+  if (isProduction() || !url.pathname.startsWith('/uploads/')) return false;
+  const api = publicApiUrl();
+  const hosts = new Set(['localhost', '127.0.0.1', '[::1]']);
+  if (api) hosts.add(new URL(api).hostname);
+  return hosts.has(url.hostname);
+}
+
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 /**
  * An image made smaller in bytes until it fits `limit` (the storage bucket's own limit too): first saved again more tightly at full size,
- * then a little smaller each time (85% of the width and height), keeping its type and transparency. Photos are kept up to 3072 px since
- * 2026-11-20 (spin-hobby#110), and a 3072 px cut-out on a transparent square can be a PNG over 5 MB: adding a product then failed with
- * "Images must be under 5 MB". Null when it cannot be read or still does not fit.
+ * then a little smaller each time (85% of the width and height), keeping its type and transparency. Photos are kept at 3072 px since
+ * 2026-11-20 (spin-hobby#110; the shop can now choose up to 4096), and a 3072 px cut-out on a transparent square can be a PNG over 5 MB:
+ * adding a product then failed with "Images must be under 5 MB". Null when it cannot be read or still does not fit.
  */
 export async function fitUnderLimit(
   bytes: Buffer,
@@ -29,6 +54,14 @@ export async function fitUnderLimit(
   limit = MAX_IMAGE_BYTES,
 ): Promise<Buffer | null> {
   if (bytes.length <= limit) return bytes;
+  return oneAtATime(() => shrinkToFit(bytes, contentType, limit));
+}
+
+async function shrinkToFit(
+  bytes: Buffer,
+  contentType: string,
+  limit: number,
+): Promise<Buffer | null> {
   try {
     const meta = await sharp(bytes).metadata();
     if (!meta.width || !meta.height) return null;

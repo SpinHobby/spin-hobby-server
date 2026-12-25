@@ -3,6 +3,8 @@ import { AppError } from '../../common/errors.js';
 import { escapeHtml as escape } from '../../common/html.js';
 import type { OrderItemRow, OrderRow, StorefrontProductRow } from '../../database/rows.js';
 import { slugify } from '../../modules/catalog/slug.js';
+import { shownPrice } from '../../modules/sales/live-sales.js';
+import { isPickup, type OrderDeliveryColumns } from '../../modules/orders/delivery.js';
 import {
   discordUrl,
   instagramUrl,
@@ -26,6 +28,7 @@ import {
 } from '../../config/email.config.js';
 import { EmailQuotaService, type EmailKind } from './email-quota.service.js';
 import { EMAIL_COLORS, emailButton, emailLayout, trackingUrl } from './layout.js';
+import { layoutMedium, tagEmailLinks, type EmailMedium } from './utm.js';
 
 const money = (cents: unknown) =>
   `${Number(cents) < 0 ? '-' : ''}$${(Math.abs(Number(cents)) / 100).toFixed(2)}`;
@@ -44,6 +47,24 @@ const preheaderOf = (html: string) =>
     .trim()
     .slice(0, 120);
 const site = () => storefrontUrl().replace(/\/$/, '');
+/** Plain text from the owner or a buyer (pickup instructions, a gift note, news), escaped, its line breaks kept. */
+export const multiline = (text: string) => escape(text).replace(/\n/g, '<br>');
+/** The owner's pickup instructions as a boxed paragraph (nothing when there are none). */
+const pickupBox = (instructions: string | null | undefined) =>
+  instructions
+    ? `<div style="margin:0 0 18px;padding:14px 16px;border-radius:12px;background:${EMAIL_COLORS.bg}"><p style="margin:0 0 6px"><strong>How pickup works</strong></p><p style="margin:0">${multiline(instructions)}</p></div>`
+    : '';
+/** An order's items in an email to the shop: each name with its quantity. */
+const itemRows = (items: Pick<OrderItemRow, 'name' | 'quantity'>[]) =>
+  items
+    .map(
+      (i) =>
+        `<tr><td style="padding:4px 12px 4px 0">${escape(i.name)}</td>` +
+        `<td style="padding:4px 0;white-space:nowrap">× ${escape(i.quantity)}</td></tr>`,
+    )
+    .join('');
+/** The email's links to the website, tagged with utm_source=email and the kind of email (see utm.ts). */
+const tagged = (medium: EmailMedium, html: string) => tagEmailLinks(html, site(), medium);
 /**
  * Official mascot art for emails, centred: the web copies in the website's public/assets/mascot (originals in
  * SpinHobby/official-assets). Official art only, never generated pictures.
@@ -75,17 +96,22 @@ const communityBox = () =>
   `</tr></table>` +
   `</div>`;
 const COUNTRY_NAMES: Record<string, string> = { CA: 'Canada', US: 'United States' };
+/** Which refund email: Cancel order's, a refund that completes the order's, or a part. */
+export type RefundEmailKind = 'cancelled' | 'full' | 'part';
 /** Where a stop link lands: a small page on the API itself (works even if the website is down). */
-const api = () =>
+export const api = () =>
   (publicApiUrl() ?? renderExternalUrl() ?? `http://localhost:${port()}`).replace(/\/$/, '');
 const productUrl = (p: StorefrontProductRow) => {
   const slug = slugify(p.name);
   return `${site()}/product/${encodeURIComponent(p.id.toLowerCase())}${slug ? `/${slug}` : ''}`;
 };
-/** One product as an email row: picture, name (linked) and price. */
-const productRow = (p: StorefrontProductRow, quantity?: number) =>
+/**
+ * One product as an email row: picture, name (linked) and price. The price is the one the shop shows right now (shownPrice, the call
+ * that prices the catalog and the product page), so a restock alert or a cart reminder sent during a sale quotes the sale price.
+ */
+export const productRow = (p: StorefrontProductRow, quantity?: number) =>
   `<tr><td style="padding:6px 12px 6px 0">${p.images?.[0] ? `<img src="${escape(p.images[0])}" alt="" width="64" height="64" style="object-fit:contain">` : ''}</td>` +
-  `<td style="padding:6px 0"><a href="${escape(productUrl(p))}">${escape(p.name)}</a>${quantity && quantity > 1 ? ` × ${quantity}` : ''}<br>${money(p.price_cents)} ${escape(p.currency || 'CAD')}</td></tr>`;
+  `<td style="padding:6px 0"><a href="${escape(productUrl(p))}">${escape(p.name)}</a>${quantity && quantity > 1 ? ` × ${quantity}` : ''}<br>${money(shownPrice(p).priceCents)} ${escape(p.currency || 'CAD')}</td></tr>`;
 /** Every email a shopper opted in to says who sent it and why (Canada's anti-spam law). */
 const optInFooter = (why: string, stopUrl: string, stopText: string) =>
   `<p style="font-size:12px">${why} <a href="${escape(stopUrl)}">${stopText}</a>. ${senderLine()}</p>`;
@@ -100,7 +126,7 @@ export const senderLine = () =>
  */
 export function unsubscribeHeaders(html: string): Record<string, string> | undefined {
   const m =
-    /https?:\/\/[^"'\s<>]+\/(?:reminders|follows|reviews|win-back)\/stop\?token=[0-9a-f-]{36}/i.exec(
+    /https?:\/\/[^"'\s<>]+\/(?:reminders|follows|arrival-follows|reviews|win-back|mailing-list)\/stop\?token=[0-9a-f-]{36}/i.exec(
       html.replace(/&amp;/g, '&'),
     );
   return m
@@ -180,24 +206,20 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
    * limit; codes and order emails go until the limit itself). Queued emails go out later, most important first (`drain`).
    * With `queue: false` nothing is ever queued: where it would be, the answer is 'no-room' and the email is not kept (for an email
    * that must be checked again before it goes, such as the win-back email).
+   * `idempotencyKey` names this one email to Resend, which for a day does not send a second email with the same key.
    */
   async deliver(
     to: string,
     subject: string,
     html: string,
     kind: EmailKind = 'order',
-    options: { queue?: boolean } = {},
+    options: { queue?: boolean; idempotencyKey?: string } = {},
   ): Promise<'sent' | 'queued' | 'failed' | 'no-room'> {
     const queue = options.queue ?? true;
     const transport = mailTransport();
     if (transport === 'off')
       throw new AppError('Email is not configured (RESEND_API_KEY, FROM_EMAIL).', 503);
-    const page = emailLayout({
-      body: html,
-      preheader: preheaderOf(html),
-      site: site(),
-      supportEmail: supportEmail(),
-    });
+    const page = this.page(html, kind);
     if (transport === 'mailpit')
       return (await this.toMailpit(to, subject, page)) ? 'sent' : 'failed';
     if (!mayEmail(to)) {
@@ -213,7 +235,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(`Resend limit reached: "${subject}" to ${masked(to)} waits in the queue.`);
       return 'queued';
     }
-    const status = await this.toResend(to, subject, page);
+    const status = await this.toResend(to, subject, page, options.idempotencyKey);
     if (status === 200) {
       await this.quota?.count();
       return 'sent';
@@ -225,6 +247,31 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       return 'queued';
     }
     return 'failed';
+  }
+
+  /** The whole email around a body, as it is sent: the shop's frame, with every link to the website tagged. */
+  page(html: string, kind: EmailKind) {
+    // the last pass of tagging: links the template tagged keep their medium; the logo, the footer and any untagged link get one too
+    return tagEmailLinks(
+      emailLayout({
+        body: html,
+        preheader: preheaderOf(html),
+        site: site(),
+        supportEmail: supportEmail(),
+      }),
+      site(),
+      layoutMedium(html, kind),
+    );
+  }
+
+  /** Would real email to this address be held back (`mayEmail`)? The local inbox takes every address. */
+  heldBack(to: string) {
+    return this.limited && !mayEmail(to);
+  }
+
+  /** Whether Resend's limits apply here (not to the local inbox). */
+  get limited() {
+    return mailTransport() === 'resend';
   }
 
   /** Would an email of this kind wait in the queue right now (Resend's limit reached)? */
@@ -262,10 +309,19 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** One email through Resend's API; the HTTP status (200 = accepted). */
-  private async toResend(to: string, subject: string, page: string): Promise<number> {
+  private async toResend(
+    to: string,
+    subject: string,
+    page: string,
+    idempotencyKey?: string,
+  ): Promise<number> {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${resendApiKey()}`, 'Content-Type': 'application/json' },
+      headers: {
+        Authorization: `Bearer ${resendApiKey()}`,
+        'Content-Type': 'application/json',
+        ...(idempotencyKey && { 'Idempotency-Key': idempotencyKey }),
+      },
       body: JSON.stringify({
         from: fromEmail(),
         to: [to],
@@ -308,14 +364,15 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
 
   /** "It's back": the product's photo, name and price when it's on the shop, and a button straight to it. */
   restockHtml(productName: string, product?: StorefrontProductRow | null) {
-    return (
+    return tagged(
+      'restock',
       `<p><strong>${escape(productName)}</strong> is back in stock at Spin Hobby. Restocks can sell out again quickly.</p>` +
-      (product ? `<table style="border-collapse:collapse">${productRow(product)}</table>` : '') +
-      emailButton(
-        product ? productUrl(product) : site(),
-        product ? 'View the product' : 'Shop now',
-      ) +
-      `<p style="font-size:12px">You asked us to tell you when this came back. This was a one-time alert.</p>`
+        (product ? `<table style="border-collapse:collapse">${productRow(product)}</table>` : '') +
+        emailButton(
+          product ? productUrl(product) : site(),
+          product ? 'View the product' : 'Shop now',
+        ) +
+        `<p style="font-size:12px">You asked us to tell you when this came back. This was a one-time alert.</p>`,
     );
   }
 
@@ -328,32 +385,35 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   ) {
     const note = message ? `<p>${escape(message)}</p>` : '';
     if (!found)
-      return (
+      return tagged(
+        'request',
         `<p>You asked us to find <strong>${escape(productName)}</strong>. We looked, and we could not find one this time.</p>` +
-        note +
-        emailButton(site(), "See what's new") +
-        `<p style="font-size:12px">You asked us about this item on Spin Hobby. This is the only email about it.</p>`
+          note +
+          emailButton(site(), "See what's new") +
+          `<p style="font-size:12px">You asked us about this item on Spin Hobby. This is the only email about it.</p>`,
       );
-    return (
+    return tagged(
+      'request',
       `<p>You asked us to find <strong>${escape(productName)}</strong>. We have one.</p>` +
-      note +
-      (listing ? `<table style="border-collapse:collapse">${productRow(listing)}</table>` : '') +
-      emailButton(listing ? productUrl(listing) : site(), listing ? 'View it' : 'Shop now') +
-      `<p style="font-size:12px">It is not held for you: the first to check out gets it. You asked us about this item on Spin Hobby; this is the only email about it.</p>`
+        note +
+        (listing ? `<table style="border-collapse:collapse">${productRow(listing)}</table>` : '') +
+        emailButton(listing ? productUrl(listing) : site(), listing ? 'View it' : 'Shop now') +
+        `<p style="font-size:12px">It is not held for you: the first to check out gets it. You asked us about this item on Spin Hobby; this is the only email about it.</p>`,
     );
   }
 
   /** "You left something in your cart": the items still for sale, a link that opens the same cart again, and a stop link. */
   cartReminderHtml(items: { product: StorefrontProductRow; quantity: number }[], token: string) {
-    return (
+    return tagged(
+      'reminder',
       `<p>You left these in your Spin Hobby cart. They're still here, but popular items and pre-orders can go fast.</p>` +
-      `<table style="border-collapse:collapse">${items.map((i) => productRow(i.product, i.quantity)).join('')}</table>` +
-      emailButton(`${site()}/checkout?restore=${token}`, 'Finish checking out') +
-      optInFooter(
-        "You're getting this one reminder because you asked for it at checkout.",
-        `${api()}/reminders/stop?token=${token}`,
-        'Stop cart reminders',
-      )
+        `<table style="border-collapse:collapse">${items.map((i) => productRow(i.product, i.quantity)).join('')}</table>` +
+        emailButton(`${site()}/checkout?restore=${token}`, 'Finish checking out') +
+        optInFooter(
+          "You're getting this one reminder because you asked for it at checkout.",
+          `${api()}/reminders/stop?token=${token}`,
+          'Stop cart reminders',
+        ),
     );
   }
 
@@ -369,9 +429,10 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const row = (i: { id: string; name: string; imageUrl: string | null }) => {
       const slug = slugify(i.name);
       const url = `${site()}/product/${encodeURIComponent(i.id.toLowerCase())}${slug ? `/${slug}` : ''}#reviews`;
-      return (
+      return tagged(
+        'review',
         `<tr><td style="padding:6px 12px 6px 0">${i.imageUrl ? `<img src="${escape(i.imageUrl)}" alt="" width="64" height="64" style="object-fit:contain">` : ''}</td>` +
-        `<td style="padding:6px 0">${escape(i.name)}<br><a href="${escape(url)}">Write a review</a></td></tr>`
+          `<td style="padding:6px 0">${escape(i.name)}<br><a href="${escape(url)}">Write a review</a></td></tr>`,
       );
     };
     return (
@@ -393,16 +454,17 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
    * new and a stop link. No discount, no points: only what is on the shelf.
    */
   winBackHtml(products: StorefrontProductRow[], token: string) {
-    return (
+    return tagged(
+      'win_back',
       `<p>It's been a while since your last Spin Hobby order, so here are a few things that came in since then and are in stock now.</p>` +
-      `<table style="border-collapse:collapse">${products.map((p) => productRow(p)).join('')}</table>` +
-      `<p>Most of what we sell is one of a kind, so what's here today may be gone next week.</p>` +
-      emailButton(`${site()}/new-arrivals`, 'See everything new') +
-      optInFooter(
-        "You're getting this because you bought from Spin Hobby in the past two years. We send it at most once a year.",
-        `${api()}/win-back/stop?token=${token}`,
-        'Stop emails like this',
-      )
+        `<table style="border-collapse:collapse">${products.map((p) => productRow(p)).join('')}</table>` +
+        `<p>Most of what we sell is one of a kind, so what's here today may be gone next week.</p>` +
+        emailButton(`${site()}/new-arrivals`, 'See everything new') +
+        optInFooter(
+          "You're getting this because you bought from Spin Hobby in the past two years. We send it at most once a year.",
+          `${api()}/win-back/stop?token=${token}`,
+          'Stop emails like this',
+        ),
     );
   }
 
@@ -413,8 +475,10 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   ) {
     const rows = products
       .map((p) => {
+        // An order-by date is a calendar day, typed in the admin as YYYY-MM-DD and stored as 00:00 UTC on that day, so its
+        // date part is the day (as the website's dayLabel shows it), not a shop-time conversion of the instant.
         const until = p.order_by_date
-          ? ` · order by ${new Date(p.order_by_date).toLocaleDateString('en-CA', { month: 'short', day: 'numeric' })}`
+          ? ` · order by ${new Date(p.order_by_date).toLocaleDateString('en-CA', { timeZone: 'UTC', month: 'short', day: 'numeric' })}`
           : '';
         return productRow(p).replace('</td></tr>', `${until}</td></tr>`);
       })
@@ -425,14 +489,42 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
           `<a href="${escape(`${api()}/follows/stop?token=${f.token}`)}">Stop news about ${escape(f.name)}</a>`,
       )
       .join(' · ');
-    return (
+    return tagged(
+      'preorder_news',
       (follows.some((f) => f.kind === 'all')
         ? `<p>New pre-order${products.length === 1 ? '' : 's'} at Spin Hobby:</p>`
         : `<p>New pre-order${products.length === 1 ? '' : 's'} at Spin Hobby from what you follow:</p>`) +
-      `<table style="border-collapse:collapse">${rows}</table>` +
-      `<p>Pre-orders are reserved now and ship on release.</p>` +
-      emailButton(`${site()}/pre-orders`, 'See all pre-orders') +
-      `<p style="font-size:12px">You're getting this because you asked for news about ${follows.map((f) => escape(f.name)).join(', ')}. ${stops}. ${senderLine()}</p>`
+        `<table style="border-collapse:collapse">${rows}</table>` +
+        `<p>Pre-orders are reserved now and ship on release.</p>` +
+        emailButton(`${site()}/pre-orders`, 'See all pre-orders') +
+        `<p style="font-size:12px">You're getting this because you asked for news about ${follows.map((f) => escape(f.name)).join(', ')}. ${stops}. ${senderLine()}</p>`,
+    );
+  }
+
+  /**
+   * New arrivals of the series, makers and characters someone follows: the products, how many more there are, a link that stops all of
+   * these emails (first, so the mail app's own Unsubscribe button uses it) and one for each follow.
+   */
+  arrivalNewsHtml(
+    products: StorefrontProductRow[],
+    more: number,
+    follows: { name: string; token: string }[],
+    token: string,
+  ) {
+    const stop = (t: string, text: string) =>
+      `<a href="${escape(`${api()}/arrival-follows/stop?token=${t}`)}">${text}</a>`;
+    const stops = [
+      stop(token, 'Stop all new-arrivals emails'),
+      ...follows.map((f) => stop(f.token, `Stop news about ${escape(f.name)}`)),
+    ].join(' · ');
+    return tagged(
+      'arrival_news',
+      `<p>New in stock at Spin Hobby from what you follow:</p>` +
+        `<table style="border-collapse:collapse">${products.map((p) => productRow(p)).join('')}</table>` +
+        (more ? `<p>And ${more} more.</p>` : '') +
+        `<p>Most of what we sell is one of a kind, so what's here today may be gone next week.</p>` +
+        emailButton(`${site()}/new-arrivals`, 'See everything new') +
+        `<p style="font-size:12px">You're getting this because you asked for news about ${follows.map((f) => escape(f.name)).join(', ')}. We send it at most once a day. ${stops}. ${senderLine()}</p>`,
     );
   }
 
@@ -491,7 +583,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       `<p style="font-size:12px;color:${C.muted};margin-top:20px">You're getting this one-time email because you just made an account at Spin Hobby. Questions? Just reply, a real person will answer.</p>`;
     return {
       subject: name ? `Welcome to Spin Hobby, ${firstName!.trim()}!` : 'Welcome to Spin Hobby!',
-      html,
+      html: tagged('welcome', html),
     };
   }
 
@@ -508,34 +600,270 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
 
   shippedHtml(orderId: number, carrier: string | null, tracking: string) {
     const track = trackingUrl(carrier, tracking);
-    return (
+    return tagged(
+      'shipped',
       mascotImage('clover.png', '', 110) +
-      doodleDivider() +
-      `<p>Good news! Your Spin Hobby order <strong>#${orderId}</strong> is on its way.</p>` +
-      `<p>${doodle('sparkle', 18)}&nbsp; ${carrier ? `${escape(carrier)} tracking` : 'Tracking'}: <strong>${escape(tracking)}</strong></p>` +
-      (track ? emailButton(track, 'Track your package') : statusLink(orderId)) +
-      `<p>Questions? Reply to this email with your order number.</p>`
+        doodleDivider() +
+        `<p>Good news! Your Spin Hobby order <strong>#${orderId}</strong> is on its way.</p>` +
+        `<p>${doodle('sparkle', 18)}&nbsp; ${carrier ? `${escape(carrier)} tracking` : 'Tracking'}: <strong>${escape(tracking)}</strong></p>` +
+        (track ? emailButton(track, 'Track your package') : statusLink(orderId)) +
+        `<p>Questions? Reply to this email with your order number.</p>`,
     );
   }
 
-  /** Sent when an order is refunded: in full (the order is cancelled) or in part. */
-  refundedHtml(orderId: number, amountCents: number, full: boolean) {
+  /** Sent once when staff mark a pickup order ready to collect: the order number and the owner's instructions again. */
+  pickupReadyHtml(orderId: number, instructions: string | null) {
     return (
-      (full
-        ? `<p>Your Spin Hobby order <strong>#${orderId}</strong> has been cancelled and refunded in full: <strong>${money(amountCents)}</strong>.</p>`
-        : `<p>We've refunded <strong>${money(amountCents)}</strong> of your Spin Hobby order <strong>#${orderId}</strong>.</p>`) +
+      mascotImage('clover.png', '', 110) +
+      doodleDivider() +
+      `<p>Good news! Your Spin Hobby order <strong>#${orderId}</strong> is ready to pick up in Calgary.</p>` +
+      pickupBox(instructions) +
+      `<p>Bring your order number <strong>#${orderId}</strong> and the name on the order.</p>` +
+      statusLink(orderId) +
+      `<p>Questions, or need another time? Reply to this email with your order number.</p>`
+    );
+  }
+
+  /**
+   * Sent when an order is refunded: cancelled by the shop and refunded (Cancel order), refunded in full without a cancel (a shipped
+   * order, say), or in part. `amountCents` is everything refunded for the first two, this refund for a part.
+   */
+  refundedHtml(orderId: number, amountCents: number, kind: RefundEmailKind) {
+    const order = `Your Spin Hobby order <strong>#${orderId}</strong>`;
+    return (
+      {
+        cancelled: `<p>${order} has been cancelled and refunded in full: <strong>${money(amountCents)}</strong>.</p>`,
+        full: `<p>${order} has been refunded in full: <strong>${money(amountCents)}</strong>.</p>`,
+        part: `<p>We've refunded <strong>${money(amountCents)}</strong> of your Spin Hobby order <strong>#${orderId}</strong>.</p>`,
+      }[kind] +
       `<p>The money goes back to the card or PayPal account you paid with. Depending on your bank it can take 5 to 10 business days to show.</p>` +
       `<p>Questions? Reply to this email with your order number.</p>`
     );
   }
 
+  /**
+   * The shop's own "New order #N" email, sent to the owner and staff when a web order is paid: a stock warning first when a unit it
+   * bought may already be gone (sold in person too), then the total, each item, the shipping method, the city it ships to (never the
+   * street: staff open the admin for that) and a button that opens the order in the admin (after sign-in). `test` marks an order that needs no packing (a test
+   * payment, or the staging server); `oversoldLater` is the later "Check stock" email, sent when Square's count went below zero after
+   * the order was paid (stockIssues then carry Square's `squareCount`).
+   */
+  orderAlertHtml(
+    order: Pick<
+      OrderRow,
+      | 'id'
+      | 'total_cents'
+      | 'shipping_method'
+      | 'shipping_carrier'
+      | 'shipping_service'
+      | 'shipping_address'
+    > &
+      OrderDeliveryColumns,
+    items: Pick<OrderItemRow, 'name' | 'quantity' | 'is_preorder'>[],
+    stockIssues: {
+      name: string;
+      quantity: number;
+      inStock: number;
+      squareCount?: number;
+      soldOutsideSquare?: number;
+    }[],
+    options: { test?: 'payment' | 'staging'; oversoldLater?: boolean } = {},
+  ) {
+    const C = EMAIL_COLORS;
+    const a = order.shipping_address ?? {};
+    const country = typeof a.country === 'string' ? (COUNTRY_NAMES[a.country] ?? a.country) : '';
+    const place = [a.city, a.province, country]
+      .filter((part): part is string => typeof part === 'string' && Boolean(part.trim()))
+      .join(', ');
+    const shipping = order.shipping_carrier
+      ? `${order.shipping_carrier} ${order.shipping_service ?? ''}`.trim()
+      : order.shipping_method === 'express'
+        ? 'Express'
+        : 'Standard';
+    const warning = stockIssues.length
+      ? `<div style="margin:0 0 18px;padding:14px 16px;border-radius:12px;border:2px solid ${C.gold};background:${C.bg}">` +
+        `<p style="margin:0 0 6px"><strong>Check stock before packing.</strong> This order may have bought something that is already gone (sold in person too?):</p>` +
+        stockIssues
+          .map(
+            (s) =>
+              `<p style="margin:0 0 4px">${escape(s.name)}: bought ${s.quantity}, ` +
+              (s.squareCount !== undefined && s.soldOutsideSquare
+                ? `and Square now counts ${s.squareCount}, not counting ${s.soldOutsideSquare} sold on the website through PayPal: more may have been sold than there were. If someone already took that PayPal sale off Square's count by hand, the count is right and this is a false alarm.</p>`
+                : s.squareCount !== undefined
+                  ? `and Square now counts ${s.squareCount}: more were sold than it had.</p>`
+                  : `the stock count shows ${s.inStock} left.</p>`),
+          )
+          .join('') +
+        `<p style="margin:6px 0 0">Count the shelf, and if it is gone, contact the buyer today to refund or offer something else.</p>` +
+        `</div>`
+      : '';
+    const rows = items
+      .map(
+        (i) =>
+          `<tr><td style="padding:4px 12px 4px 0">${escape(i.name)}${i.is_preorder ? ' <em>(pre-order)</em>' : ''}</td>` +
+          `<td style="padding:4px 0;white-space:nowrap">× ${escape(i.quantity)}</td></tr>`,
+      )
+      .join('');
+    const testNote = options.test
+      ? `<p style="margin:0 0 18px;padding:10px 14px;border-radius:12px;background:${C.bg}"><strong>Not a real order.</strong> ` +
+        (options.test === 'payment'
+          ? 'It was paid with a test payment: no money moved and there is nothing to pack.'
+          : 'It comes from the staging (test) server: there is nothing to pack.') +
+        `</p>`
+      : '';
+    const lead = options.oversoldLater
+      ? `Web order <strong>#${escape(order.id)}</strong>, paid earlier: <strong>${money(order.total_cents)} CAD</strong>.`
+      : `New web order <strong>#${escape(order.id)}</strong> is paid: <strong>${money(order.total_cents)} CAD</strong>.`;
+    return (
+      testNote +
+      warning +
+      `<p>${lead}</p>` +
+      `<table style="border-collapse:collapse">${rows}</table>` +
+      (isPickup(order)
+        ? `<p><strong>Pickup in Calgary:</strong> the buyer collects it. Get it ready, then press Ready for pickup in the admin to email them.</p>`
+        : `<p><strong>Shipping:</strong> ${escape(shipping)}${place ? `<br><strong>Ships to:</strong> ${escape(place)}` : ''}</p>`) +
+      (order.gift_hide_prices || order.gift_message
+        ? `<p><strong>Gift:</strong> ${order.gift_hide_prices ? 'leave prices and the receipt out of the box.' : 'see the note.'}` +
+          `${order.gift_message ? `<br><strong>Note:</strong> ${multiline(order.gift_message)}` : ''}</p>`
+        : '') +
+      emailButton(`${site()}/admin#Orders/${order.id}`, `Open order #${order.id} in Admin`) +
+      `<p style="font-size:12px;color:${C.muted}">You get this for every paid web order. The owner can change who gets it in the server settings.</p>`
+    );
+  }
+
+  /**
+   * "Paid after it was cancelled" to the owner and staff (OrderAlertsService): a payment arrived for an order that was already
+   * cancelled, so its units may have been sold again (`short`: the lines the stock check flagged) or its buyer may have paid again
+   * (`alsoPaid`). It needs a decision: ship it if the units are there, else refund it.
+   */
+  paidAfterCancelHtml(
+    order: Pick<OrderRow, 'id' | 'total_cents' | 'provider'>,
+    items: Pick<OrderItemRow, 'name' | 'quantity'>[],
+    options: {
+      short: string[];
+      alsoPaid: number[];
+      cancelledBy: 'staff' | 'hold' | 'other';
+      chargeUnanswered: boolean;
+    },
+  ) {
+    const C = EMAIL_COLORS;
+    const provider = order.provider === 'paypal' ? 'PayPal' : 'Square';
+    const how =
+      options.cancelledBy === 'staff'
+        ? options.chargeUnanswered
+          ? 'by staff while its payment had no answer'
+          : 'by staff'
+        : options.cancelledBy === 'hold'
+          ? 'when its checkout ran out of time'
+          : 'before this payment reached us';
+    const short = options.short.length
+      ? `<div style="margin:0 0 18px;padding:14px 16px;border-radius:12px;border:2px solid ${C.gold};background:${C.bg}">` +
+        `<p style="margin:0"><strong>Check stock first.</strong> The shop's count says these may already be gone: ` +
+        `${options.short.map((n) => escape(n)).join(', ')}.</p></div>`
+      : '';
+    const also = options.alsoPaid.length
+      ? `<p><strong>The same buyer also paid</strong> ${options.alsoPaid.map((id) => `order #${escape(id)}`).join(', ')} for these items: they may have paid twice.</p>`
+      : '';
+    return (
+      short +
+      `<p>${provider} took <strong>${money(order.total_cents)} CAD</strong> for web order <strong>#${escape(order.id)}</strong>, ` +
+      `which had already been cancelled ${how}. Its items were back on sale in between, so they may have been sold again.</p>` +
+      `<table style="border-collapse:collapse">${itemRows(items)}</table>` +
+      also +
+      `<p><strong>It needs a decision today:</strong> if the units are still here, ship it as usual. If they are not, or the buyer ` +
+      `paid twice, refund it in the admin. The buyer's receipt says we are checking the items and will email either tracking or a refund.</p>` +
+      emailButton(`${site()}/admin#Orders/${order.id}`, `Open order #${order.id} in Admin`) +
+      `<p style="font-size:12px;color:${C.muted}">You get this once for each payment that arrives after its order was cancelled.</p>`
+    );
+  }
+
+  /**
+   * "Payment unanswered" to the owner and staff (OrderAlertsService.deliverAlerts): the order's charge has had no definite answer
+   * from the provider, so the shop keeps its items held until the provider or a person settles it (orders/unsure-charge.ts).
+   */
+  unansweredChargeHtml(
+    order: Pick<OrderRow, 'id' | 'total_cents' | 'provider'>,
+    items: Pick<OrderItemRow, 'name' | 'quantity'>[],
+    /** `needsPerson`: the provider holds a payment the shop never records by itself (`reason` says why, PaymentRecoveryService). */
+    options: { reminder?: boolean; reason?: string | null; needsPerson?: boolean } = {},
+  ) {
+    const C = EMAIL_COLORS;
+    const provider = order.provider === 'paypal' ? 'PayPal' : 'Square';
+    const what = options.needsPerson
+      ? `${provider} has a payment for it, but the shop does not record it by itself. Look the order up in ${provider} and settle it there: refund what is left of it, or agree with the buyer. ` +
+        `Then press Cancel order in the admin to put the items back on sale: cancelling refunds nothing.`
+      : `look the order up in ${provider}. If the payment went through, the shop records it on its own within minutes once ${provider} answers. ` +
+        `If ${provider} holds no payment for it, press Cancel order in the admin to put the items back on sale (or void a payment still in progress in ${provider} first).`;
+    return (
+      `<p>The charge for web order <strong>#${escape(order.id)}</strong> (<strong>${money(order.total_cents)} CAD</strong>) has ` +
+      (options.needsPerson ? 'needed a person ' : `had no answer from ${provider} `) +
+      `${options.reminder ? 'for a day now' : 'for more than 15 minutes'}. ${options.needsPerson ? 'These' : 'The buyer may or may not have paid, so these'} items stay held and off sale:</p>` +
+      `<table style="border-collapse:collapse">${itemRows(items)}</table>` +
+      (options.reason
+        ? `<p><strong>Last payment check:</strong> ${escape(options.reason)}.</p>`
+        : '') +
+      `<p><strong>What to do:</strong> ${what}</p>` +
+      emailButton(`${site()}/admin#Orders/${order.id}`, `Open order #${order.id} in Admin`) +
+      `<p style="font-size:12px;color:${C.muted}">You get this once when a payment goes unanswered, and once more if it is still unanswered a day later.</p>`
+    );
+  }
+
+  /**
+   * "Payment to settle" to the owner and staff (OrderAlertsService.deliverAlerts): the provider holds money for a cancelled order that the
+   * shop never records by itself (orders/held-payment.ts); `reason` is what the provider said.
+   */
+  heldPaymentHtml(
+    order: Pick<OrderRow, 'id' | 'total_cents' | 'provider'>,
+    items: Pick<OrderItemRow, 'name' | 'quantity'>[],
+    reason: string | null,
+  ) {
+    const C = EMAIL_COLORS;
+    const provider = order.provider === 'paypal' ? 'PayPal' : 'Square';
+    return (
+      `<p>Web order <strong>#${escape(order.id)}</strong> (<strong>${money(order.total_cents)} CAD</strong>) was cancelled, but ${provider} still holds money for it. The shop does not record this payment by itself, and the items are not held:</p>` +
+      `<table style="border-collapse:collapse">${itemRows(items)}</table>` +
+      (reason ? `<p><strong>Last payment check:</strong> ${escape(reason)}.</p>` : '') +
+      `<p><strong>What to do:</strong> look the order up in ${provider} and refund what is left of the payment there, or agree with the buyer.</p>` +
+      emailButton(`${site()}/admin#Orders/${order.id}`, `Open order #${order.id} in Admin`) +
+      `<p style="font-size:12px;color:${C.muted}">You get this once for each cancelled order.</p>`
+    );
+  }
+
+  /**
+   * "Refund did not go through" to the owner and staff (OrderAlertsService.deliverAlerts): the provider had accepted this refund and then
+   * ended it without paying it back (OrderRefundsService.followUp).
+   */
+  refundFailedHtml(
+    order: Pick<OrderRow, 'id' | 'provider'>,
+    items: Pick<OrderItemRow, 'name' | 'quantity'>[],
+    amountCents: number,
+  ) {
+    const C = EMAIL_COLORS;
+    const provider = order.provider === 'paypal' ? 'PayPal' : 'Square';
+    return (
+      `<p>${provider} accepted a refund of <strong>${money(amountCents)} CAD</strong> on web order <strong>#${escape(order.id)}</strong>, but did not complete it. The buyer did not get this money back and has not been emailed about it, and no items went back on sale:</p>` +
+      `<table style="border-collapse:collapse">${itemRows(items)}</table>` +
+      `<p><strong>What to do:</strong> look the order up in ${provider} to see why, then refund it again in the admin.</p>` +
+      emailButton(`${site()}/admin#Orders/${order.id}`, `Open order #${order.id} in Admin`) +
+      `<p style="font-size:12px;color:${C.muted}">You get this once for each refund that does not go through.</p>`
+    );
+  }
+
   /** Receipt sent once an order is paid. `order`/`items` are rows from orders / order_items. */
   confirmationHtml(
-    order: OrderRow,
+    order: OrderRow & OrderDeliveryColumns,
     items: Pick<OrderItemRow, 'name' | 'quantity' | 'unit_price_cents' | 'is_preorder'>[],
     handling: { days_min: number; days_max: number },
+    /** The owner's pickup instructions, repeated on a pickup order's receipt. */
+    pickupInstructions: string | null = null,
+    /**
+     * `late`: the payment arrived after the order had been cancelled, so its units may be gone: the receipt promises no packing date,
+     * only an email either way (tracking, or a refund), which is what staff then do (OrderAlertsService's "Paid after it was cancelled").
+     */
+    options: { late?: boolean } = {},
   ) {
     const site = storefrontUrl();
+    const pickup = isPickup(order);
     const a = order.shipping_address ?? {};
     const address = [
       [a.firstName, a.lastName].filter(Boolean).join(' '),
@@ -562,22 +890,36 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       handling.days_min === handling.days_max
         ? `${handling.days_min}`
         : `${handling.days_min}–${handling.days_max}`;
-    return (
+    return tagged(
+      'order',
       mascotImage('clover-thank-you.png', 'Thank you!', 140) +
-      doodleDivider() +
-      `<p>Thanks for your order! We've received your payment for order <strong>#${escape(order.id)}</strong>.</p>` +
-      `<table style="border-collapse:collapse">${rows}${total('Subtotal', order.subtotal_cents)}${Number(order.discount_cents) ? total(`Discount${order.discount_code ? ` (${escape(order.discount_code)})` : ''}`, -Number(order.discount_cents)) : ''}${total(`Shipping (${order.shipping_carrier ? escape(`${order.shipping_carrier} ${order.shipping_service ?? ''}`.trim()) : order.shipping_method === 'express' ? 'express' : 'standard'})`, order.shipping_cents)}` +
-      `${total('Tax', order.tax_cents)}${total('Total (CAD)', order.total_cents, true)}</table>` +
-      (address
-        ? `<p>${doodle('heart-red', 16)}&nbsp; <strong>Shipping to</strong><br>${address}</p>`
-        : '') +
-      `<p>We'll pack your order within ${handling_} business days and email you tracking once it ships.</p>` +
-      (hasPreorder
-        ? `<p>Your pre-order items ship when they arrive from the manufacturer; we'll let you know as soon as we have a date.</p>`
-        : '') +
-      statusLink(Number(order.id)) +
-      communityBox() +
-      `<p>Questions? Reply to this email with your order number.</p><p><a href="${escape(site)}">Back to Spin Hobby</a></p>`
+        doodleDivider() +
+        `<p>Thanks for your order! We've received your payment for order <strong>#${escape(order.id)}</strong>.</p>` +
+        `<table style="border-collapse:collapse">${rows}${total('Subtotal', order.subtotal_cents)}${Number(order.discount_cents) ? total(`Discount${order.discount_code ? ` (${escape(order.discount_code)})` : ''}`, -Number(order.discount_cents)) : ''}${pickup ? total('Pickup in Calgary', 0) : total(`Shipping (${order.shipping_carrier ? escape(`${order.shipping_carrier} ${order.shipping_service ?? ''}`.trim()) : order.shipping_method === 'express' ? 'express' : 'standard'})`, order.shipping_cents)}` +
+        `${total('Tax', order.tax_cents)}${total('Total (CAD)', order.total_cents, true)}</table>` +
+        (options.late
+          ? `<p><strong>Your payment reached us after this order had been cancelled</strong>, so we're checking that we still have ` +
+            `everything for you. We'll email you either way: ${pickup ? 'when it is ready to collect' : 'your tracking once it ships'}, ` +
+            `or a full refund if something is no longer available.</p>`
+          : '') +
+        (pickup
+          ? `<p>${doodle('heart-red', 16)}&nbsp; <strong>You're picking this up in Calgary.</strong>${options.late ? '' : " We'll email you as soon as it's ready to collect."}</p>` +
+            pickupBox(pickupInstructions)
+          : (address
+              ? `<p>${doodle('heart-red', 16)}&nbsp; <strong>Shipping to</strong><br>${address}</p>`
+              : '') +
+            (options.late
+              ? ''
+              : `<p>We'll pack your order within ${handling_} business days and email you tracking once it ships.</p>`)) +
+        (order.gift_message
+          ? `<p><strong>Your gift note</strong><br>${multiline(order.gift_message)}</p>`
+          : '') +
+        (hasPreorder
+          ? `<p>Your pre-order items ship when they arrive from the manufacturer; we'll let you know as soon as we have a date.</p>`
+          : '') +
+        statusLink(Number(order.id)) +
+        communityBox() +
+        `<p>Questions? Reply to this email with your order number.</p><p><a href="${escape(site)}">Back to Spin Hobby</a></p>`,
     );
   }
 }

@@ -33,7 +33,7 @@ export class AdminDiscountsController {
     return { success: true, code };
   }
 
-  /** Switch a code on or off, or change its end date, cap or note. */
+  /** Switch a code on or off, or change its end date, cap, once-per-customer setting or note. */
   @Patch(':id')
   async update(
     @CurrentUser() admin: AppUser,

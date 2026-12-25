@@ -1,14 +1,16 @@
+import { shopInstantSql } from '../../../common/shop-time.js';
 import { Injectable } from '@nestjs/common';
 import { AppError, notFound } from '../../../common/errors.js';
 import { Db } from '../../../database/db.service.js';
 import { envRoleFor, restrictionOf } from '../../auth/auth.service.js';
-import { atLeast, rankOf, ROLES, rolesFrom, type AppRole } from '../../auth/roles.js';
+import { atLeast, mayAudit, rankOf, ROLES, rolesFrom, type AppRole } from '../../auth/roles.js';
 import { AdminLog } from '../admin-log.service.js';
+import { STAGE_FACTS_AS_JSON } from '../orders/order-refunds.service.js';
+import { withStageLabel, type StageFacts, type StageOrder } from '../orders/order-stage.js';
 import type { AccountsQuery, RestrictionDto } from './dto/accounts.dto.js';
 
 /** The longest suspension: anything longer is a ban. */
 const MAX_SUSPENSION_DAYS = 5 * 366;
-const SHOP_TIME_ZONE = 'America/Toronto';
 
 interface AccountRow {
   id: string;
@@ -111,10 +113,11 @@ export class AdminAccountsService {
    */
   async activity(id: string) {
     const { email } = await this.row(id);
-    const [orders, favourites, addresses, alerts] = await Promise.all([
-      this.db.many<Record<string, unknown>>(
+    const [rows, favourites, addresses, alerts] = await Promise.all([
+      this.db.many<StageOrder & StageFacts & Record<string, unknown>>(
         `select o.id, o.status, o.provider, o.subtotal_cents, o.shipping_cents, o.tax_cents, o.total_cents, o.shipping_method,
                 o.shipping_address, o.tracking_number, o.carrier, o.created_at, o.paid_at, o.shipped_at, o.user_id is null as guest,
+                o.delivery_method, ${STAGE_FACTS_AS_JSON},
                 coalesce((select json_agg(json_build_object('name', i.name, 'imageUrl', i.image_url, 'unitPriceCents', i.unit_price_cents,
                                                             'quantity', i.quantity, 'preorder', i.is_preorder) order by i.id)
                             from public.order_items i where i.order_id = o.id), '[]') as items,
@@ -152,6 +155,7 @@ export class AdminAccountsService {
         [id, email],
       ),
     ]);
+    const orders = rows.map(withStageLabel);
     const paid = orders.filter((o) => o.paid_at);
     const spent = paid.reduce((t, o) => t + Number(o.total_cents) - Number(o.refunded_cents), 0);
     return {
@@ -219,7 +223,7 @@ export class AdminAccountsService {
       if (days < 0) throw new AppError('The suspension must end after today.');
       if (days > MAX_SUSPENSION_DAYS)
         throw new AppError('For longer than five years, ban the account instead.');
-      sql = `update public.profiles set suspended_until = (($2::date + 1)::timestamp at time zone '${SHOP_TIME_ZONE}'),
+      sql = `update public.profiles set suspended_until = ${shopInstantSql('($2::date + 1)::timestamp')},
                banned_at = null, restriction_reason = $3, restricted_by = $4 where id = $1 returning *`;
       params = [id, dto.until, reason, ownerId];
       detail = { email: row.email, until: dto.until, reason };
@@ -293,7 +297,7 @@ export class AdminAccountsService {
       email: r.email,
       name: [r.first_name, r.last_name].filter(Boolean).join(' ') || null,
       role: r.role,
-      canAudit: atLeast(r.role, 'owner') || (atLeast(r.role, 'staff') && r.can_audit),
+      canAudit: mayAudit(r.role, r.can_audit),
       createdAt: r.created_at,
       status: restriction?.kind ?? 'active',
       restriction,

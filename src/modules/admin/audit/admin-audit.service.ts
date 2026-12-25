@@ -1,7 +1,9 @@
+import { SHOP_TIME_ZONE, shopInstantSql } from '../../../common/shop-time.js';
 import { Injectable } from '@nestjs/common';
 import { AppError, notFound } from '../../../common/errors.js';
 import { auditDriveFolderId } from '../../../config/google.config.js';
 import { Db } from '../../../database/db.service.js';
+import type { OrderRow } from '../../../database/rows.js';
 import {
   FOLDER_MIME,
   GoogleDriveClient,
@@ -9,20 +11,21 @@ import {
 } from '../../../integrations/google-drive/google-drive.client.js';
 import { AdminLog } from '../admin-log.service.js';
 import { atLeast, rolesFrom } from '../../auth/roles.js';
+import type { OrderDeliveryColumns } from '../../orders/delivery.js';
+import { STAGE_FACTS_AS_JSON } from '../orders/order-refunds.service.js';
+import { withStageLabel, type StageFacts } from '../orders/order-stage.js';
 
 /** Roles that need the owner's say-so for Audit (staff and up, below owner, who always has it). */
 const STAFF_BELOW_OWNER = rolesFrom('staff').filter((r) => !atLeast(r, 'owner'));
-/** The shop's time zone: a "day" in the sales report starts and ends at midnight here. */
-const SHOP_TIME_ZONE = 'America/Toronto';
 /** The longest period one report covers. */
 const MAX_DAYS = 400;
 /** How far up the folder tree a file is looked for before it counts as outside the audit folder. */
 const MAX_DEPTH = 25;
 
-export interface SalesOrder {
+export interface SalesOrder extends Pick<OrderDeliveryColumns, 'delivery_method'>, StageFacts {
   id: number;
   paid_at: string;
-  status: string;
+  status: OrderRow['status'];
   provider: string;
   subtotal_cents: number;
   discount_cents: number;
@@ -83,24 +86,27 @@ export class AdminAuditService {
 
   /**
    * Sales for a period: every order paid in it (with any refunds against it), the refunds made in it (which can be for orders
-   * paid earlier), totals, and tax by province. Amounts are CAD cents.
+   * paid earlier), totals, and tax by province. Amounts are CAD cents. Each order keeps its raw `status` (the CSV's) beside the stage
+   * the Orders list shows (`stage`, `stage_label`).
    */
   async sales(from: string, to: string) {
     const days = (Date.parse(to) - Date.parse(from)) / 86_400_000;
     if (days < 0) throw new AppError('The period ends before it starts.');
     if (days > MAX_DAYS) throw new AppError(`Choose a period of at most ${MAX_DAYS} days.`);
-    const range = [from, to, SHOP_TIME_ZONE];
-    const orders = await this.db.many<SalesOrder>(
+    const range = [from, to];
+    const rows = await this.db.many<SalesOrder>(
       `select o.id, o.paid_at, o.status, o.provider, o.subtotal_cents, o.discount_cents, o.shipping_cents, o.tax_cents, o.total_cents,
               o.shipping_address->>'country' as country, upper(o.shipping_address->>'province') as province, o.billing_email,
               coalesce((select sum((e.data->>'amount_cents')::int) from public.order_events e
-                         where e.order_id = o.id and e.event_type = 'refunded'), 0)::int as refunded_cents
+                         where e.order_id = o.id and e.event_type = 'refunded'), 0)::int as refunded_cents,
+              o.delivery_method, ${STAGE_FACTS_AS_JSON}
          from public.orders o
-        where o.paid_at >= ($1::date::timestamp at time zone $3)
-          and o.paid_at < (($2::date + 1)::timestamp at time zone $3)
+        where o.paid_at >= ${shopInstantSql('$1::date::timestamp')}
+          and o.paid_at < ${shopInstantSql('($2::date + 1)::timestamp')}
         order by o.paid_at, o.id`,
       range,
     );
+    const orders = rows.map(withStageLabel);
     const refunds = await this.db.many<{
       order_id: number;
       created_at: string;
@@ -109,8 +115,8 @@ export class AdminAuditService {
       `select e.order_id, e.created_at, coalesce((e.data->>'amount_cents')::int, 0) as amount_cents
          from public.order_events e
         where e.event_type = 'refunded'
-          and e.created_at >= ($1::date::timestamp at time zone $3)
-          and e.created_at < (($2::date + 1)::timestamp at time zone $3)
+          and e.created_at >= ${shopInstantSql('$1::date::timestamp')}
+          and e.created_at < ${shopInstantSql('($2::date + 1)::timestamp')}
         order by e.created_at`,
       range,
     );
@@ -156,12 +162,12 @@ export class AdminAuditService {
     return { from, to, timeZone: SHOP_TIME_ZONE, totals, taxByRegion, orders, refunds };
   }
 
-  /** Staff and owners, and who may open Audit (owners always can). */
+  /** Accountants, staff and owners, and who may open Audit (owners and accountants always can). */
   async access() {
     return this.db.many<{ id: string; email: string; role: string; can_audit: boolean }>(
       `select id, email, role, (role::text = any($2::text[]) or can_audit) as can_audit
          from public.profiles where role::text = any($1::text[]) order by array_position($1::text[], role::text) desc, email`,
-      [rolesFrom('staff'), rolesFrom('owner')],
+      [rolesFrom('accountant'), ['accountant', ...rolesFrom('owner')]],
     );
   }
 

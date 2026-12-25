@@ -20,12 +20,71 @@ interface FactsRow {
   box_art_url: string | null;
 }
 
+/** The products that do not show on the shop background, for the website. */
+interface PublicBackgrounds {
+  /** Product id to the background's address (null: plain white). */
+  items: Record<string, string | null>;
+  /** Those of `items` whose background is their box art, which the address does not say. */
+  boxArt: string[];
+}
+
 const FACTS = `
   select coalesce(pb.square_item_id, a.square_item_id) as square_item_id, pb.mode, pb.background_id,
          b.image_url as library_url, a.image_url as box_art_url
     from public.product_backgrounds pb
     full join public.product_box_art a on a.square_item_id = pb.square_item_id
     left join public.photo_backgrounds b on b.id = pb.background_id`;
+
+/** At most this many products of each kind are named by `transparentCandidates`; the counts are always of all of them. */
+const CANDIDATES_SHOWN = 500;
+
+/** Why a product's main photo is not on the shop background yet, which decides what can be done about it. */
+type MissingKind =
+  /** Nothing in the way: the photo computer can cut it out. */
+  | 'ready'
+  /** A new photo of it was made before, and a person chose not to use it or brought the old photo back. */
+  | 'turnedDown'
+  /** It is a clean product photo drawn by the photo computer: cutting that out spoils a box-art picture. */
+  | 'drawn'
+  /** It has a cut-out but is not transparent: an older photo with a background baked in, or a white square a person chose. */
+  | 'bakedIn'
+  /** The website leaves out its first photo in Square, which is the one a batch works on. */
+  | 'otherFirstPhoto'
+  /** Its photos are kept in the shop's own database, where the photo queue does not reach. */
+  | 'notInSquare';
+
+/**
+ * The products shoppers can see whose main photo on the website is no transparent cut-out, each with its kind. A main photo that a used
+ * job replaced is back because someone brought it back. A product that had a clean photo used on any of its photos counts as drawn: which
+ * new photo came from which job is not kept, and a person can still tick it.
+ */
+const MISSING_TRANSPARENT = `
+  select p.square_item_id, p.name, main.image_url,
+         case
+           when exists (select 1 from public.photo_jobs j
+                         where j.square_item_id = p.square_item_id and j.status in ('queued', 'running', 'done')) then 'inProgress'
+           when p.source <> 'square' or main.square_image_id is null then 'notInSquare'
+           when main.has_cutout then 'bakedIn'
+           when main.id <> (select pi.id from public.product_images pi
+                             where pi.square_item_id = p.square_item_id order by pi.sort_order limit 1) then 'otherFirstPhoto'
+           when exists (select 1 from public.photo_jobs j
+                         where j.image_id = main.square_image_id and j.status in ('rejected', 'applied')) then 'turnedDown'
+           when exists (select 1 from public.photo_jobs j
+                         where j.square_item_id = p.square_item_id and j.status = 'applied'
+                           and j.details->>'modeUsed' = 'clean') then 'drawn'
+           else 'ready'
+         end as kind
+    from public.storefront_products sp
+    join public.catalog_products p on p.square_item_id = sp.id
+    join lateral (
+      select pi.id, pi.square_image_id, pi.image_url, c.id is not null as has_cutout, coalesce(c.transparent, false) as transparent
+        from public.product_images pi
+        left join public.product_cutouts c on c.image_id = coalesce(pi.square_image_id, pi.image_url)
+       where pi.square_item_id = p.square_item_id
+         and not exists (select 1 from public.website_hidden_photos w
+                          where w.square_item_id = pi.square_item_id and w.image_id = coalesce(pi.square_image_id, pi.image_url))
+       order by pi.sort_order limit 1
+    ) main on not main.transparent`;
 
 /**
  * Each product's background. Every transparent product photo used to show on the one shop background; a product can now have its own: plain
@@ -42,7 +101,7 @@ export class ProductBackgroundsService {
     private readonly log: AdminLog,
   ) {}
 
-  private publicList: { at: number; items: Record<string, string | null> } | null = null;
+  private publicList: { at: number; list: PublicBackgrounds } | null = null;
 
   /** Something a product's background depends on changed elsewhere (a library background was deleted): read the list again. */
   forget() {
@@ -62,26 +121,30 @@ export class ProductBackgroundsService {
     return row?.product_background_rule ?? 'shop';
   }
 
-  /** The products that show on a background of their own, for the website: product id to the background's address (null: plain white). */
-  async publicBackgrounds(): Promise<Record<string, string | null>> {
+  /** The products that show on a background of their own, for the website. */
+  async publicBackgrounds(): Promise<PublicBackgrounds> {
     if (this.publicList && Date.now() - this.publicList.at < PUBLIC_TTL_MS)
-      return this.publicList.items;
+      return this.publicList.list;
     const [rule, rows] = await Promise.all([this.rule(), this.db.many<FactsRow>(FACTS)]);
-    const items: Record<string, string | null> = {};
+    const items: PublicBackgrounds['items'] = {};
+    const boxArt: string[] = [];
     for (const r of rows) {
       const own = ownBackground(
         { mode: r.mode, libraryUrl: r.library_url, boxArtUrl: r.box_art_url },
         rule,
       );
-      if (own) items[r.square_item_id] = own.url;
+      if (!own) continue;
+      items[r.square_item_id] = own.url;
+      if ((r.mode ?? rule) === 'box_art') boxArt.push(r.square_item_id);
     }
-    this.publicList = { at: Date.now(), items };
-    return items;
+    const list = { items, boxArt };
+    this.publicList = { at: Date.now(), list };
+    return list;
   }
 
   /** One product's own background (undefined: the shop background), for places that make a photo on its background themselves. */
   async ownBackgroundOf(itemId: string): Promise<{ url: string | null } | undefined> {
-    const items = await this.publicBackgrounds();
+    const { items } = await this.publicBackgrounds();
     return itemId in items ? { url: items[itemId]! } : undefined;
   }
 
@@ -315,5 +378,43 @@ export class ProductBackgroundsService {
       [limit],
     );
     return rows.map((r) => ({ itemId: r.square_item_id, name: r.name, photoUrl: r.photo_url }));
+  }
+
+  /**
+   * Products whose main photo does not show on the shop background yet, by what can be done about each (`MissingKind`), and how many more
+   * have a photo at the photo computer or waiting to be checked.
+   */
+  async transparentCandidates(limit = CANDIDATES_SHOWN) {
+    const rows = await this.db.many<{
+      square_item_id: string;
+      name: string;
+      image_url: string;
+      kind: MissingKind | 'inProgress';
+      total: number;
+    }>(
+      `select * from (
+         select m.*, count(*) over (partition by kind)::int as total,
+                row_number() over (partition by kind order by lower(name), square_item_id) as place
+           from (${MISSING_TRANSPARENT}) m
+       ) numbered
+        where place <= $1 order by kind, place`,
+      [limit],
+    );
+    const group = (kind: MissingKind) => {
+      const own = rows.filter((r) => r.kind === kind);
+      return {
+        total: own[0]?.total ?? 0,
+        items: own.map((r) => ({ itemId: r.square_item_id, name: r.name, photoUrl: r.image_url })),
+      };
+    };
+    return {
+      inProgress: rows.find((r) => r.kind === 'inProgress')?.total ?? 0,
+      ready: group('ready'),
+      turnedDown: group('turnedDown'),
+      drawn: group('drawn'),
+      bakedIn: group('bakedIn'),
+      otherFirstPhoto: group('otherFirstPhoto'),
+      notInSquare: group('notInSquare'),
+    };
   }
 }

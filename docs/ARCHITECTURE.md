@@ -192,6 +192,7 @@ also warns about badly formatted values (`config/validate-env.ts`).
 | `supabase` | Supabase Auth: sign in, sign up, password reset |
 | `storage` | Photo uploads (Supabase Storage, or the local disk in development) |
 | `email` | Resend: confirmations, shipping notices, restock alerts |
+| `easypost` | EasyPost: courier rates at checkout, and buying shipping labels (Admin > Orders, off without `SHIPPING_LABELS=on`) |
 | `sentry` | Optional error reporting |
 
 Keep these dumb: they translate between our code and the outside service. Business decisions
@@ -212,6 +213,17 @@ Keep these dumb: they translate between our code and the outside service. Busine
 
 The server never trusts prices from the browser: step 2 always recalculates from the database.
 
+### What a parcel weighs, and what shipping it costs
+
+`ShippingRatesService` prices a cart as one parcel. Each part of an item's packed size (weight, length, width, height) comes from the
+product, else the nearest category that has it, else the shop's default (`shipping/packed-size.ts`). Two staff endpoints
+(`AdminShippingService`) read the same sizes and rates:
+
+- `GET /admin/shipping/packed-sizes`: how many visible products use their own size, their category's, or only the shop's default, with
+  the list of the last ones. A product counts as having its own size when any part of it is set.
+- `POST /admin/products/:id/shipping-range`: the cheapest courier's full price for one of the product to a few fixed places, before the
+  free-shipping rule. It asks EasyPost (kept for 20 minutes, like checkout's), buys nothing, and says when it is the shop's flat price.
+
 ### Where a product lives: Square or our database
 
 Every product is one row in `catalog_products`, and `source` says where it is managed: `square` (synced from Square) or `manual` (added in the admin, id starts with `manual-`). The admin list shows this, where its photos are kept (`photoSource`: Square, our storage, elsewhere, none) and whether it is on the website.
@@ -224,6 +236,8 @@ Every product is one row in `catalog_products`, and `source` says where it is ma
 ### Photos of a Square product
 
 They live in Square only (nothing is kept in our storage). Square has no per-photo "hidden" flag, so a photo is **shown** when it is in the item's photo list (`image_ids`, first = main) and **hidden** when it is taken out of that list: the picture stays in Square's catalog and can be put back. `hidden_photos` only remembers which pictures belong to which product. Editing never overwrites: the editor's result is uploaded as a **new** photo in the original's place and the original is hidden. A photo is deleted from Square only by `DELETE /admin/products/:id/photos/:imageId`, which the admin presses explicitly. `GET /admin/photo-proxy` hands a Square-hosted picture to the browser editor (browsers will not let a page edit another site's picture); it only fetches Square's own picture host. See `SquarePhotosService`.
+
+**What Square gets** (`cashier/image-processing.ts`): a photo that is already finished goes as it is, without being unpacked: a JPEG or PNG of at most the shop's photo size and 5 MB, in sRGB, with nothing in the file but the picture (`finished-photo.ts`). This holds for edited photos and for a new product's see-through PNGs (those are unpacked once, only to see whether they are see-through). Every other photo is made again (upright, scaled down, and without what the camera wrote into the file, its location included); one the server cannot read is refused, never sent as it came. The photo size is `store_settings.photo_max_side` (Admin > Settings: 2048, 3072 or 4096 px on the long side; a photo is never enlarged). It is null until the owner chooses: the admin then uploads at the sizes it used before there was a setting (1200 px, and 1600 px for a photo added to a Square product), because bigger photos need more memory (one of 3072 px about 100 MB while it is worked on, one of 4096 px up to 190 MB: look at the server's memory before choosing), and the server's own limit is 3072 px. It is read through `StoreService.photoSide()` by whatever sends a photo to Square; one photo added to a Square product can ask for another size (`maxSide`). Photos composed on a background stay at 3072 px (`compose-photo.ts`). A new product's JPEGs are always made again, because their plain edges are trimmed, unless `PHOTO_FORWARD_JPEGS=on`. Work that unpacks a photo takes turns through `oneAtATime` (`common/photo-queue.ts`), so those photos are never unpacked two at once; put new photo work in it too. The files of photos that wait their turn are in memory meanwhile. The AI is always shown a copy of at most 1200 px (`photoForAi`), whatever is uploaded: it is paid by the size of the picture.
 
 ### A product's 3D model
 
@@ -244,9 +258,124 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   an order is paid.
 - When a shopper starts checkout, their items are **held** for `ORDER_HOLD_MINUTES` (30). Available
   stock everywhere is `stock − holds`, so two people can't buy the last one.
-- A background job cancels unpaid orders after the hold ends. A payment arriving for an expired
-  order is refused (`ORDER_EXPIRED`) *before* any card is charged.
+- **Square never hears of a PayPal sale**, so its next stock update puts the sold unit back in our copy of the count. With
+  `HOLD_PAYPAL_UNITS=on` (off by default) quotes and checkout keep such a unit out of reach until its order is shipped,
+  refunded or cancelled, or 30 days after payment (`orders/outside-square.ts`, the rule the oversell alerts always use).
+  Staff then lower Square's count when they ship the order: before that the unit is taken off twice, and if nobody does it
+  the unit is for sale again. Product pages show the snapshot itself, so one can still say "in stock" until the cart or
+  checkout refuses it. An in-stock unit bought together with a pre-order is not covered: that order is
+  `preorder_reserved`, not `paid`.
+- A background job cancels unpaid orders after the hold ends, except one whose charge is unsure (asked for, with no
+  definite answer yet): that one keeps its items and its code use held, with no time limit, until the provider answers
+  or staff cancel it (`orders/unsure-charge.ts`). A payment arriving for an expired order is refused (`ORDER_EXPIRED`)
+  *before* any card is charged.
+- **Stock is re-checked before every charge**, however young the order (`OrdersService.assertCapturable`): available is
+  the stock snapshot minus everyone else's holds. A hold only keeps other online shoppers away; a unit sold at the
+  counter lowers the snapshot (Square's inventory webhook) during the hold. If the order no longer fits, it is cancelled
+  (`sold_out` in its history) and the buyer is told the item just sold, without being charged. A retry of an order
+  whose charge was already asked for (`capture_started_at`, below) is re-checked too, but when it no longer fits the
+  provider is asked first (`PaymentRecoveryService.chargeAtProvider`), since the first charge may itself have lowered
+  Square's count: if the provider holds the money, the retry goes on and the payment key returns the first answer; if
+  it certainly holds nothing (the first charge never reached it), the order is cancelled as sold out with nothing
+  charged; with no certain answer the order keeps its hold (`PAYMENT_UNCONFIRMED`) and the payment check settles it.
+- **A charge in progress is marked.** Right before asking Square, PayPal or the test payment for money,
+  `OrdersService.beginCapture` checks the order is still pending and stamps `capture_started_at` in its
+  `provider_metadata`. From then on the order is only cancelled by a definite "no" from the provider, or by staff once
+  its charge has had no answer for 15 minutes (`OrdersService.cancelUnpaid`); the hold running out never cancels it
+  (`orders/unsure-charge.ts`). A cancelled order stays in the payment check until the provider says it took nothing, for
+  a week from its cancel at most. A payment that still lands is recorded late, by the check or by the provider's signed
+  webhook (whatever the check was told before), marked in the admin and emailed to the owner and staff as "Paid after it
+  was cancelled" for a decision (`orders/paid-after-cancel.ts`). A completed payment that is not recorded is logged.
+- **A webhook or a retry is not the last word.** What a payment webhook carries, or what the payment key gives back to a
+  repeated attempt, can be older than a refund made since, so the provider is asked for the payment as it is now
+  before it is recorded (`PaymentRecoveryService.paymentNow`). A webhook whose payment could not be recorded is answered
+  503 and taken again when the provider sends it again.
+- **Only a person settles some answers.** A payment of another amount, or one already refunded at the provider, is never
+  recorded as an ordinary paid order: the admin and the alert email say what the provider holds (`needs_person`). No
+  webhook or retry overrides that. When the order is cancelled and the provider still holds some of the money, the owner
+  and staff get one "Payment to settle" email and `/health` counts the order until the provider says the rest was
+  returned, for a month at most (`orders/held-payment.ts`).
+- **A Square payment recorded after the fact is dated when Square took it** (`paid_at`; `payment_recorded_at` in its
+  metadata is when the shop learned of it), so a stock count Square sent in between is known to include the sale.
+- **A refund with no certain answer stays pending.** Only a final refusal (the rule charges go by,
+  `payments/square-answers.ts`) marks a refund failed. A timeout, a 5xx or a conflict keeps it counted as refunded, staff
+  are told it is not confirmed yet (`REFUND_UNCONFIRMED`), and the next request for the order finishes it with its own
+  key before anything else (`OrderRefundsService`). If the provider turns our keys down on that repeat, it still waits.
+- **A refund the provider accepted is not done until it says COMPLETED.** Until then its row stays pending, a
+  `refund_pending` event holds the provider's id for it, staff read `REFUND_PENDING`, and the buyer is not emailed, no unit
+  goes back on sale and the order can't be shipped or handed over when the refund covers all that is left (its label is
+  "Refund pending", `refundingRest` in `admin/orders/order-stage.ts`). It is then looked up, never sent again, by the next
+  request for the order and by `RefundCheckService`, every `REFUND_CHECK_INTERVAL_MINUTES` (default 5; 0 = never). One that
+  ends FAILED, REJECTED or CANCELLED is marked failed (`refund_failed` event), no longer counts, and can be refunded again;
+  when the check found it, the owner and staff get one "Refund did not go through" email.
+- **A refund puts back what the payment took.** A hand-entered unit that was already gone when the payment arrived is
+  noted in the order's `check_stock` event, and the refund does not put it on sale. A unit it does free goes first to a
+  paid, unshipped order that was short of it (a `stock_moved` event on both), and only then on sale
+  (`orders/short-stock.ts`). The refund, cancel and restock answers then say which orders got units and how many went on
+  sale (`unitsWent`).
+- **The buyer's open checkout learns how an unsure payment ended.** For a buyer who proves the order is theirs (the
+  tab's `holdToken` or their account), `POST /cart/quote` carries `paymentChecking` while their charge is unsure, then
+  `paymentSettled` (`QuoteService.ownSettled`, about the latest of their orders this quote is about, and only that
+  one) for a day once it is settled (a payment recorded late: once the shop recorded it): which order, paid or not, and
+  what it bought. A paid one names the unit and the code it took as theirs instead of "sold out" or "used up", and the
+  website ends on the order's confirmation. Without proof the answer is unchanged. A new checkout with the same
+  `holdToken` for an item of an order whose payment was recorded late is refused with that quote (`CART_CHANGED`): the
+  website sends the token only until it has heard. A quote sent with `aboutOrder`, the number of the order a tab is
+  still waiting on, also says how that order's payment stands (`QuoteService.ownPayment`: paid, refunded, unpaid or
+  still being checked), however long ago it was made and whatever was ordered since. It answers null without the same
+  proof, and when the shop itself doesn't know.
+- **A declined card frees the item.** When Square refuses the card (error category `PAYMENT_METHOD_ERROR`, or a payment
+  answered `FAILED`/`CANCELED`), the order is cancelled (`payment_failed`) and its hold and code use are released, so
+  the buyer's next Pay press (a new checkout) gets the item. When the outcome is unknown (a timeout, a 5xx), the order
+  and its hold stay: the money may still move. PayPal is treated the same way: a definite refusal (a 4xx whose issue is
+  `INSTRUMENT_DECLINED`, `TRANSACTION_REFUSED` and the like, captures all `DECLINED`/`FAILED`, or an order PayPal never
+  completed; see `payments/paypal-refusal.ts`) cancels the order at once; a timeout, a network error or a 5xx is left
+  to the payment check.
+- **A declined order is closed at Square too** when `SQUARE_CANCEL_DECLINED=true` (off unless set): after the shop
+  cancels the checkout for a decline, or the payment check lets one go because Square holds only failed payments,
+  `SquareOrderCloser` reads the Square order (RetrieveOrder) and moves it to `CANCELED` with its current version
+  (UpdateOrder), once. Best effort: a failure is logged and changes nothing. A failed cancel is never retried (the
+  payment check does not look at an order the shop already cancelled), so staff cancel that order in Square's dashboard
+  when the log says "could not cancel its Square order"; on shutdown the server waits up to 10 seconds for cancels
+  still under way. It has only run against a stand-in for Square.
+- **The same buyer checking out again replaces their earlier unpaid checkout** when it shares an item or carries the
+  same code (the browser closed, a 3-D Secure step or the PayPal window abandoned, then the cart changed): it is
+  cancelled (`superseded`) inside the new checkout's transaction. A signed-in buyer is known by their account, a guest
+  by the tab's `holdToken` (`orders/own-hold.ts`; an email address is not proof of who someone is). One whose charge was
+  started is never replaced: while that charge is unsure, a new checkout for its items or its limited code is refused
+  (`PAYMENT_UNCONFIRMED`). A guest without the token (another browser, or a closed tab) finds the items held until the
+  hold ends.
+- If Square's order call fails before the charge, the order is cancelled so the buyer can check out again, unless a
+  charge for it was started meanwhile by another request for the same order (a double press).
+- **One payment key per order** (`spin-hobby-payment-{orderId}` for Square, `spin-hobby-capture-{orderId}` for PayPal)
+  keeps double charges impossible: a retry returns the first answer, and trying again after a decline means a new
+  order with a new key while the old order can no longer be charged. The reasoning is written where the key is built
+  (`PaymentsService.captureSquare`).
 - A sale that Square hasn't reported back yet still counts until the next sync or webhook passes it.
+
+### Discount and points codes
+
+- A code's `uses` never passes `max_uses`. **Creating a checkout** with a code takes a per-code lock (after the stock
+  locks) and counts open checkouts that carry the code, inside their hold, toward its limit. A shopper whose code is
+  taken that way gets `CART_CHANGED` with the quote saying "That code has been used up." and sees the new price before
+  paying.
+- **Right before the charge**, `beginCapture` claims the use: it adds one to `uses` only if that stays within
+  `max_uses`, and marks the order `code_claimed`. If the code is used up by then (an older checkout whose hold had
+  lapsed, or one from before this rule), the order is cancelled (`code_used_up`) and the buyer is told
+  (`DISCOUNT_USED_UP`) **without being charged**: nobody pays a price they did not see.
+- **"One use per customer"** (`once_per_customer`, off unless the owner turns it on for a code): the quote refuses the code
+  ("You've already used this code.") when a paid order with it has the same email (in any capitals) or the same
+  signed-in account. A refunded order still counts, as it does in `uses`; unpaid and cancelled ones don't. With no email yet
+  and nobody signed in, the code applies. It is asked again when the checkout is created (`CART_CHANGED`) and by
+  `beginCapture` before the charge (`DISCOUNT_USED_UP`), where another order of theirs whose charge is under way counts too.
+- A cancelled order (declined, replaced, sold out, expired) gives its claimed use back.
+- **A read-only check of the counts** (`CodeUsesCheckService`): an order that crosses a deploy or a rollback between the old
+  way of counting (when paid) and this one can leave a count one off. At start-up the log names every code whose `uses`
+  differ from the orders holding a use (paid ones, and open checkouts that claimed one; search for "Discount code uses"),
+  and `GET /health` shows how many under `checks.discountCodes` (not which: that page is public). Nothing is rewritten.
+- `markPaid` counts the use only for an order that did not claim it (a late payment for an expired checkout), and
+  never past the limit. If the limit was reached meanwhile, the money has already moved at the price the buyer saw:
+  the order stands, the code is not counted again, and `code_over_limit` in the order's history tells the owner.
 - The cashier tool keeps in-person-only items (convention one-offs) off the website by putting them in a special Square category (`CASHIER_CATEGORY_ID`). The sync still copies them, but marks them not visible, so the shop never shows them and the admin lists them as "hidden".
 - The sync hides products deleted in Square (never hand-entered ones), unless that would hide more
   than `SQUARE_SYNC_RETIRE_MAX_RATIO` of them: that looks like a mistake, so it's skipped.

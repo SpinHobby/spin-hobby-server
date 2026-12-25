@@ -1,4 +1,5 @@
 import { AppError } from '../../../common/errors.js';
+import { shopMomentIso } from '../../../common/shop-moment.js';
 import { Provided, Rule } from '../../../common/validation/decorators.js';
 import { boolValue, email, optionalString, stringValue } from '../../../common/validation/rules.js';
 
@@ -80,9 +81,7 @@ export class ProductRuleDto {
 
   @Rule((v) => {
     if (v == null || v === '') return null;
-    if (typeof v !== 'string' || Number.isNaN(Date.parse(v)))
-      throw new AppError('endsAt must be a date.');
-    return new Date(v).toISOString();
+    return shopMomentIso(v, 'endsAt must be a date.', 'end'); // without a zone: shop time (common/shop-moment.ts)
   })
   endsAt: string | null = null;
 

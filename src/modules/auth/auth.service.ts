@@ -1,3 +1,4 @@
+import { shopDay } from '../../common/shop-day.js';
 import { Injectable, Logger } from '@nestjs/common';
 import { AppError } from '../../common/errors.js';
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
@@ -7,7 +8,7 @@ import { ownerEmails, staffEmails } from '../../config/auth.config.js';
 import { supabaseJwtSecret, supabaseUrl } from '../../config/supabase.config.js';
 import { devLoginFlag } from '../../config/auth.config.js';
 
-import { atLeast, higherRole, isRole, type AppRole } from './roles.js';
+import { atLeast, higherRole, isRole, mayAudit, type AppRole } from './roles.js';
 
 export type { AppRole } from './roles.js';
 
@@ -15,9 +16,9 @@ export type { AppRole } from './roles.js';
 export type Restriction =
   | {
       kind: 'suspended';
-      /** When it ends (midnight after the last day, Toronto time). */
+      /** When it ends (midnight after the last day, Calgary time). */
       until: string;
-      /** The last day it's in force (YYYY-MM-DD, Toronto time): what people are told. */
+      /** The last day it's in force (YYYY-MM-DD, Calgary time): what people are told. */
       lastDay: string;
       reason: string | null;
     }
@@ -29,7 +30,7 @@ export interface AppUser {
   role: AppRole;
   firstName: string | null;
   lastName: string | null;
-  /** May open Audit (documents and sales records): every owner, and staff the owner has allowed. */
+  /** May open Audit (documents, sales records, receipts): owners, accountants, and staff the owner has allowed. */
   canAudit: boolean;
   /** Set when the owner suspended or banned the account; the access guard and sign-in refuse it then. */
   restriction: Restriction | null;
@@ -55,14 +56,11 @@ export function restrictionOf(p: {
     return {
       kind: 'suspended',
       until: iso(p.suspended_until),
-      lastDay: torontoDay(new Date(new Date(p.suspended_until).getTime() - 1)),
+      lastDay: shopDay(new Date(new Date(p.suspended_until).getTime() - 1)),
       reason: p.restriction_reason,
     };
   return null;
 }
-
-const torontoDay = (d: Date) =>
-  new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(d);
 
 /** What a suspended or banned person is told when they try to sign in or use the account. */
 export function restrictionError(r: Restriction) {
@@ -165,7 +163,7 @@ export class AuthService {
       emailVerified: verified || atLeast(role, 'staff'),
       welcomed: Boolean(profile.welcomed_at) || atLeast(role, 'staff'),
       phone: profile.phone,
-      canAudit: atLeast(role, 'owner') || (atLeast(role, 'staff') && profile.can_audit === true),
+      canAudit: mayAudit(role, profile.can_audit === true),
       restriction: restrictionOf(profile),
     };
   }

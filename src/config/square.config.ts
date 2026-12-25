@@ -24,6 +24,13 @@ export const squareIsSandbox = () => squareEnvironment() === 'sandbox';
 export const squareBaseUrl = () =>
   squareIsProduction() ? 'https://connect.squareup.com' : 'https://connect.squareupsandbox.com';
 
+/**
+ * When a card is definitely declined (or Square holds only failed payments for a charge) and the shop then cancels the checkout, also
+ * close the matching Square order (UpdateOrder, state CANCELED), so it does not sit open in Square's dashboard. Best effort: a failure
+ * is only logged. Off unless set to `true`: it was built against a stand-in for Square and has never run against real Square.
+ */
+export const squareCancelDeclined = () => env('SQUARE_CANCEL_DECLINED') === 'true';
+
 /** Webhook verification: the signature key from the Square dashboard, and the exact URL Square calls. */
 export const squareWebhookSignatureKey = () => env('SQUARE_WEBHOOK_SIGNATURE_KEY');
 export const squareWebhookUrl = () => env('SQUARE_WEBHOOK_URL');

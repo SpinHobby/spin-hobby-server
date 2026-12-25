@@ -17,6 +17,10 @@ export default defineConfig({
       RESEND_DAILY_LIMIT: '0',
       RESEND_MONTHLY_LIMIT: '0',
       EMAIL_QUEUE_INTERVAL_MINUTES: '0',
+      // the payment alerts are run by hand where a spec needs them (OrdersService.flagUnanswered)
+      PAYMENT_ALERT_INTERVAL_MINUTES: '0',
+      // so is the refund check (RefundCheckService.run)
+      REFUND_CHECK_INTERVAL_MINUTES: '0',
     },
   },
 });
