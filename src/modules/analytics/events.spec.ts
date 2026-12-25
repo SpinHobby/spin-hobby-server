@@ -26,6 +26,16 @@ describe('parseEvents', () => {
     ]);
   });
 
+  it('drops a home page block it does not know and keeps the rest of the batch', () => {
+    const out = parseEvents([
+      { name: 'home_click_wall' },
+      { name: 'home_click_' },
+      { name: 'home_click_attic' },
+      { name: 'add_to_cart', productId: 'P1' },
+    ]);
+    expect(out.map((e) => e.name)).toEqual(['home_click_wall', 'add_to_cart']);
+  });
+
   it('returns nothing, without an error, when every name is unknown', () => {
     expect(parseEvents([{ name: 'a' }, { name: 'b' }, {}])).toEqual([]);
   });
