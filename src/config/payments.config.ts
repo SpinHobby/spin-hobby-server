@@ -27,11 +27,11 @@ export const paymentRecoveryIntervalMinutes = () => {
 };
 
 /**
- * How often (minutes) the provider is asked again about refunds it accepted but had not finished (RefundCheckService). Off (0) unless
- * set: staff can then only ask by repeating the refund.
+ * How often (minutes) the provider is asked again about refunds it accepted but had not finished (RefundCheckService;
+ * 0 = never: staff can then only ask by repeating the refund).
  */
 export const refundCheckIntervalMinutes = () => {
-  const minutes = envNumber('REFUND_CHECK_INTERVAL_MINUTES', 0);
+  const minutes = envNumber('REFUND_CHECK_INTERVAL_MINUTES', 5);
   return Number.isFinite(minutes) && minutes > 0 ? minutes : 0;
 };
 

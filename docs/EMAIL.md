@@ -102,8 +102,8 @@ Resend's free plan allows about 100 emails a day and 3,000 a month (check resend
 - anything Resend turns away with 429 is queued too;
 - the emails about money that need a person ("Payment unanswered", "Paid after it was cancelled", "Payment to settle", for a
   cancelled order the provider still holds money for, and "Refund did not go through", for a refund the provider accepted and then
-  ended unpaid, sent only while `REFUND_CHECK_INTERVAL_MINUTES` is set) are never queued: until one is really sent it counts as not delivered, and it is
-  written again from the order as it is at the next try;
+  ended unpaid, found by the refund check every `REFUND_CHECK_INTERVAL_MINUTES`, default 5) are never queued: until one is really
+  sent it counts as not delivered, and it is written again from the order as it is at the next try;
 - every 10 minutes (`EMAIL_QUEUE_INTERVAL_MINUTES`) waiting emails go out while there is room: codes first, then orders, welcome
   emails, news; oldest first within each.
 

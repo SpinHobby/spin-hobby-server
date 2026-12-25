@@ -819,7 +819,7 @@ describe('a refund the provider accepted but has not finished', () => {
           const res = await press().expect(409);
           expect(res.body.code).toBe('REFUND_PENDING');
           expect(res.body.error).toContain(`${p.name} has accepted the $`);
-          // nothing asks by itself here (REFUND_CHECK_INTERVAL_MINUTES is not set), so staff are told how to
+          // nothing asks by itself here (REFUND_CHECK_INTERVAL_MINUTES=0), so staff are told how to
           expect(res.body.error).toContain('press its button again');
         }
         expect(await statuses(paid.id)).toEqual(['pending']);
@@ -1032,6 +1032,28 @@ describe('a refund the provider accepted but has not finished', () => {
     },
   );
 
+  it('a provider with no keys here is not asked, and its refund keeps waiting', async () => {
+    const [p] = PROVIDERS;
+    await freshStock();
+    const paid = await buy([p.item], p.provider);
+    const now = { status: 'PENDING' };
+    const fake = accepting(p, now);
+    const token = process.env.SQUARE_ACCESS_TOKEN;
+    try {
+      await refund(paid.id).expect(409);
+      now.status = 'COMPLETED';
+      delete process.env.SQUARE_ACCESS_TOKEN;
+      expect(await check.run()).toEqual({ checked: 0, completed: 0, failed: 0 });
+      expect(callsTo(fake, p.asked)).toHaveLength(0);
+      expect(await statuses(paid.id)).toEqual(['pending']);
+      process.env.SQUARE_ACCESS_TOKEN = token;
+      expect(await check.run()).toEqual({ checked: 1, completed: 1, failed: 0 });
+    } finally {
+      process.env.SQUARE_ACCESS_TOKEN = token;
+      fake.restore();
+    }
+  });
+
   it('a part waits without stopping the order, and another refund waits for it', async () => {
     const [p] = PROVIDERS;
     await freshStock();
@@ -1115,7 +1137,7 @@ describe('a refund the provider accepted but has not finished', () => {
     const paid = await buy([p.item], p.provider);
     const now = { status: 'PENDING' };
     const fake = accepting(p, now);
-    process.env.REFUND_CHECK_INTERVAL_MINUTES = '5';
+    delete process.env.REFUND_CHECK_INTERVAL_MINUTES; // on by default
     try {
       const res = await refund(paid.id).expect(409);
       expect(res.body.error).toContain('The shop keeps asking Square');
@@ -1123,7 +1145,7 @@ describe('a refund the provider accepted but has not finished', () => {
       now.status = 'COMPLETED';
       await check.run();
     } finally {
-      delete process.env.REFUND_CHECK_INTERVAL_MINUTES;
+      process.env.REFUND_CHECK_INTERVAL_MINUTES = '0';
       fake.restore();
     }
   });
