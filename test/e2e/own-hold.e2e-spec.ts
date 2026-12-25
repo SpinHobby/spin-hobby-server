@@ -534,7 +534,7 @@ describe('a payment whose outcome Square left unsure', () => {
     const first = (await intent(item).expect(200)).body;
     const mock = squareAnswering(answer(400, 'INVALID_VALUE', 'INVALID_REQUEST_ERROR'));
     try {
-      await pay(first.orderId).expect(502);
+      expect((await pay(first.orderId).expect(402)).body.code).toBe('PAYMENT_DECLINED');
     } finally {
       mock.restore();
     }
