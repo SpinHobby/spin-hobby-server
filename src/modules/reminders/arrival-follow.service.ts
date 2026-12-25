@@ -6,6 +6,7 @@ import type { StorefrontProductRow } from '../../database/rows.js';
 import { EmailService } from '../../integrations/email/email.service.js';
 import { BUYABLE_SQL } from '../catalog/catalog.service.js';
 import { ANNOUNCE_WITHIN_DAYS } from './follow.service.js';
+import { RestockNewsService } from './restock-news.service.js';
 
 /** What can be followed for new arrivals. */
 export const ARRIVAL_KINDS = ['series', 'maker', 'character'] as const;
@@ -64,6 +65,7 @@ export class ArrivalFollowService {
   constructor(
     private readonly db: Db,
     private readonly email: EmailService,
+    private readonly restocks: RestockNewsService,
   ) {}
 
   /** Why new arrivals can't be followed right now (and nothing is sent), or null when they can. */
@@ -143,9 +145,12 @@ export class ArrivalFollowService {
     );
   }
 
-  /** What is waiting for one address, newest first, and the follows it comes from. */
-  private async news(email: string) {
-    const rows = await this.db.many<
+  /**
+   * What is waiting for one address, newest first, and the follows it comes from. Without the items it pressed "Notify me" on and
+   * hears about in a restock email.
+   */
+  private async news(email: string, now: Date) {
+    const waiting = await this.db.many<
       StorefrontProductRow & { follow_name: string; follow_token: string }
     >(
       `select p.*, ${LABEL} as follow_name, f.token as follow_token from ${WAITING}
@@ -153,6 +158,8 @@ export class ArrivalFollowService {
         order by a.seen_at desc, p.created_at desc, p.id, f.id`,
       [email],
     );
+    const told = await this.restocks.toldAbout(email, now);
+    const rows = waiting.filter((r) => !told.has(r.id));
     return {
       products: [...new Map(rows.map((r) => [r.id, r])).values()],
       follows: [...new Map(rows.map((r) => [r.follow_token, r.follow_name]))].map(
@@ -188,7 +195,7 @@ export class ArrivalFollowService {
     for (const follower of await this.due(now)) {
       if (await this.email.willQueue('news')) break;
       // read again now: since the round began the shopper may have stopped, or the products sold
-      const { products, follows } = await this.news(follower.email);
+      const { products, follows } = await this.news(follower.email, now);
       if (!products.length || !(await this.claim(follower.email, now))) continue;
       const subject =
         products.length === 1
