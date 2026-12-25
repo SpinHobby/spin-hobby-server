@@ -267,6 +267,26 @@ describe('20261223132500_orders_private_and_proof_index', () => {
   });
 });
 
+describe('20261225090500_traffic_tests', () => {
+  it('adds a table closed to anonymous and signed-in accounts, and is safe to run twice', async () => {
+    const FILE = '20261225090500_traffic_tests.sql';
+    const { pglite } = await createDatabase({ migrations: FILES.filter((f) => f < FILE) });
+    const sql = readFileSync(join(SOURCE, FILE), 'utf8');
+    for (const run of ['first', 'second']) {
+      await pglite.exec(sql);
+      expect(await directReads(pglite, 'analytics_tests_daily'), run).toEqual({
+        can: false,
+        policies: 0,
+      });
+      const { rows } = await pglite.query(
+        "select relrowsecurity from pg_class where oid = 'public.analytics_tests_daily'::regclass",
+      );
+      expect(rows, run).toEqual([{ relrowsecurity: true }]);
+    }
+    await pglite.close();
+  });
+});
+
 /** The whole API starting on such a database: it starts, and GET /health shows the problem without going 503. */
 describe('migrations on /health', () => {
   const saved = { ...process.env };

@@ -36,8 +36,8 @@ website's `src/shopTime.js` at the same moment. The test on each side (`src/comm
 
 ## A time sent without a zone
 
-Every request that takes a moment reads it through `src/common/shop-moment.ts`: a sale's start and end, a banner ad's and
-the announcement's start and end, a discount code's dates and a points offer's end.
+Every request that takes a moment reads it through `src/common/shop-moment.ts`: a sale's start and end, a banner ad's, the
+announcement's and the sponsor badge's start and end, a discount code's dates and a points offer's end.
 
 - An exact ISO time (ending in `Z` or an offset such as `-06:00`) is kept as sent. The website always sends these.
 - A time **without** a zone (`2026-12-26T09:00`) is shop time: 9 a.m. in Calgary. Before this rule it was read on the

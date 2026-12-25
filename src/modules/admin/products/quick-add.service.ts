@@ -223,8 +223,9 @@ export class QuickAddService {
       await this.db.exec(
         `insert into public.product_metadata
            (square_item_id, series, series_id, jan_code, category_id, availability, order_by_date, release_month,
-            compare_at_cents, max_per_customer, is_featured, sort_order, manufacturer, product_line, product_type, character, product_version)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+            compare_at_cents, max_per_customer, is_featured, sort_order, manufacturer, product_line, product_type, character, product_version,
+            condition, box_condition)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
          on conflict (square_item_id) do update set series = excluded.series, series_id = excluded.series_id, jan_code = excluded.jan_code,
            category_id = coalesce(excluded.category_id, public.product_metadata.category_id), availability = excluded.availability,
            order_by_date = excluded.order_by_date, release_month = excluded.release_month,
@@ -233,7 +234,8 @@ export class QuickAddService {
            manufacturer = excluded.manufacturer, product_line = excluded.product_line,
            product_type = excluded.product_type,
            character = coalesce(excluded.character, public.product_metadata.character),
-           product_version = coalesce(excluded.product_version, public.product_metadata.product_version)`,
+           product_version = coalesce(excluded.product_version, public.product_metadata.product_version),
+           condition = excluded.condition, box_condition = excluded.box_condition`,
         [
           itemId,
           series?.name ?? null,
@@ -252,6 +254,8 @@ export class QuickAddService {
           dto.productType ?? null,
           dto.character ?? null,
           dto.version ?? null,
+          dto.condition ?? null,
+          dto.boxCondition ?? null,
         ],
         tx,
       );

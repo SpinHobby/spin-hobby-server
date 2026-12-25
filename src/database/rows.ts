@@ -161,6 +161,11 @@ export interface ProductMetadataRow {
   product_type?: string | null;
   /** The version its box names ("Flower Dress", "SUMMER ver."). */
   product_version?: string | null;
+  /** The item's condition and its box's (modules/catalog/product-condition.ts); null: not said. */
+  condition?: string | null;
+  box_condition?: string | null;
+  /** The photos show the very box the buyer gets. Only staff say so: it is a promise to the buyer. */
+  photos_show_box?: boolean;
   jan_code: string | null;
   compare_at_cents: number | null;
   max_per_customer: number | null;
@@ -260,6 +265,11 @@ export interface StorefrontProductRow {
   product_type?: string | null;
   /** The version its box names ("Flower Dress", "SUMMER ver."). */
   product_version?: string | null;
+  /** The item's condition and its box's (modules/catalog/product-condition.ts); null: not said. */
+  condition?: string | null;
+  box_condition?: string | null;
+  /** The photos show the very box the buyer gets. Only staff say so: it is a promise to the buyer. */
+  photos_show_box?: boolean;
   /** Its 3D model, when it has one that is not hidden (product_models; built by the view with these camelCase keys). */
   model?: StorefrontModel | null;
   price_cents: number;
@@ -291,8 +301,12 @@ export interface HeroSlideRow {
   /** The ad shows from here to there; null is "no limit" on that side. */
   starts_at: string | null;
   ends_at: string | null;
+  /** The event the ad waits for (store_events; the event may be gone); null is an ad tied to none. */
+  event_id: string | null;
   /** What shows behind the words: product photos, the one photo in `image_url`, or the products in `product_ids`. */
   backdrop: 'products' | 'photo' | 'chosen';
+  /** The point the photo in `image_url` is framed on (%), and how far in; null is its middle. */
+  photo_focus: { x: number; y: number; zoom: number } | null;
   product_ids: string[];
   sort_order: number;
   is_visible: boolean;
@@ -307,6 +321,8 @@ export interface StoreEventRow {
   start_date: string | null;
   end_date: string | null;
   booth_info: string | null;
+  /** Staff marked the event as certain: a banner ad tied to it may show. */
+  is_confirmed: boolean;
   is_visible: boolean;
   sort_order: number;
   created_at: string;
