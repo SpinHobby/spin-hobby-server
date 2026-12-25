@@ -5,8 +5,13 @@ import { resendDailyLimit, resendMonthlyLimit } from '../../config/email.config.
 /** What an email is for. Codes and order emails come first when the limit is near; news waits first. */
 export type EmailKind = 'code' | 'order' | 'welcome' | 'news';
 const PRIORITY: Record<EmailKind, number> = { code: 0, order: 1, welcome: 2, news: 3 };
-/** News (restock alerts, reminders, pre-order news) stops at this share of the daily limit, keeping the rest for codes and orders. */
+/** News (restock alerts, reminders, pre-order news) stops at this share of the limits, keeping the rest for codes and orders. */
 export const NEWS_SHARE = 0.8;
+/**
+ * The owner's emails to the list (Admin > Send news) stop at this smaller share: a long one goes on for days, and would otherwise take
+ * every place news has each day before the emails shoppers asked for about one item (restock alerts, new arrivals) get a turn.
+ */
+export const BROADCAST_SHARE = 0.6;
 
 export interface QueuedEmail {
   id: number;
@@ -38,14 +43,19 @@ export class EmailQuotaService {
   }
 
   /** How many more emails of this kind may go out right now (Infinity when there are no limits). */
-  async room(kind: EmailKind) {
+  room(kind: EmailKind) {
+    return this.roomWithin(kind === 'news' ? NEWS_SHARE : 1);
+  }
+
+  /** How many more of the owner's emails to the list may go out right now (Infinity when there are no limits). */
+  broadcastRoom() {
+    return this.roomWithin(BROADCAST_SHARE);
+  }
+
+  private async roomWithin(share: number) {
     const u = await this.usage();
-    const daily = u.dailyLimit
-      ? Math.floor(u.dailyLimit * (kind === 'news' ? NEWS_SHARE : 1)) - u.today
-      : Infinity;
-    const monthly = u.monthlyLimit
-      ? Math.floor(u.monthlyLimit * (kind === 'news' ? NEWS_SHARE : 1)) - u.month
-      : Infinity;
+    const daily = u.dailyLimit ? Math.floor(u.dailyLimit * share) - u.today : Infinity;
+    const monthly = u.monthlyLimit ? Math.floor(u.monthlyLimit * share) - u.month : Infinity;
     return Math.max(0, Math.min(daily, monthly));
   }
 

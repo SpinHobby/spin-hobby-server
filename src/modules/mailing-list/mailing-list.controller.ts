@@ -121,7 +121,7 @@ export class MailingListAdminController {
     return { success: true, ...(await this.list.counts()) };
   }
 
-  /** Confirmed subscribers only, as CSV, each with the record of consent and their own unsubscribe link. */
+  /** The confirmed subscribers news may go to, as CSV, each with the record of consent and their own unsubscribe link. */
   @Get('export')
   @Access('owner')
   @Header('Content-Type', 'text/csv; charset=utf-8')

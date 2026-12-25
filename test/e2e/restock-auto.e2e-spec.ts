@@ -272,6 +272,23 @@ describe('restock emails that go out by themselves', () => {
     expect(await waiting()).toHaveLength(25);
   });
 
+  it('reach the others although 20 longer-waiting addresses are refused every round', async () => {
+    for (let i = 0; i < 20; i++) await asked(`refused-${i}@gmail.com`, 'BACK1', 30);
+    await asked('fine@gmail.com', 'BACK1', 2);
+    await stock('BACK1', 3);
+    const refuse = (to: string) =>
+      to.startsWith('refused') ? new Response('{}', { status: 422 }) : { id: 'mail' };
+    expect(await round(undefined, refuse)).not.toContain('fine@gmail.com');
+    const second = await round(inMinutes(15), refuse);
+    expect(second[0]).toBe('fine@gmail.com');
+    expect(second).toHaveLength(20); // the refused ones are still tried with the tries left
+
+    // someone who asks later goes before them too, once the product's hour is over
+    await asked('later@gmail.com');
+    expect((await round(inMinutes(80), refuse))[0]).toBe('later@gmail.com');
+    expect(await waiting()).toHaveLength(20);
+  });
+
   it('leave out alerts from long ago', async () => {
     await asked('old@gmail.com', 'BACK1', 181);
     await asked('newer@gmail.com', 'BACK1', 179);
