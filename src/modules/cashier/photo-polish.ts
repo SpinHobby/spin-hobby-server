@@ -1,4 +1,5 @@
 import sharp from 'sharp';
+import { oneAtATime } from '../../common/photo-queue.js';
 
 /** A rectangle as fractions (0-1) of the photo's width and height, measured from the top-left corner. */
 export interface StickerBox {
@@ -133,6 +134,10 @@ export function keyOutGreen(rgba: Buffer, w: number, h: number): void {
  * step that may use the AI, and it is done before this.
  */
 export async function polishPhoto(input: Buffer, options: PolishOptions): Promise<PolishResult> {
+  return oneAtATime(() => polished(input, options));
+}
+
+async function polished(input: Buffer, options: PolishOptions): Promise<PolishResult> {
   const { data, info } = await sharp(input)
     .rotate()
     .resize({ width: WORK_SIZE, height: WORK_SIZE, fit: 'inside', withoutEnlargement: true })

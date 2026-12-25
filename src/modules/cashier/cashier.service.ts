@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { AppError, errorText, notFound } from '../../common/errors.js';
 import { SquareCatalogClient } from '../../integrations/square/square-catalog.client.js';
 import { SquareSyncService } from '../square-sync/square-sync.service.js';
+import { StoreService } from '../store/store.service.js';
 import {
   categoryNames,
   classify,
@@ -42,6 +43,7 @@ export class CashierService {
   constructor(
     private readonly square: SquareCatalogClient,
     private readonly sync: SquareSyncService,
+    private readonly store: StoreService,
   ) {}
 
   /** Creates a Square item (hidden by default), with its photo and starting stock. */
@@ -76,7 +78,7 @@ export class CashierService {
       price,
       hidden: dto.hidden,
       categoryId: await this.categoryId(dto.category),
-      photo: photo && file ? { buffer: photo, mimetype: file.mimetype } : undefined,
+      photo: photo && { buffer: photo, maxSide: await this.store.photoSide() },
     });
     const variationId = item?.item_data?.variations?.[0]?.id;
     if (!dto.hidden && variationId && quantity != null) {
@@ -132,7 +134,7 @@ export class CashierService {
       price,
       hidden: dto.hidden,
       categoryId,
-      photo: file ? { buffer: file.buffer, mimetype: file.mimetype } : undefined,
+      photo: file && { buffer: file.buffer, maxSide: await this.store.photoSide() },
       removePhoto: !file && dto.removePhoto === 'true',
     });
     if (!dto.hidden && dto.quantity != null && dto.quantity !== '') {

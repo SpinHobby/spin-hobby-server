@@ -1,4 +1,5 @@
 import { AppError } from '../../../../common/errors.js';
+import { isPhotoSide, type PhotoSide } from '../../../../common/photo-side.js';
 import { OptionalText, Rule, Text } from '../../../../common/validation/decorators.js';
 import { stringValue } from '../../../../common/validation/rules.js';
 
@@ -32,4 +33,12 @@ export class AddPhotoDto {
   /** The photo this one is an edit of: the new photo takes its place and the original is hidden (kept). */
   @OptionalText(80)
   replaces: string | null = null;
+
+  /** The longest side to keep this one photo at (2048, 3072 or 4096); the shop's photo size when left out. */
+  @Rule((value) => {
+    if (value == null) return null;
+    if (!isPhotoSide(value)) throw new AppError('Choose a photo size: 2048, 3072 or 4096.');
+    return value;
+  })
+  maxSide: PhotoSide | null = null;
 }

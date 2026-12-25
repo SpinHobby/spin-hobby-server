@@ -6,6 +6,7 @@ import { SquareCatalogClient } from '../../../integrations/square/square-catalog
 import { StorageService } from '../../../integrations/storage/storage.service.js';
 import { cropToArtworkRegion } from '../../cashier/image-processing.js';
 import { SquareSyncService } from '../../square-sync/square-sync.service.js';
+import { StoreService } from '../../store/store.service.js';
 import { AdminLog } from '../admin-log.service.js';
 import { SeriesService } from '../series/series.service.js';
 import { downloadPhoto } from './download-photo.js';
@@ -39,6 +40,7 @@ export class QuickAddService {
     private readonly storage: StorageService,
     private readonly log: AdminLog,
     private readonly series: SeriesService,
+    private readonly store: StoreService,
   ) {}
 
   /** The product that already carries this barcode (in Square's data or in our own JAN field), if any. */
@@ -109,6 +111,8 @@ export class QuickAddService {
     if (dto.artworkCrop && buffers.length)
       buffers[0] = await cropToArtworkRegion(buffers[0], dto.artworkCrop);
 
+    const photoSide = await this.store.photoSide();
+
     const squareCategoryId = dto.category?.trim()
       ? await this.square.getOrCreateCategoryId(dto.category.trim()).catch(() => undefined)
       : undefined;
@@ -128,7 +132,7 @@ export class QuickAddService {
 
     try {
       if (buffers.length) {
-        const saved = await this.square.attachPhotos(itemId, dto.name, buffers);
+        const saved = await this.square.attachPhotos(itemId, dto.name, buffers, photoSide);
         if (saved < buffers.length)
           throw new AppError(`Square accepted only ${saved} of ${buffers.length} photos.`, 502);
       }
