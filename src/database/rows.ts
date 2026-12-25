@@ -300,8 +300,12 @@ export interface HeroSlideRow {
   /** The ad shows from here to there; null is "no limit" on that side. */
   starts_at: string | null;
   ends_at: string | null;
+  /** The event the ad waits for (store_events; the event may be gone); null is an ad tied to none. */
+  event_id: string | null;
   /** What shows behind the words: product photos, the one photo in `image_url`, or the products in `product_ids`. */
   backdrop: 'products' | 'photo' | 'chosen';
+  /** The point the photo in `image_url` is framed on (%), and how far in; null is its middle. */
+  photo_focus: { x: number; y: number; zoom: number } | null;
   product_ids: string[];
   sort_order: number;
   is_visible: boolean;
@@ -316,6 +320,8 @@ export interface StoreEventRow {
   start_date: string | null;
   end_date: string | null;
   booth_info: string | null;
+  /** Staff marked the event as certain: a banner ad tied to it may show. */
+  is_confirmed: boolean;
   is_visible: boolean;
   sort_order: number;
   created_at: string;
