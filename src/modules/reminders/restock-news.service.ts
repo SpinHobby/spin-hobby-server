@@ -19,6 +19,11 @@ const IN_STOCK = `public.catalog_variations v
      join public.inventory_snapshots i on i.square_variation_id = v.square_variation_id and i.quantity > 0
      join (select * from public.storefront_products where ${BUYABLE_SQL}) p on p.id = v.square_item_id and v.is_sellable`;
 
+/** An alert (a) that can still be emailed by itself: asked in the last ALERT_LASTS_DAYS before $1, with no stop from its address since. */
+const STILL_WAITING = `a.notified_at is null
+          and a.created_at > $1::timestamptz - make_interval(days => ${ALERT_LASTS_DAYS})
+          and not exists (select 1 from public.marketing_stops s where s.email = a.email and s.stopped_at >= a.created_at)`;
+
 /** One waiting "Notify me". `asked_at` tells two askings of the same alert apart. */
 interface WaitingAlert {
   id: string;
@@ -42,6 +47,8 @@ type DueAlert = StorefrontProductRow & {
 @Injectable()
 export class RestockNewsService {
   private readonly logger = new Logger(RestockNewsService.name);
+  /** Alerts whose last email did not go, and when it was tried. Kept in memory: after a restart they get their old turn once more. */
+  private readonly refused = new Map<string, number>();
 
   constructor(
     private readonly db: Db,
@@ -90,34 +97,51 @@ export class RestockNewsService {
   }
 
   /**
-   * The alerts to email now, oldest first: asked in the last ALERT_LASTS_DAYS, the item in stock, nobody emailed about that product in
-   * the last PRODUCT_PAUSE_MINUTES (by staff or by itself), and no stop from that address since it asked.
+   * The alerts to email now, oldest first: still waiting, the item in stock, and nobody emailed about that product in the last
+   * PRODUCT_PAUSE_MINUTES (by staff or by itself).
    */
   private due(now: Date) {
     return this.db.many<DueAlert>(
       `select p.*, i.quantity, a.id as alert_id, a.email, a.created_at as asked_at, a.square_variation_id as alert_variation_id
          from ${IN_STOCK}
          join public.stock_alerts a on a.square_variation_id = v.square_variation_id
-        where a.notified_at is null
-          and a.created_at > $1::timestamptz - make_interval(days => $2)
-          and not exists (select 1 from public.marketing_stops s where s.email = a.email and s.stopped_at >= a.created_at)
+        where ${STILL_WAITING}
           and not exists (select 1 from public.stock_alerts told
                             join public.catalog_variations tv on tv.square_variation_id = told.square_variation_id
                            where tv.square_item_id = v.square_item_id
-                             and told.notified_at > $1::timestamptz - make_interval(mins => $3))
+                             and told.notified_at > $1::timestamptz - make_interval(mins => $2))
         order by a.created_at, a.id`,
-      [now.toISOString(), ALERT_LASTS_DAYS, PRODUCT_PAUSE_MINUTES],
+      [now.toISOString(), PRODUCT_PAUSE_MINUTES],
     );
+  }
+
+  /**
+   * The products this address needs no other email about: a restock email has told it, or will by itself in this or a later round
+   * because the item is in stock.
+   */
+  async toldAbout(email: string, now: Date) {
+    const rows = await this.db.many<{ id: string }>(
+      `select distinct av.square_item_id as id from public.stock_alerts a
+         join public.catalog_variations av on av.square_variation_id = a.square_variation_id
+        where a.email = $2
+          and (a.notified_at is not null
+               or ($3 and ${STILL_WAITING}
+                   and a.square_variation_id in (select v.square_variation_id from ${IN_STOCK})))`,
+      [now.toISOString(), email, this.off() === null],
+    );
+    return new Set(rows.map((r) => r.id));
   }
 
   /**
    * Sends the restock emails that are due. Returns how many went out. Never queues: a queued email would go out later, when the item
    * may have sold again. When Resend's limit for news is near, or the mail provider cannot be reached, the round stops and the
-   * alerts wait for a later one. An address the provider refuses is passed over, so it cannot keep the others waiting.
+   * alerts wait for a later one. An address the provider refuses is passed over and from then on tried after all the others, so it
+   * cannot keep them waiting.
    */
   async sendDue(now = new Date()) {
     if (this.off()) return 0;
-    const due = await this.due(now);
+    const lastRefused = (alert: DueAlert) => this.refused.get(alert.alert_id) ?? 0;
+    const due = (await this.due(now)).sort((a, b) => lastRefused(a) - lastRefused(b));
     const held = await this.quotes.held([...new Set(due.map((a) => a.alert_variation_id))]);
     let tried = 0;
     let sent = 0;
@@ -135,7 +159,11 @@ export class RestockNewsService {
         return 'no-room' as const;
       });
       if (result === 'no-room') break;
-      if (result === 'sent') sent++;
+      if (result === 'failed') this.refused.set(alert.alert_id, now.getTime());
+      if (result === 'sent') {
+        this.refused.delete(alert.alert_id);
+        sent++;
+      }
     }
     if (sent) this.logger.log(`Sent ${sent} restock email${sent === 1 ? '' : 's'}.`);
     return sent;

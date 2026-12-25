@@ -49,6 +49,8 @@ async function round(hours = 0.25) {
 async function product(
   id: string,
   p: {
+    category?: string;
+    series?: string;
     maker?: string;
     character?: string;
     stock?: number;
@@ -60,7 +62,8 @@ async function product(
   await seedProduct(pglite, {
     id,
     name: `Product ${id}`,
-    category: 'Goods',
+    category: p.category ?? 'Goods',
+    series: p.series,
     priceCents: 2000,
     stock: p.stock ?? 1,
     availability: p.availability,
@@ -120,8 +123,11 @@ describe('following new arrivals', () => {
     expect((await pglite.query('select 1 from public.arrival_followers')).rows).toHaveLength(0);
   });
 
-  it('takes a maker or character the shop has, once per address, and nothing else', async () => {
-    expect((await http.get('/arrival-follows').expect(200)).body.enabled).toBe(true);
+  it('takes a name the shop has for that kind, once per address, and nothing else', async () => {
+    expect((await http.get('/arrival-follows').expect(200)).body).toMatchObject({
+      enabled: true,
+      kinds: ['series', 'maker', 'character'],
+    });
     expect(await follow('Fan@Example.com', 'maker', 'taito')).toMatchObject({
       kind: 'maker',
       name: 'Taito',
@@ -140,7 +146,8 @@ describe('following new arrivals', () => {
     ]);
     for (const body of [
       { email: 'fan@example.com', kind: 'maker', name: 'Nobody' },
-      { email: 'fan@example.com', kind: 'series', name: 'Re:Zero' }, // series alerts are #160
+      { email: 'fan@example.com', kind: 'series', name: 'Taito' }, // a maker's name is not a series
+      { email: 'fan@example.com', kind: 'category', name: 'Goods' },
       { email: 'fan@example.com', kind: 'maker' },
       { email: 'nope', kind: 'maker', name: 'Taito' },
     ])
@@ -259,6 +266,86 @@ describe('sending', () => {
   });
 });
 
+describe('a follower who also pressed "Notify me" on the item', () => {
+  const both = 'both@example.com';
+  /** One whole round of the scheduler: the subjects that reached the address. */
+  const subjects = async () => {
+    clock += 900_000;
+    const before = mail.calls.length;
+    await scheduler.run(new Date(clock));
+    return mail.calls
+      .slice(before)
+      .map((c) => c.body as Sent)
+      .filter((m) => m.to[0] === both)
+      .map((m) => m.subject);
+  };
+  const notifyMe = (id: string) =>
+    http
+      .post('/alerts')
+      .send({ email: both, variationId: `${id}_V` })
+      .expect(200);
+
+  beforeEach(async () => {
+    vi.stubEnv('RESTOCK_EMAILS', 'on');
+    await pglite.query('delete from public.stock_alerts');
+    await pglite.query('delete from public.arrival_followers where email = $1', [both]);
+    await follow(both, 'maker', 'Sega');
+  });
+
+  it('gets one email about it', async () => {
+    await product('ONE1', { maker: 'Sega', stock: 0 });
+    await notifyMe('ONE1');
+    await setStock('ONE1', 3);
+    expect(await subjects()).toEqual(['Product ONE1 is back at Spin Hobby']);
+    clock += 24 * 3_600_000;
+    expect(await subjects()).toEqual([]);
+  });
+
+  it('still hears of the other arrivals, without that item among them', async () => {
+    await product('ONE2', { maker: 'Sega', stock: 0 });
+    await notifyMe('ONE2');
+    await setStock('ONE2', 3);
+    await product('OTHER2', { maker: 'Sega' });
+    expect(await subjects()).toEqual([
+      'Product ONE2 is back at Spin Hobby',
+      'New in stock: Product OTHER2',
+    ]);
+  });
+
+  it('gets one email when the restock email has to wait for a later round', async () => {
+    await product('ONE3', { maker: 'Sega', stock: 0 });
+    await notifyMe('ONE3');
+    await setStock('ONE3', 3);
+    // the first try is turned away, and the arrivals of the same round are not
+    let tries = 0;
+    answer = () => (++tries === 1 ? new Response('{}', { status: 422 }) : { id: 'mail' });
+    expect(await subjects()).toEqual(['Product ONE3 is back at Spin Hobby']);
+    expect(await subjects()).toEqual(['Product ONE3 is back at Spin Hobby']);
+    expect(await subjects()).toEqual([]);
+  });
+
+  it('hears of it as an arrival when no restock email will come', async () => {
+    vi.stubEnv('RESTOCK_EMAILS', 'off');
+    await product('ONE4', { maker: 'Sega', stock: 0 });
+    await notifyMe('ONE4');
+    await setStock('ONE4', 3);
+    expect(await subjects()).toEqual(['New in stock: Product ONE4']);
+  });
+
+  it('hears of it as an arrival after a stop that came between asking and following', async () => {
+    await product('ONE5', { maker: 'Sega', stock: 0 });
+    await notifyMe('ONE5');
+    await pglite.query(
+      `insert into public.marketing_stops (email, stopped_at)
+       select email, created_at from public.stock_alerts where email = $1`,
+      [both],
+    );
+    await setStock('ONE5', 3);
+    expect(await subjects()).toEqual(['New in stock: Product ONE5']);
+    await pglite.query('delete from public.marketing_stops where email = $1', [both]);
+  });
+});
+
 describe('stopping', () => {
   it('stops one follow after a confirm button, or all of them in one click', async () => {
     await product('STOP1', { maker: 'Taito', character: 'Hatsune Miku' });
@@ -332,6 +419,73 @@ describe('stopping', () => {
       .expect(200);
     await product('WHILE3', { maker: 'Taito' });
     expect((await round(24)).has('cart@example.com')).toBe(true);
+  });
+});
+
+describe('following a series', () => {
+  /** What the round's email to this address lists, or null when it got none. */
+  const news = (emails: Map<string, Sent>, email: string) =>
+    emails.has(email) ? listed(emails.get(email)!.html) : null;
+
+  it('emails its followers once about every new item of it, of any kind, and nothing else', async () => {
+    await product('REZERO', { series: ' Re:Zero ', listed: past(60) });
+    await round(24);
+    expect(await follow('series@example.com', 'series', 're:zero')).toMatchObject({
+      kind: 'series',
+      name: 'Re:Zero',
+    });
+    await product('FIGURE', { series: 'Re:Zero', category: 'Figures' });
+    await product('PLUSH', { series: 'RE:ZERO', category: 'Plushies' });
+    await product('FRIEREN', { series: 'Frieren' });
+    await product('NAMESAKE', { series: 'Isekai Quartet', maker: 'Re:Zero', character: 'Re:Zero' });
+    const emails = await round();
+    expect(emails.get('series@example.com')!.subject).toBe('2 new arrivals at Spin Hobby');
+    expect(news(emails, 'series@example.com')).toEqual(['FIGURE', 'PLUSH']);
+    await product('LATER', { series: 'Re:Zero' });
+    expect(news(await round(23), 'series@example.com')).toBeNull();
+    expect(news(await round(1), 'series@example.com')).toEqual(['LATER']);
+    expect(news(await round(24), 'series@example.com')).toBeNull();
+  });
+
+  it('lists a product once for someone who follows its series, maker and character, and each can be stopped alone', async () => {
+    await product('MIKUOLD', { series: 'Hatsune Miku', maker: 'FuRyu', listed: past(60) });
+    await follow('miku@example.com', 'series', 'Hatsune Miku');
+    await follow('miku@example.com', 'maker', 'FuRyu');
+    await follow('miku@example.com', 'character', 'Hatsune Miku');
+    await product('MIKU1', { series: 'Hatsune Miku', maker: 'FuRyu', character: 'Hatsune Miku' });
+    const { html, headers } = (await round()).get('miku@example.com')!;
+    expect(listed(html)).toEqual(['MIKU1']);
+    // two follows share the name, so each link says which one it stops
+    expect(html).toContain('Stop news about FuRyu<');
+    expect(html).toContain('Stop news about Hatsune Miku (character)<');
+    const series = tokenOf(html, 'Stop news about Hatsune Miku \\(series\\)');
+    const done = await http.get(`/arrival-follows/stop?token=${series}&confirm=1`).expect(200);
+    expect(done.text).toContain('No more new-arrivals news about Hatsune Miku (series).');
+
+    await product('MIKU2', { series: 'Hatsune Miku' });
+    expect(news(await round(24), 'miku@example.com')).toBeNull();
+    await product('MIKU3', { series: 'Hatsune Miku', character: 'Hatsune Miku' });
+    const next = (await round()).get('miku@example.com')!;
+    expect(listed(next.html)).toEqual(['MIKU3']);
+    expect(next.html).toContain('Stop news about Hatsune Miku<');
+
+    const all = tokenOf(html, 'Stop all new-arrivals emails');
+    expect(headers!['List-Unsubscribe']).toContain(all);
+    await http.post(`/arrival-follows/stop?token=${all}`).expect(200);
+    await product('MIKU4', { series: 'Hatsune Miku', maker: 'FuRyu', character: 'Hatsune Miku' });
+    expect(news(await round(24), 'miku@example.com')).toBeNull();
+  });
+
+  it('leaves followers of its pre-orders alone until they ask for new arrivals too', async () => {
+    await http
+      .post('/follows')
+      .send({ email: 'waiting@example.com', kind: 'series', name: 'Frieren' })
+      .expect(200);
+    await product('STAFF1', { series: 'Frieren' });
+    expect(news(await round(24), 'waiting@example.com')).toBeNull();
+    await follow('waiting@example.com', 'series', 'Frieren');
+    await product('STAFF2', { series: 'Frieren' });
+    expect(news(await round(), 'waiting@example.com')).toEqual(['STAFF2']);
   });
 });
 

@@ -1,6 +1,8 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { mockFetch, seedProduct } from '../support/harness.js';
 import { address, future, startShop } from '../support/shop.js';
+import { OrderAlertsService } from '../../src/modules/orders/order-alerts.service.js';
+import { RefundCheckService } from '../../src/modules/admin/orders/refund-check.service.js';
 
 /*
  * Refunds and cancels in the admin (OrderRefundsService): partial refunds that add up, a refundable remainder computed from what was
@@ -43,6 +45,8 @@ const PRE = await seedProduct(pglite, {
 interface Fakes {
   /** PayPal's or Square's answer to a refund. */
   refund?: () => unknown;
+  /** Their answer when asked what became of a refund they accepted. */
+  lookUp?: () => unknown;
   /** Square's answer to the restock adjustment. */
   inventory?: () => unknown;
 }
@@ -59,8 +63,10 @@ const providers = (fakes: Fakes = {}) =>
       links: [],
     }),
     '/v2/checkout/orders': () => ({ id: `PP-${unique()}` }),
+    '/v2/payments/refunds/': () => fakes.lookUp?.(),
+    '/v2/refunds/': () => fakes.lookUp?.(),
     '/v2/refunds': () =>
-      fakes.refund?.() ?? { refund: { id: `SQR-${unique()}`, status: 'PENDING' } },
+      fakes.refund?.() ?? { refund: { id: `SQR-${unique()}`, status: 'COMPLETED' } },
     '/v2/inventory/changes/batch-create': () => fakes.inventory?.() ?? { counts: [] },
     '/v2/orders': () => ({ order: { id: `SQ-${unique()}` } }),
     '/v2/payments': () => ({
@@ -472,10 +478,14 @@ describe('partial refunds add up', () => {
     const fake = providers({
       refund: () =>
         answer === 'ok'
-          ? { refund: { id: 'R-ok', status: 'PENDING' } }
+          ? { refund: { id: 'R-ok', status: 'COMPLETED' } }
           : new Response(
               JSON.stringify({
-                errors: [{ detail: answer === 'no' ? 'Refund amount invalid' : 'Timeout' }],
+                errors: [
+                  answer === 'no'
+                    ? { code: 'INVALID_VALUE', detail: 'Refund amount invalid' }
+                    : { code: 'GATEWAY_TIMEOUT', detail: 'Timeout' },
+                ],
               }),
               {
                 status: answer === 'no' ? 400 : 502,
@@ -504,6 +514,117 @@ describe('partial refunds add up', () => {
       expect(later.body).toMatchObject({ refundedCents: 500 });
       expect(callsTo(fake, '/v2/refunds').at(-1)!.body.idempotency_key).toBe(
         `spin-hobby-refund-${paid.id}-n3`,
+      );
+    } finally {
+      fake.restore();
+    }
+    await settle(paid.id);
+  });
+
+  const answered = (status: number, body: unknown) => () =>
+    new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
+  const squareError = (status: number, code: string) =>
+    answered(status, { errors: [{ category: 'INVALID_REQUEST_ERROR', code, detail: code }] });
+
+  it.each([
+    ['square', 'Square', 'a conflict (409)', squareError(409, 'CONFLICT')],
+    ['square', 'Square', 'a key already used (400)', squareError(400, 'IDEMPOTENCY_KEY_REUSED')],
+    ['square', 'Square', 'a page that is not from Square (403)', answered(403, '<html></html>')],
+    ['paypal', 'PayPal', 'a conflict (409)', answered(409, { name: 'RESOURCE_CONFLICT' })],
+    [
+      'square',
+      'Square',
+      'a lost connection',
+      () => {
+        throw new TypeError('fetch failed');
+      },
+    ],
+  ] as const)(
+    '%s: %s answering %s settles nothing, so the refund waits and is finished with its own key',
+    async (provider, name, _answer, unsettled) => {
+      const paid = await buy([SQR], provider);
+      const requestKey = `unsettled-${paid.id}`;
+      let settled = false;
+      const fake = providers({ refund: () => (settled ? undefined : unsettled()) });
+      const rows = async () =>
+        (
+          await pglite.query(
+            'select seq, amount_cents, status from public.order_refunds where order_id = $1',
+            [paid.id],
+          )
+        ).rows;
+      try {
+        // the same press again, while the provider still has no answer, stays unknown too
+        for (let press = 0; press < 2; press++) {
+          const res = await refund(paid.id, { amountCents: 300, requestKey }).expect(502);
+          expect(await rows()).toEqual([{ seq: 1, amount_cents: 300, status: 'pending' }]);
+          expect(res.body.code).toBe('REFUND_UNCONFIRMED');
+          expect(res.body.error).toContain(`${name} has not confirmed the $3.00 refund`);
+          expect(res.body.error).toContain("Don't start another refund");
+        }
+        expect((await order(paid.id)).refunded_cents).toBe(300);
+        expect(refundMails(fake)).toHaveLength(0);
+
+        settled = true;
+        const done = await refund(paid.id, { amountCents: 300, requestKey }).expect(200);
+        expect(done.body).toMatchObject({ refundedCents: 300, customerEmailed: true });
+        expect(await rows()).toEqual([{ seq: 1, amount_cents: 300, status: 'completed' }]);
+        expect(refundMails(fake)).toHaveLength(1);
+        if (provider === 'square')
+          expect(callsTo(fake, '/v2/refunds').map((c) => c.body.idempotency_key)).toEqual(
+            Array(3).fill(`spin-hobby-refund-${paid.id}-n1`),
+          );
+      } finally {
+        fake.restore();
+      }
+      await settle(paid.id);
+    },
+  );
+
+  it.each([
+    ['square', squareError(401, 'UNAUTHORIZED')],
+    ['paypal', answered(403, { name: 'NOT_AUTHORIZED' })],
+  ] as const)(
+    '%s: keys turned down on a repeat say nothing about the first try, so the refund still waits',
+    async (provider, keysTurnedDown) => {
+      const paid = await buy([SQR], provider);
+      const requestKey = `turned-down-${paid.id}`;
+      let answer: (() => unknown) | undefined = answered(504, '');
+      const fake = providers({ refund: () => answer?.() });
+      const press = () => refund(paid.id, { amountCents: 300, requestKey });
+      try {
+        await press().expect(502);
+        answer = keysTurnedDown;
+        expect((await press().expect(502)).body.code).toBe('REFUND_UNCONFIRMED');
+        expect((await order(paid.id)).refunded_cents).toBe(300);
+        answer = undefined;
+        expect((await press().expect(200)).body).toMatchObject({ refundedCents: 300 });
+
+        // on a first try they are a plain refusal: nothing was asked before it
+        answer = keysTurnedDown;
+        await refund(paid.id, { amountCents: 200 }).expect(502);
+        expect((await order(paid.id)).refunded_cents).toBe(300);
+      } finally {
+        fake.restore();
+      }
+      await settle(paid.id);
+    },
+  );
+
+  it.each([
+    ['square', squareError(400, 'INVALID_VALUE')],
+    ['paypal', answered(422, { name: 'UNPROCESSABLE_ENTITY' })],
+  ] as const)('%s: a final refusal still lets the refund go', async (provider, refused) => {
+    const paid = await buy([SQR], provider);
+    const requestKey = `refused-${paid.id}`;
+    const fake = providers({ refund: refused });
+    try {
+      const res = await refund(paid.id, { amountCents: 300, requestKey }).expect(502);
+      expect(res.body.code).toBeUndefined();
+      expect((await order(paid.id)).refunded_cents).toBe(0);
+      const again = await refund(paid.id, { amountCents: 300, requestKey }).expect(409);
+      expect(again.body.error).toBe(
+        'The payment provider refused this refund. Nothing was refunded.',
       );
     } finally {
       fake.restore();
@@ -635,5 +756,397 @@ describe('pre-orders', () => {
       fake.restore();
     }
     expect((await order(paid.id)).status).toBe('shipped');
+  });
+});
+
+describe('a refund the provider accepted but has not finished', () => {
+  const check = shop.app.get(RefundCheckService);
+  const PROVIDERS = [
+    {
+      provider: 'square',
+      name: 'Square',
+      item: SQR,
+      sent: '/v2/refunds',
+      asked: '/v2/refunds/RF%2F1',
+      answer: (status: string) => ({ refund: { id: 'RF/1', status } }),
+      ended: 'REJECTED',
+    },
+    {
+      provider: 'paypal',
+      name: 'PayPal',
+      item: KEY,
+      sent: '/captures/',
+      asked: '/v2/payments/refunds/RF%2F1',
+      answer: (status: string) => ({ id: 'RF/1', status }),
+      ended: 'CANCELLED',
+    },
+  ] as const;
+  type Provider = (typeof PROVIDERS)[number];
+  /** The provider's stand-in: it accepts a refund as PENDING, and answers `now.status` when asked about it. */
+  const accepting = (p: Provider, now: { status: string }) =>
+    providers({ refund: () => p.answer('PENDING'), lookUp: () => p.answer(now.status) });
+  const sentTo = (fake: Fake, p: Provider) =>
+    callsTo(fake, p.sent).filter((c) => !c.url.includes('RF%2F1'));
+  const statuses = async (id: number) =>
+    (
+      await pglite.query<{ status: string }>(
+        'select status from public.order_refunds where order_id = $1 order by seq',
+        [id],
+      )
+    ).rows.map((r) => r.status);
+  /** One of each in stock, counted after the sales of the tests before. */
+  const freshStock = () =>
+    pglite.query(
+      'update public.inventory_snapshots set quantity = 1, synced_at = now() where square_variation_id = any($1)',
+      [[KEY, SQR]],
+    );
+  const alertMails = (fake: Fake) =>
+    callsTo(fake, 'api.resend.com').filter((c) =>
+      (c.body.subject as string).startsWith('Refund did not go through'),
+    );
+
+  it.each(PROVIDERS)(
+    '$provider: waits, unrecorded, until a repeat of the same press finds it completed',
+    async (p) => {
+      await freshStock();
+      const paid = await buy([p.item], p.provider);
+      const left = await stock(p.item);
+      const now = { status: 'PENDING' };
+      const fake = accepting(p, now);
+      const press = () => refund(paid.id, { restock: true, requestKey: `still-waits-${paid.id}` });
+      try {
+        for (let i = 0; i < 2; i++) {
+          const res = await press().expect(409);
+          expect(res.body.code).toBe('REFUND_PENDING');
+          expect(res.body.error).toContain(`${p.name} has accepted the $`);
+          // nothing asks by itself here (REFUND_CHECK_INTERVAL_MINUTES=0), so staff are told how to
+          expect(res.body.error).toContain('press its button again');
+        }
+        expect(await statuses(paid.id)).toEqual(['pending']);
+        expect(refundMails(fake)).toHaveLength(0);
+        expect(await stock(p.item)).toBe(left);
+        expect(callsTo(fake, '/v2/inventory')).toHaveLength(0);
+        expect(await order(paid.id)).toMatchObject({
+          status: 'paid',
+          stage_label: 'Refund pending',
+          actions: [],
+          restocked_at: null,
+          refund_pending: {
+            amount_cents: paid.total_cents,
+            provider: p.provider,
+            accepted: true,
+            refund_check_on: false,
+          },
+          refund_failed: null,
+        });
+
+        now.status = 'COMPLETED';
+        expect((await press().expect(200)).body).toMatchObject({
+          status: 'refunded',
+          refundedCents: paid.total_cents,
+          restocked: true,
+          customerEmailed: true,
+        });
+        expect(refundMails(fake)).toHaveLength(1);
+        // sent once, then only looked up
+        expect(sentTo(fake, p)).toHaveLength(1);
+        expect(callsTo(fake, p.asked)).toHaveLength(2);
+      } finally {
+        fake.restore();
+      }
+      expect(await order(paid.id)).toMatchObject({ stage: 'refunded', refund_pending: null });
+      expect(await events(paid.id)).toEqual([
+        'created',
+        'paid',
+        'refund_pending',
+        'refunded',
+        'restocked',
+      ]);
+    },
+  );
+
+  it.each(PROVIDERS)(
+    '$provider: the refund check finishes it once, in the name of whoever refunded',
+    async (p) => {
+      await freshStock();
+      const paid = await buy([p.item], p.provider);
+      const now = { status: 'PENDING' };
+      const fake = accepting(p, now);
+      try {
+        await cancel(paid.id).expect(409);
+        expect(await check.run()).toEqual({ checked: 1, completed: 0, failed: 0 });
+        expect(await statuses(paid.id)).toEqual(['pending']);
+        now.status = 'COMPLETED';
+        // two passes at once are one
+        const [one, two] = await Promise.all([check.run(), check.run()]);
+        expect(one).toEqual({ checked: 1, completed: 1, failed: 0 });
+        expect(two).toBe(one);
+        expect(await check.run()).toEqual({ checked: 0, completed: 0, failed: 0 });
+        expect(refundMails(fake).map((m) => m.body.subject)).toEqual([
+          expect.stringContaining('has been cancelled and refunded'),
+        ]);
+        expect(sentTo(fake, p)).toHaveLength(1);
+      } finally {
+        fake.restore();
+      }
+      const done = await order(paid.id);
+      expect(done).toMatchObject({ status: 'refunded', stage: 'cancelled' });
+      expect(done.restocked_at).not.toBeNull();
+      const recorded = done.order_events.find((e: any) => e.event_type === 'refunded');
+      expect(recorded.actor_id).toBe(owner.id);
+    },
+  );
+
+  it.each(PROVIDERS)(
+    '$provider: one that ends unpaid is marked failed, the shop is emailed once, and staff can refund again',
+    async (p) => {
+      await freshStock();
+      const paid = await buy([p.item], p.provider);
+      const left = await stock(p.item);
+      const now = { status: 'PENDING' };
+      const requestKey = `ends-unpaid-${paid.id}`;
+      const saved = process.env.OWNER_EMAILS;
+      process.env.OWNER_EMAILS = 'owner@spinhobby.com';
+      const fake = accepting(p, now);
+      try {
+        await refund(paid.id, { restock: true, requestKey }).expect(409);
+        now.status = p.ended;
+        expect(await check.run()).toEqual({ checked: 1, completed: 0, failed: 1 });
+        await shop.app.get(OrderAlertsService).idle();
+        await shop.app.get(OrderAlertsService).notifyPending();
+        expect(alertMails(fake).map((m) => [m.body.to[0], m.body.subject])).toEqual([
+          ['owner@spinhobby.com', `Refund did not go through: order #${paid.id}`],
+        ]);
+        expect(alertMails(fake)[0].body.html).toContain(
+          `$${(paid.total_cents / 100).toFixed(2)} CAD`,
+        );
+        expect(refundMails(fake)).toHaveLength(0);
+        expect(await stock(p.item)).toBe(left);
+        expect(await statuses(paid.id)).toEqual(['failed']);
+        expect(await order(paid.id)).toMatchObject({
+          status: 'paid',
+          stage_label: 'To ship, refund failed',
+          actions: ['ship', 'refund', 'cancel'],
+          refunded_cents: 0,
+          refund_pending: null,
+          refund_failed: { amount_cents: paid.total_cents, provider: p.provider },
+        });
+        // the old press stays refused
+        await refund(paid.id, { restock: true, requestKey }).expect(409);
+      } finally {
+        fake.restore();
+        if (saved === undefined) delete process.env.OWNER_EMAILS;
+        else process.env.OWNER_EMAILS = saved;
+      }
+      await settle(paid.id);
+      expect(await statuses(paid.id)).toEqual(['failed', 'completed']);
+      expect(await order(paid.id)).toMatchObject({ stage_label: 'Refunded', refund_failed: null });
+    },
+  );
+
+  it('an email that could not go out is dropped once staff have made the refund again', async () => {
+    const [p] = PROVIDERS;
+    await freshStock();
+    const paid = await buy([p.item], p.provider);
+    const now = { status: 'PENDING' };
+    const saved = process.env.OWNER_EMAILS;
+    process.env.OWNER_EMAILS = '';
+    const fake = accepting(p, now);
+    const alerts = shop.app.get(OrderAlertsService);
+    /** As if the wait after the failed try were over. */
+    const tryAgain = async () => {
+      await pglite.query(
+        "update public.order_events set data = data - 'tried_at' where order_id = $1 and event_type = 'refund_failed'",
+        [paid.id],
+      );
+      await alerts.notifyPending();
+      await alerts.idle();
+    };
+    try {
+      await refund(paid.id, { amountCents: 300 }).expect(409);
+      now.status = 'FAILED';
+      expect(await check.run()).toEqual({ checked: 1, completed: 0, failed: 1 });
+      await alerts.idle();
+      // made again, and this one is accepted: only part of the order, so its status stays 'paid'
+      now.status = 'COMPLETED';
+      await refund(paid.id, { amountCents: 300 }).expect(409);
+      process.env.OWNER_EMAILS = 'owner@spinhobby.com';
+      await tryAgain();
+      expect(alertMails(fake)).toHaveLength(0);
+      await check.run();
+      await tryAgain();
+      expect(alertMails(fake)).toHaveLength(0);
+      expect((await order(paid.id)).status).toBe('paid');
+    } finally {
+      fake.restore();
+      if (saved === undefined) delete process.env.OWNER_EMAILS;
+      else process.env.OWNER_EMAILS = saved;
+    }
+    await settle(paid.id);
+  });
+
+  it('one found ended by the person asking is told to them, not emailed', async () => {
+    const [p] = PROVIDERS;
+    await freshStock();
+    const paid = await buy([p.item], p.provider);
+    const now = { status: 'PENDING' };
+    const fake = accepting(p, now);
+    try {
+      await refund(paid.id, { amountCents: 300 }).expect(409);
+      now.status = 'FAILED';
+      const res = await refund(paid.id, { amountCents: 300 }).expect(409);
+      expect(res.body.code).toBe('REFUND_FAILED');
+      expect(res.body.error).toContain('Square did not complete the $3.00 refund');
+      await shop.app.get(OrderAlertsService).notifyPending();
+      expect(alertMails(fake)).toHaveLength(0);
+    } finally {
+      fake.restore();
+    }
+    await settle(paid.id);
+  });
+
+  it.each([404, 503])(
+    'a lookup answered %i settles nothing: the refund keeps waiting',
+    async (status) => {
+      const [p] = PROVIDERS;
+      await freshStock();
+      const paid = await buy([p.item], p.provider);
+      let down = true;
+      const fake = providers({
+        refund: () => p.answer('PENDING'),
+        lookUp: () =>
+          down
+            ? new Response(JSON.stringify({ errors: [{ code: 'NOT_FOUND' }] }), { status })
+            : p.answer('COMPLETED'),
+      });
+      try {
+        await refund(paid.id).expect(409);
+        expect(await check.run()).toEqual({ checked: 1, completed: 0, failed: 0 });
+        expect((await refund(paid.id).expect(502)).body.code).toBe('REFUND_UNCONFIRMED');
+        expect(await statuses(paid.id)).toEqual(['pending']);
+        down = false;
+        expect(await check.run()).toEqual({ checked: 1, completed: 1, failed: 0 });
+      } finally {
+        fake.restore();
+      }
+    },
+  );
+
+  it('a provider with no keys here is not asked, and its refund keeps waiting', async () => {
+    const [p] = PROVIDERS;
+    await freshStock();
+    const paid = await buy([p.item], p.provider);
+    const now = { status: 'PENDING' };
+    const fake = accepting(p, now);
+    const token = process.env.SQUARE_ACCESS_TOKEN;
+    try {
+      await refund(paid.id).expect(409);
+      now.status = 'COMPLETED';
+      delete process.env.SQUARE_ACCESS_TOKEN;
+      expect(await check.run()).toEqual({ checked: 0, completed: 0, failed: 0 });
+      expect(callsTo(fake, p.asked)).toHaveLength(0);
+      expect(await statuses(paid.id)).toEqual(['pending']);
+      process.env.SQUARE_ACCESS_TOKEN = token;
+      expect(await check.run()).toEqual({ checked: 1, completed: 1, failed: 0 });
+    } finally {
+      process.env.SQUARE_ACCESS_TOKEN = token;
+      fake.restore();
+    }
+  });
+
+  it('a part waits without stopping the order, and another refund waits for it', async () => {
+    const [p] = PROVIDERS;
+    await freshStock();
+    const paid = await buy([p.item], p.provider);
+    const now = { status: 'PENDING' };
+    const fake = accepting(p, now);
+    try {
+      await refund(paid.id, { amountCents: 300, requestKey: `part-waits-${paid.id}` }).expect(409);
+      expect(await order(paid.id)).toMatchObject({
+        stage_label: 'To ship',
+        refunded_cents: 300,
+        actions: ['ship', 'refund', 'cancel'],
+      });
+      const other = await refund(paid.id, { amountCents: 200 }).expect(409);
+      expect(other.body.code).toBe('REFUND_PENDING');
+      expect(sentTo(fake, p)).toHaveLength(1);
+      now.status = 'COMPLETED';
+      await check.run();
+    } finally {
+      fake.restore();
+    }
+    await settle(paid.id);
+    expect(await statuses(paid.id)).toEqual(['completed', 'completed']);
+  });
+
+  it('an order whose whole refund is on its way is not shipped, and its slip says not to pack it', async () => {
+    const [p] = PROVIDERS;
+    await freshStock();
+    const paid = await buy([p.item], p.provider);
+    const now = { status: 'PENDING' };
+    const fake = accepting(p, now);
+    try {
+      await refund(paid.id).expect(409);
+      const res = await http
+        .post(`/admin/orders/${paid.id}/ship`)
+        .set('Authorization', staff.auth)
+        .send({ trackingNumber: 'CP-NO' })
+        .expect(409);
+      expect(res.body.error).toContain('being refunded in full');
+      const slip = await http
+        .get(`/admin/orders/${paid.id}/packing-slip`)
+        .set('Authorization', staff.auth)
+        .expect(200);
+      expect(slip.text).toContain('Refund in progress: do not pack or hand over.');
+      now.status = 'COMPLETED';
+      await check.run();
+    } finally {
+      fake.restore();
+    }
+  });
+
+  it('a pickup order whose whole refund is on its way is not marked ready or handed over', async () => {
+    const [p] = PROVIDERS;
+    await freshStock();
+    const paid = await buy([p.item], p.provider);
+    await pglite.query("update public.orders set delivery_method = 'pickup' where id = $1", [
+      paid.id,
+    ]);
+    const now = { status: 'PENDING' };
+    const fake = accepting(p, now);
+    try {
+      await refund(paid.id).expect(409);
+      for (const step of ['pickup-ready', 'picked-up']) {
+        const res = await http
+          .post(`/admin/orders/${paid.id}/${step}`)
+          .set('Authorization', staff.auth)
+          .expect(409);
+        expect(res.body.error).toContain('being refunded in full');
+      }
+      expect((await order(paid.id)).status).toBe('paid');
+      now.status = 'COMPLETED';
+      await check.run();
+    } finally {
+      fake.restore();
+    }
+  });
+
+  it('tells staff the shop follows it by itself while the refund check is on', async () => {
+    const [p] = PROVIDERS;
+    await freshStock();
+    const paid = await buy([p.item], p.provider);
+    const now = { status: 'PENDING' };
+    const fake = accepting(p, now);
+    delete process.env.REFUND_CHECK_INTERVAL_MINUTES; // on by default
+    try {
+      const res = await refund(paid.id).expect(409);
+      expect(res.body.error).toContain('The shop keeps asking Square');
+      expect((await order(paid.id)).refund_pending.refund_check_on).toBe(true);
+      now.status = 'COMPLETED';
+      await check.run();
+    } finally {
+      process.env.REFUND_CHECK_INTERVAL_MINUTES = '0';
+      fake.restore();
+    }
   });
 });

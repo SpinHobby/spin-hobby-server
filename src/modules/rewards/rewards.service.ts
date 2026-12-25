@@ -305,7 +305,12 @@ export class RewardsService {
   }
 
   /** Takes back the refunded share of what an order earned. The balance may go below zero if those points were already spent. */
-  async takeBackForRefund(orderId: number, refundedCents: number, adminId: string, tx: Queryable) {
+  async takeBackForRefund(
+    orderId: number,
+    refundedCents: number,
+    adminId: string | null,
+    tx: Queryable,
+  ) {
     const order = await this.db.one<Pick<OrderRow, 'user_id' | 'total_cents'>>(
       'select user_id, total_cents from public.orders where id = $1',
       [orderId],

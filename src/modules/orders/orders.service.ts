@@ -206,9 +206,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       // Shoppers competing for the same variations queue up here. Locks are taken in sorted order so two
       // carts can never deadlock, and are released when this transaction commits.
       const variationIds = input.items.map((i) => i.variationId).sort();
-      for (const id of variationIds) {
-        await this.db.exec('select pg_advisory_xact_lock(hashtext($1))', [`stock:${id}`], tx);
-      }
+      await this.lockStock(variationIds, tx);
       // Checkouts using the same code queue up too (after the stock locks, always in this order), so two can't both take its last use.
       const code = input.discountCode?.trim() ? normalizeCode(input.discountCode) : null;
       if (code)
@@ -404,21 +402,30 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     throw new AppError(SOLD_OUT_MESSAGE, 409, 'ORDER_EXPIRED');
   }
 
+  /** Makes checkouts and charges for the same variations take turns until `tx` ends. `variationIds` are sorted: see createFromQuote. */
+  private async lockStock(variationIds: string[], tx: Queryable) {
+    for (const id of variationIds)
+      await this.db.exec('select pg_advisory_xact_lock(hashtext($1))', [`stock:${id}`], tx);
+  }
+
   /** The first stock-tracked variation the order no longer fits (the snapshot minus everyone else's holds), or null. */
-  private async shortItem(orderId: number): Promise<string | null> {
+  private async shortItem(orderId: number, tx?: Queryable): Promise<string | null> {
     const items = await this.db.many<Pick<OrderItemRow, 'square_variation_id'> & { qty: number }>(
       'select square_variation_id, sum(quantity)::int as qty from public.order_items where order_id = $1 and not is_preorder group by 1',
       [orderId],
+      tx,
     );
     if (!items.length) return null;
     const ids = items.map((i) => i.square_variation_id);
-    const [held, stock] = await Promise.all([
-      this.quotes.held(ids, undefined, orderId),
-      this.db.many<Pick<InventorySnapshotRow, 'square_variation_id' | 'quantity'>>(
-        'select square_variation_id, quantity from public.inventory_snapshots where square_variation_id = any($1::text[])',
-        [ids],
-      ),
-    ]);
+    // one after the other: inside a transaction both use its one connection
+    const held = await this.quotes.held(ids, tx, orderId);
+    const stock = await this.db.many<
+      Pick<InventorySnapshotRow, 'square_variation_id' | 'quantity'>
+    >(
+      'select square_variation_id, quantity from public.inventory_snapshots where square_variation_id = any($1::text[])',
+      [ids],
+      tx,
+    );
     const quantity = new Map(stock.map((s) => [s.square_variation_id, s.quantity]));
     for (const item of items) {
       const left = quantity.get(item.square_variation_id);
@@ -431,7 +438,9 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Call right before asking a provider for money. Atomically: checks the order is still pending (a newer checkout may have replaced
-   * it a moment ago), claims a use of its discount code (refusing, and cancelling the order, when the code is used up or this customer
+   * it a moment ago) and, on its first charge, that its units are still there (the check in assertCapturable was a moment ago, and
+   * another buyer's charge may have started since; a retry is assertCapturable's to judge, which asks the provider first), claims a
+   * use of its discount code (refusing, and cancelling the order, when the code is used up or this customer
    * has used a once-per-customer one on another order, so nobody is charged a price that no longer holds), and marks the charge as
    * started so no new checkout cancels it while money may move.
    * Returns the attempt's capture_started_at (for noteAnsweredFailure), and whether an earlier one had no definite answer (`again`: the
@@ -439,6 +448,13 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
    */
   async beginCapture(orderId: number): Promise<{ startedAt: string; again: boolean }> {
     const outcome = await this.db.transaction(async (tx) => {
+      // before the order's row, as in createFromQuote, so the two never wait for each other
+      const items = await this.db.many<Pick<OrderItemRow, 'square_variation_id'>>(
+        'select distinct square_variation_id from public.order_items where order_id = $1',
+        [orderId],
+        tx,
+      );
+      await this.lockStock(items.map((i) => i.square_variation_id).sort(), tx);
       const order = await this.db.one<
         Pick<
           OrderRow,
@@ -453,6 +469,13 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       if (order.status === 'cancelled') return new AppError(EXPIRED_MESSAGE, 409, 'ORDER_EXPIRED');
       if (order.status !== 'pending')
         return new AppError('This order can no longer be captured.', 409);
+      const short = order.provider_metadata?.capture_started_at
+        ? null
+        : await this.shortItem(orderId, tx);
+      if (short) {
+        await this.cancelPending(tx, [orderId], 'sold_out', { variation_id: short });
+        return new AppError(SOLD_OUT_MESSAGE, 409, 'ORDER_EXPIRED');
+      }
       let claimed = order.provider_metadata?.code_claimed === true;
       if (order.discount_code && !claimed) {
         // locked, so two orders of one customer can't both pass the once-per-customer check
