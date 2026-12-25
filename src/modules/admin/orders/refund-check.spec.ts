@@ -8,10 +8,11 @@ afterEach(() => {
 
 describe('RefundCheckService timer', () => {
   it.each([
-    [undefined, 0],
+    [undefined, 2],
+    ['', 2],
     ['0', 0],
     ['often', 0],
-    ['5', 2],
+    ['1', 10],
   ])(
     'with REFUND_CHECK_INTERVAL_MINUTES=%s it runs %i times in 10 minutes',
     async (value, times) => {

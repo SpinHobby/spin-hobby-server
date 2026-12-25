@@ -1,16 +1,25 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { AppError, errorText } from '../../../common/errors.js';
 import { refundCheckIntervalMinutes } from '../../../config/payments.config.js';
+import { paypalClientId, paypalClientSecret } from '../../../config/paypal.config.js';
+import { squareAccessToken } from '../../../config/square.config.js';
 import { Db } from '../../../database/db.service.js';
 import { OrderRefundsService } from './order-refunds.service.js';
 
+/** The providers that can be asked: those with keys here. */
+const askable = () => [
+  ...(squareAccessToken() ? ['square'] : []),
+  ...(paypalClientId() && paypalClientSecret() ? ['paypal'] : []),
+];
+
 /**
- * Refunds the provider accepted but had not finished ('refund_pending' events, OrderRefundsService), those never asked about first,
- * then the longest since they were last asked, so slow ones never crowd out newer ones. Taking them notes the time.
+ * Refunds these providers ($1) accepted but had not finished ('refund_pending' events, OrderRefundsService), those never asked
+ * about first, then the longest since they were last asked, so slow ones never crowd out newer ones. Taking them notes the time.
  */
 const TAKE_DUE = `with due as (
     select e.id as event_id, r.id
       from public.order_refunds r
+      join public.orders o on o.id = r.order_id and o.provider::text = any($1::text[])
       join public.order_events e on e.order_id = r.order_id and e.event_type = 'refund_pending'
        and (e.data ->> 'refund')::int = r.seq
      where r.status = 'pending'
@@ -27,8 +36,9 @@ export interface RefundCheckSummary {
 }
 
 /**
- * Follows accepted refunds to their end: every REFUND_CHECK_INTERVAL_MINUTES (off unless set) the provider is asked again about each
- * one still on its way. It only looks refunds up, it never asks for one. Safe to run twice at once: a refund is settled only once.
+ * Follows accepted refunds to their end: every REFUND_CHECK_INTERVAL_MINUTES the provider is asked again about each one still on
+ * its way (nothing is asked of a provider with no keys). It only looks refunds up, it never asks for one. Safe to run
+ * twice at once: a refund is settled only once.
  */
 @Injectable()
 export class RefundCheckService implements OnModuleInit, OnModuleDestroy {
@@ -68,7 +78,7 @@ export class RefundCheckService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async pass(): Promise<RefundCheckSummary> {
-    const due = await this.db.many<{ id: number }>(TAKE_DUE);
+    const due = await this.db.many<{ id: number }>(TAKE_DUE, [askable()]);
     const summary: RefundCheckSummary = { checked: due.length, completed: 0, failed: 0 };
     for (const { id } of due) {
       try {

@@ -303,7 +303,7 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   `refund_pending` event holds the provider's id for it, staff read `REFUND_PENDING`, and the buyer is not emailed, no unit
   goes back on sale and the order can't be shipped or handed over when the refund covers all that is left (its label is
   "Refund pending", `refundingRest` in `admin/orders/order-stage.ts`). It is then looked up, never sent again, by the next
-  request for the order and, when `REFUND_CHECK_INTERVAL_MINUTES` is set (off by default), by `RefundCheckService`. One that
+  request for the order and by `RefundCheckService`, every `REFUND_CHECK_INTERVAL_MINUTES` (default 5; 0 = never). One that
   ends FAILED, REJECTED or CANCELLED is marked failed (`refund_failed` event), no longer counts, and can be refunded again;
   when the check found it, the owner and staff get one "Refund did not go through" email.
 - **A refund puts back what the payment took.** A hand-entered unit that was already gone when the payment arrived is
