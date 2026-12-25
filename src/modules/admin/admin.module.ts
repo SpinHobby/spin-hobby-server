@@ -20,6 +20,8 @@ import { AdminModelJobsController } from './model-jobs/admin-model-jobs.controll
 import { GleamshelfModelJobsController } from './model-jobs/gleamshelf-model-jobs.controller.js';
 import { ModelJobsService } from './model-jobs/model-jobs.service.js';
 import { ModelFiles } from './model-jobs/model-files.js';
+import { GleamshelfFacePointsController } from './products/gleamshelf-face-points.controller.js';
+import { FacePointsService } from './products/face-points.service.js';
 import { Module } from '@nestjs/common';
 import { GoogleDriveModule } from '../../integrations/google-drive/google-drive.module.js';
 import { AdminAccountsController } from './accounts/admin-accounts.controller.js';
@@ -78,6 +80,7 @@ import { AdminOrdersController } from './orders/admin-orders.controller.js';
 import { AdminOrdersService } from './orders/admin-orders.service.js';
 import { OrdersExportService } from './orders/orders-export.service.js';
 import { OrderRefundsService } from './orders/order-refunds.service.js';
+import { RefundCheckService } from './orders/refund-check.service.js';
 import { OrdersModule } from '../orders/orders.module.js';
 import { AdminPickupController } from './orders/admin-pickup.controller.js';
 import { AdminPickupService } from './orders/admin-pickup.service.js';
@@ -166,6 +169,7 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     GleamshelfController,
     AdminModelJobsController,
     GleamshelfModelJobsController,
+    GleamshelfFacePointsController,
     ProductListsController,
     ReceiptsController,
     ReceiptReaderController,
@@ -197,6 +201,7 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     ChannelPhotosService,
     PhotoFramesService,
     PhotoFocusService,
+    FacePointsService,
     CatalogHealthService,
     CharacterHealthService,
     AdminRequestsService,
@@ -207,6 +212,7 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     AdminOrdersService,
     OrdersExportService,
     OrderRefundsService,
+    RefundCheckService,
     AdminPickupService,
     ShippingLabelsService,
     AdminShippingService,

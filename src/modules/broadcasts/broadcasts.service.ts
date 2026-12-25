@@ -78,8 +78,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /**
  * "Send news": an email the owner writes to the shop's confirmed email list. Off unless EMAIL_BROADCASTS is on and the shop's mailing
  * address is set. The owner first sends it to themselves, then confirms the number of people; from then on the people waiting are rows
- * in broadcast_recipients, sent a few at a time as Resend's limit for news allows. Never through the shared email queue: each address
- * is checked against the list again at the moment its email goes. Each email is claimed before it is sent and never sent again
+ * in broadcast_recipients, sent a few at a time as their share of Resend's limits allows. Never through the shared email queue: each
+ * address is checked against the list again at the moment its email goes. Each email is claimed before it is sent and never sent again
  * whatever happens next, so a crash or two servers during a deploy can cost someone an email but never send it twice.
  */
 @Injectable()
@@ -102,14 +102,14 @@ export class BroadcastsService {
     return null;
   }
 
-  /** Every broadcast (newest first), how many people one would go to now, and how many emails still fit in Resend's limits today. */
+  /** Every broadcast (newest first), how many people one would go to now, and how many emails to the list still fit today. */
   async overview() {
     const rows = await this.db.many<BroadcastRow & Tally>(
       `select b.*, ${TALLY} from public.broadcasts b
          left join public.broadcast_recipients r on r.broadcast_id = b.id
         group by b.id order by b.created_at desc limit 200`,
     );
-    const room = this.email.limited ? await this.quota.room('news') : Infinity;
+    const room = await this.room();
     return {
       off: this.off(),
       ...(await this.list.reach()),
@@ -117,6 +117,11 @@ export class BroadcastsService {
       roomNow: Number.isFinite(room) ? room : null,
       broadcasts: rows.map(view),
     };
+  }
+
+  /** How many more emails to the list may go out right now (Infinity when there are no limits). */
+  private async room() {
+    return this.email.limited ? this.quota.broadcastRoom() : Infinity;
   }
 
   async create(adminId: string, input: SaveBroadcastDto) {
@@ -275,7 +280,7 @@ export class BroadcastsService {
     return ['email,status,sent_at,detail', ...lines].join('\r\n') + '\r\n';
   }
 
-  /** Sends what is waiting, oldest broadcast first, while there is room for news. Returns how many went out. */
+  /** Sends what is waiting, oldest broadcast first, while there is room for it. Returns how many went out. */
   async sendDue({ paceMs = PACE_MS } = {}) {
     if (this.sending || this.off()) return 0;
     this.sending = true;
@@ -294,7 +299,7 @@ export class BroadcastsService {
     let sent = 0;
     let failures = 0;
     for (let i = 0; i < PER_ROUND; i++) {
-      if (await this.email.willQueue('news')) break;
+      if ((await this.room()) <= 0) break;
       const claim = await this.claim();
       if (!claim) break;
       const stopToken = await this.list.stopTokenOf(claim.email);

@@ -11,12 +11,16 @@ import {
   SquareRequestError,
 } from '../../../integrations/square/square-http.client.js';
 import { isManualId } from '../../catalog/manual-id.js';
+import { OrderAlertsService } from '../../orders/order-alerts.service.js';
 import { OrdersService } from '../../orders/orders.service.js';
 import { AWAITING_DECISION } from '../../orders/paid-after-cancel.js';
 import { LOCK_STOCK_OF, MOVE_TO_WAITING, MOVED_FROM, UNITS_OF } from '../../orders/short-stock.js';
 import { STUCK_AFTER_MINUTES } from '../../orders/unsure-charge.js';
 import { formatShopTime } from '../../../common/shop-time.js';
+import type { ExternalJson } from '../../../common/external-json.js';
+import { refundCheckIntervalMinutes } from '../../../config/payments.config.js';
 import { RewardsService } from '../../rewards/rewards.service.js';
+import { squareRefusedForCertain, UNSETTLED_STATUSES } from '../../payments/square-answers.js';
 import { testPaymentsActive } from '../../payments/test-payments.js';
 import { SAMPLE_PREFIX } from '../../sample/catalog.js';
 import { AdminLog } from '../admin-log.service.js';
@@ -55,6 +59,10 @@ export const STAGE_FACTS_AS_JSON = `exists (select 1 from public.order_events e 
 /** The order's refunds, oldest first. */
 const REFUNDS_OF = `select id, seq, amount_cents, status, restock, cancel, request_key
   from public.order_refunds where order_id = $1 order by seq`;
+
+/** The provider's own id of refund $2 of order $1, once it accepted that refund without finishing it (recordAccepted). */
+const ACCEPTED_AS = `select data ->> 'provider_refund_id' as id from public.order_events
+  where order_id = $1 and event_type = 'refund_pending' and (data ->> 'refund')::int = $2 limit 1`;
 
 /** Order $1's hand-entered units that go back on sale: what its payment took, less what MOVE_TO_WAITING gave to waiting orders. */
 const SHOP_UNITS_BACK = `select it.square_variation_id, ${UNITS_OF('$1')} as qty
@@ -147,6 +155,18 @@ interface Request {
   cancel: boolean;
 }
 
+/** Where a refund the provider answered about stands: the money went back, it is still on its way, or it ended without going back. */
+export type RefundProgress = 'completed' | 'waiting' | 'failed';
+/** Square's FAILED and REJECTED, PayPal's FAILED and CANCELLED. */
+const ENDED_UNPAID = new Set(['FAILED', 'REJECTED', 'CANCELLED']);
+/** Only a plain COMPLETED is a finished refund: a status this code does not know waits, and is asked about again. */
+const progressOf = (refund: ExternalJson): RefundProgress =>
+  refund?.status === 'COMPLETED'
+    ? 'completed'
+    : ENDED_UNPAID.has(String(refund?.status))
+      ? 'failed'
+      : 'waiting';
+
 const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const hasShipped = (order: Pick<OrderRow, 'status' | 'shipped_at'>) =>
   order.status === 'shipped' || !!order.shipped_at;
@@ -155,21 +175,60 @@ const counted = (refunds: RefundRow[]) =>
   refunds.filter((r) => r.status !== 'failed').reduce((sum, r) => sum + r.amount_cents, 0);
 
 /**
- * The provider said no for certain (a 4xx answer other than a timeout or rate limit), or was never asked (no keys: our client's own
- * 503), so no money moved and the refund can be let go. Anything else (a network error, a 5xx) leaves the outcome unknown, so the
- * refund stays pending and counts against what is left.
+ * The provider said no for certain (a final 4xx, by the rule charges go by: square-answers.ts), or was never asked (no keys: our
+ * client's own 503), so no money moved and the refund can be let go. Anything else (a network error, a 5xx, a conflict with a request
+ * still running) leaves the outcome unknown, so the refund stays pending and counts against what is left.
  */
 const definitelyRefused = (error: unknown) => {
-  if (error instanceof AppError && !(error instanceof SquareRequestError) && error.status === 503)
-    return true;
-  const status =
-    error instanceof SquareRequestError
-      ? error.httpStatus
-      : error instanceof AppError
-        ? Number(error.extra?.providerStatus)
-        : NaN;
-  return status >= 400 && status < 500 && status !== 408 && status !== 429;
+  if (error instanceof SquareRequestError) return squareRefusedForCertain(error);
+  if (!(error instanceof AppError)) return false;
+  if (error.status === 503) return true;
+  const status = Number(error.extra?.providerStatus);
+  return status >= 400 && status < 500 && !UNSETTLED_STATUSES.has(status);
 };
+
+/**
+ * Answers given before the request itself is read: our keys were turned down (401, 403) or are missing (our client's own 503). They say
+ * nothing about an earlier try of the same refund.
+ */
+const notEvenRead = (error: unknown) => {
+  if (error instanceof SquareRequestError) return [401, 403].includes(error.httpStatus);
+  if (!(error instanceof AppError)) return false;
+  return error.status === 503 || [401, 403].includes(Number(error.extra?.providerStatus));
+};
+
+const providerOf = (order: Pick<OrderRow, 'provider'>) =>
+  order.provider === 'paypal' ? 'PayPal' : 'Square';
+
+/** What staff are told when a refund's outcome is unknown: the same dialog's button repeats this refund, never a new one. */
+const unconfirmed = (order: Pick<OrderRow, 'provider'>, refund: RefundRow, error?: unknown) => {
+  const provider = providerOf(order);
+  return new AppError(
+    `${provider} has not confirmed the ${money(refund.amount_cents)} refund on this order, so it is not known yet whether the money went back. Don't start another refund, here or in ${provider}. Leave this window open and press its button again in a few minutes: that asks ${provider} about this same refund. If it still isn't confirmed, look the order up in ${provider}.`,
+    error instanceof AppError ? error.status : 502,
+    'REFUND_UNCONFIRMED',
+  );
+};
+
+/** What staff are told when the provider accepted a refund but has not finished it: who follows it from here. */
+const stillOnItsWay = (order: Pick<OrderRow, 'provider'>, refund: RefundRow) => {
+  const provider = providerOf(order);
+  const next = refundCheckIntervalMinutes()
+    ? `The shop keeps asking ${provider} and finishes this refund by itself, so you can close this window. If it does not go through, the owner and staff are emailed.`
+    : `Leave this window open and press its button again in a few minutes: that asks ${provider} about this same refund.`;
+  return new AppError(
+    `${provider} has accepted the ${money(refund.amount_cents)} refund on this order but has not finished it yet. Until it has, the buyer is not emailed and no items go back on sale. Don't start another refund, here or in ${provider}. ${next}`,
+    409,
+    'REFUND_PENDING',
+  );
+};
+/** What staff are told when the provider ended a refund it had accepted: it no longer counts, so they can start a new one. */
+const notRefunded = (order: Pick<OrderRow, 'provider'>, refund: RefundRow) =>
+  new AppError(
+    `${providerOf(order)} did not complete the ${money(refund.amount_cents)} refund on this order. Nothing was refunded by it, and the buyer was not emailed. Close this window and start the refund again.`,
+    409,
+    'REFUND_FAILED',
+  );
 
 /**
  * Refunds (whole or partial) and cancels, so that the money adds up and a one-of-a-kind item goes back on sale.
@@ -177,6 +236,10 @@ const definitelyRefused = (error: unknown) => {
  * Each refund is a row in order_refunds, reserved (pending) with the order locked before the provider is asked, so the amount left
  * is always the total minus what was really refunded, two presses can't both take the same remainder, and the provider's idempotency
  * key comes from the refund's own number. A request repeated with the same `requestKey` returns the first one's result.
+ *
+ * A refund the provider accepted but has not finished stays pending too, with a 'refund_pending' event holding the provider's id for
+ * it. From then on it is looked up, never sent again, by the next request for the order and by RefundCheckService. Only once it is
+ * completed is it recorded, the buyer emailed and the stock put back; one that ends unpaid is marked failed ('refund_failed').
  *
  * Restocking happens at most once per order (orders.restocked_at) and mirrors what a paid web order took: hand-entered products get
  * back the units it really took from our own stock (none for a unit already gone when the payment arrived, and none that another paid
@@ -198,6 +261,7 @@ export class OrderRefundsService {
     private readonly squareCatalog: SquareCatalogClient,
     private readonly rewards: RewardsService,
     private readonly orders: OrdersService,
+    private readonly alerts: OrderAlertsService,
   ) {}
 
   /** Refunds `amountCents`, or everything that is left; see RefundOrderDto for the restock default. */
@@ -273,14 +337,23 @@ export class OrderRefundsService {
   }
 
   private async run(adminId: string, orderId: number, request: Request): Promise<RefundResult> {
-    const { order, refund, replay, earlier } = await this.reserve(adminId, orderId, request);
-    if (!replay) await this.ask(order, refund);
-    const { first, refundedCents } = await this.complete(adminId, order, refund);
-    const { restocked, restockError } = refund.restock
-      ? await this.putBack(adminId, order)
-      : { restocked: await this.isRestocked(order.id), restockError: undefined };
-    // the buyer hears about every refund once, an earlier one finished by this request included
-    const customerEmailed = first ? await this.emailBuyer(order, refund, refundedCents) : false;
+    const { order, refund, replay, earlier, repeated } = await this.reserve(
+      adminId,
+      orderId,
+      request,
+    );
+    const progress = replay ? 'completed' : await this.ask(order, refund, repeated);
+    if (progress === 'waiting') throw stillOnItsWay(order, refund);
+    if (progress === 'failed') {
+      await this.fail(adminId, order, refund);
+      throw notRefunded(order, refund);
+    }
+    // an earlier refund finished by this request is recorded, restocked and emailed like any other
+    const { first, refundedCents, restocked, restockError, customerEmailed } = await this.finish(
+      adminId,
+      order,
+      refund,
+    );
     if (earlier)
       throw new AppError(
         `An earlier refund of ${money(refund.amount_cents)} on this order had not been confirmed; it has now gone through. Check what is left before refunding again.`,
@@ -303,6 +376,39 @@ export class OrderRefundsService {
   }
 
   /**
+   * Asks the provider again about a refund it accepted earlier, and records how it ended (RefundCheckService): completed like one that
+   * was answered at once, or failed, with an email to the owner and staff. In the name of whoever asked for the refund. Null when it
+   * has been settled meanwhile.
+   */
+  async followUp(refundId: number): Promise<RefundProgress | null> {
+    const refund = await this.db.one<RefundRow & { order_id: number; actor_id: string | null }>(
+      "select * from public.order_refunds where id = $1 and status = 'pending'",
+      [refundId],
+    );
+    if (!refund) return null;
+    const order = (await this.db.one<Order>('select * from public.orders where id = $1', [
+      refund.order_id,
+    ]))!;
+    const progress = await this.ask(order, refund, true);
+    if (progress === 'completed') await this.finish(refund.actor_id, order, refund);
+    if (progress === 'failed') {
+      await this.fail(refund.actor_id, order, refund, { alert: true });
+      await this.alerts.notifyPending();
+    }
+    return progress;
+  }
+
+  /** Records a completed refund, puts the items back on sale when it asked for that, and emails the buyer the first time. */
+  private async finish(actorId: string | null, order: Order, refund: RefundRow) {
+    const { first, refundedCents } = await this.complete(actorId, order, refund);
+    const { restocked, restockError } = refund.restock
+      ? await this.putBack(actorId, order)
+      : { restocked: await this.isRestocked(order.id), restockError: undefined };
+    const customerEmailed = first ? await this.emailBuyer(order, refund, refundedCents) : false;
+    return { first, refundedCents, restocked, restockError, customerEmailed };
+  }
+
+  /**
    * With the order locked: finds the refund this request repeats, or an earlier one whose outcome is still unknown (finished first,
    * with its own key), or checks the request and reserves a new refund for it.
    */
@@ -320,7 +426,14 @@ export class OrderRefundsService {
         : undefined;
       if (same?.status === 'failed')
         throw new AppError('The payment provider refused this refund. Nothing was refunded.', 409);
-      if (same) return { order, refund: same, replay: same.status === 'completed', earlier: false };
+      if (same)
+        return {
+          order,
+          refund: same,
+          replay: same.status === 'completed',
+          earlier: false,
+          repeated: true,
+        };
       const pending = refunds.find((r) => r.status === 'pending');
       if (pending) {
         // the same press sent twice without a key (a double click) is this refund; anything else is told about it afterwards
@@ -329,7 +442,7 @@ export class OrderRefundsService {
           !pending.request_key &&
           pending.cancel === request.cancel &&
           (request.amountCents === undefined || request.amountCents === pending.amount_cents);
-        return { order, refund: pending, replay: false, earlier: !repeat };
+        return { order, refund: pending, replay: false, earlier: !repeat, repeated: true };
       }
 
       if (request.cancel && hasShipped(order))
@@ -373,42 +486,107 @@ export class OrderRefundsService {
         ],
         tx,
       );
-      return { order, refund: refund!, replay: false, earlier: false };
+      return { order, refund: refund!, replay: false, earlier: false, repeated: false };
     });
   }
 
   /**
-   * Asks the provider that took the payment. One key per refund, spin-hobby-refund-{order}-n{seq}: asking again (a retry, a double
-   * press) returns the provider's first answer, never a second refund. A definite "no" lets the reserved refund go; an unknown
-   * outcome keeps it pending, to be finished by the next request for this order.
+   * Asks the provider that took the payment, and says where the refund stands. One key per refund, spin-hobby-refund-{order}-n{seq}:
+   * asking again (a retry, a double press) returns the provider's first answer, never a second refund. One it accepted without
+   * finishing is looked up instead, since that first answer never changes. A definite "no" lets the reserved refund go; an unknown
+   * outcome, a failed lookup always included, keeps it pending, and staff are told so (REFUND_UNCONFIRMED). So does a `repeated` try
+   * (the refund was already pending) that the provider turned away unread: the first try's outcome is still unknown.
    */
-  private async ask(order: Order, refund: RefundRow) {
+  private async ask(order: Order, refund: RefundRow, repeated: boolean): Promise<RefundProgress> {
     // a test payment on a local copy with no payment keys (PaymentsService.captureTest) moved no money, so its refund moves none either
     if (order.provider_payment_id === `test-${order.id}` && testPaymentsActive(order.provider))
-      return;
-    const key = `spin-hobby-refund-${order.id}-n${refund.seq}`;
+      return 'completed';
+    const accepted = await this.db.one<{ id: string }>(ACCEPTED_AS, [order.id, refund.seq]);
+    let answer: ExternalJson;
     try {
-      if (order.provider === 'paypal') {
-        await this.paypal.refund(order.provider_payment_id!, refund.amount_cents, key);
-      } else {
-        await this.square.request(
-          '/v2/refunds',
-          {
-            idempotency_key: key,
-            payment_id: order.provider_payment_id,
-            amount_money: { amount: refund.amount_cents, currency: 'CAD' },
-          },
-          key,
-        );
-      }
+      answer = accepted ? await this.lookUp(order, accepted.id) : await this.request(order, refund);
     } catch (error) {
-      if (definitelyRefused(error))
-        await this.db.exec(
-          "update public.order_refunds set status = 'failed' where id = $1 and status = 'pending'",
-          [refund.id],
+      if (accepted || !definitelyRefused(error) || (repeated && notEvenRead(error))) {
+        this.logger.warn(
+          `Refund ${refund.seq} of order #${order.id} is not confirmed: ${errorText(error)}`,
         );
+        throw unconfirmed(order, refund, error);
+      }
+      await this.db.exec(
+        "update public.order_refunds set status = 'failed' where id = $1 and status = 'pending'",
+        [refund.id],
+      );
       throw error;
     }
+    const progress = progressOf(answer);
+    if (progress === 'waiting' && !accepted) {
+      // an answer that names no refund (not the provider's own, say) can't be followed, so its outcome is unknown
+      if (!answer?.id) throw unconfirmed(order, refund);
+      await this.recordAccepted(order, refund, String(answer.id));
+    }
+    return progress;
+  }
+
+  /** Sends the refund to the provider and returns the provider's refund. */
+  private async request(order: Order, refund: RefundRow): Promise<ExternalJson> {
+    const key = `spin-hobby-refund-${order.id}-n${refund.seq}`;
+    if (order.provider === 'paypal')
+      return this.paypal.refund(order.provider_payment_id!, refund.amount_cents, key);
+    const answer = await this.square.request(
+      '/v2/refunds',
+      {
+        idempotency_key: key,
+        payment_id: order.provider_payment_id,
+        amount_money: { amount: refund.amount_cents, currency: 'CAD' },
+      },
+      key,
+    );
+    return answer.refund;
+  }
+
+  /** The provider's refund as it is now. */
+  private async lookUp(order: Order, providerRefundId: string): Promise<ExternalJson> {
+    if (order.provider === 'paypal') return this.paypal.getRefund(providerRefundId);
+    return (await this.square.get(`/v2/refunds/${encodeURIComponent(providerRefundId)}`)).refund;
+  }
+
+  /** Notes once, in the order's history, that the provider accepted the refund and under which id it is followed. */
+  private recordAccepted(order: Order, refund: RefundRow, providerRefundId: string) {
+    return this.db.transaction(async (tx) => {
+      await this.db.exec('select 1 from public.orders where id = $1 for update', [order.id], tx);
+      if (await this.db.one(ACCEPTED_AS, [order.id, refund.seq], tx)) return;
+      await this.event(tx, order.id, null, 'refund_pending', {
+        amount_cents: refund.amount_cents,
+        refund: refund.seq,
+        provider_refund_id: providerRefundId,
+      });
+    });
+  }
+
+  /**
+   * The provider ended the refund without paying anything back: it no longer counts, so staff can refund again. With `alert` (nobody
+   * is there to read the answer) the event is also a money alert to the owner and staff (OrderAlertsService).
+   */
+  private fail(
+    actorId: string | null,
+    order: Order,
+    refund: RefundRow,
+    { alert = false }: { alert?: boolean } = {},
+  ) {
+    return this.db.transaction(async (tx) => {
+      await this.db.exec('select 1 from public.orders where id = $1 for update', [order.id], tx);
+      const first = await this.db.one(
+        "update public.order_refunds set status = 'failed' where id = $1 and status = 'pending' returning id",
+        [refund.id],
+        tx,
+      );
+      if (first)
+        await this.event(tx, order.id, actorId, 'refund_failed', {
+          amount_cents: refund.amount_cents,
+          refund: refund.seq,
+          ...(alert ? { delivered: false } : {}),
+        });
+    });
   }
 
   /**
@@ -458,7 +636,7 @@ export class OrderRefundsService {
    * Records the refund once (the first request to complete it; a repeat finds it done), in one transaction with the order's status,
    * history, the admin log and the rewards points the refunded money had earned.
    */
-  private async complete(adminId: string, order: Order, refund: RefundRow) {
+  private async complete(actorId: string | null, order: Order, refund: RefundRow) {
     return this.db.transaction(async (tx) => {
       await this.db.exec('select 1 from public.orders where id = $1 for update', [order.id], tx);
       const first = !!(await this.db.one(
@@ -474,24 +652,26 @@ export class OrderRefundsService {
             [order.id],
             tx,
           );
-        await this.event(tx, order.id, adminId, 'refunded', {
+        await this.event(tx, order.id, actorId, 'refunded', {
           amount_cents: refund.amount_cents,
           refund: refund.seq,
           ...(refund.cancel ? { cancel: true } : {}),
         });
         if (refund.cancel)
-          await this.event(tx, order.id, adminId, 'cancelled', {
+          await this.event(tx, order.id, actorId, 'cancelled', {
             refunded_cents: refund.amount_cents,
           });
-        await this.log.write(
-          adminId,
-          refund.cancel ? 'order.cancelled' : 'order.refunded',
-          String(order.id),
-          { amountCents: refund.amount_cents, restock: refund.restock },
-          tx,
-        );
+        // the admin log names a person; a refund finished later can be of someone whose account is gone
+        if (actorId)
+          await this.log.write(
+            actorId,
+            refund.cancel ? 'order.cancelled' : 'order.refunded',
+            String(order.id),
+            { amountCents: refund.amount_cents, restock: refund.restock },
+            tx,
+          );
         // the refunded share of the rewards points the order earned
-        await this.rewards.takeBackForRefund(order.id, refund.amount_cents, adminId, tx);
+        await this.rewards.takeBackForRefund(order.id, refund.amount_cents, actorId, tx);
       }
       return { first, refundedCents };
     });
@@ -504,7 +684,7 @@ export class OrderRefundsService {
    * failure is recorded as 'restock_failed' and the next try asks Square again with the same keys.
    */
   private async putBack(
-    adminId: string,
+    actorId: string | null,
     order: Order,
   ): Promise<{ restocked: boolean; restockError?: string }> {
     const lines = await this.squareLines(order);
@@ -530,7 +710,7 @@ export class OrderRefundsService {
           await this.db.many<{ variation_id: string }>(RESTOCK_SHOP_ITEMS, [order.id], tx)
         ).map((r) => r.variation_id);
       }
-      const done = !lines.length && (await this.markRestocked(tx, order.id, adminId));
+      const done = !lines.length && (await this.markRestocked(tx, order.id, actorId));
       return { done: !lines.length || done, at, changed };
     });
     inventoryEvents.changed(own.changed);
@@ -538,7 +718,7 @@ export class OrderRefundsService {
 
     const error = await this.restockSquare(order, lines, own.at!);
     if (error) {
-      await this.event(undefined, order.id, adminId, 'restock_failed', {
+      await this.event(undefined, order.id, actorId, 'restock_failed', {
         error,
         own_stock_back: true,
       });
@@ -546,13 +726,13 @@ export class OrderRefundsService {
     }
     await this.db.transaction(async (tx) => {
       await this.db.exec('select 1 from public.orders where id = $1 for update', [order.id], tx);
-      await this.markRestocked(tx, order.id, adminId);
+      await this.markRestocked(tx, order.id, actorId);
     });
     return { restocked: true };
   }
 
   /** Sets orders.restocked_at and records the 'restocked' event, once. */
-  private async markRestocked(tx: Queryable, orderId: number, adminId: string) {
+  private async markRestocked(tx: Queryable, orderId: number, actorId: string | null) {
     const marked = await this.db.one(
       'update public.orders set restocked_at = now() where id = $1 and restocked_at is null returning id',
       [orderId],
@@ -564,7 +744,7 @@ export class OrderRefundsService {
         [orderId],
         tx,
       );
-      await this.event(tx, orderId, adminId, 'restocked', { items });
+      await this.event(tx, orderId, actorId, 'restocked', { items });
     }
     return true;
   }
@@ -647,13 +827,13 @@ export class OrderRefundsService {
   private event(
     tx: Queryable | undefined,
     orderId: number,
-    adminId: string,
+    actorId: string | null,
     type: string,
     data: Record<string, unknown>,
   ) {
     return this.db.exec(
       'insert into public.order_events (order_id, actor_id, event_type, data) values ($1, $2, $3, $4)',
-      [orderId, adminId, type, JSON.stringify(data)],
+      [orderId, actorId, type, JSON.stringify(data)],
       tx,
     );
   }

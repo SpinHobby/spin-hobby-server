@@ -17,19 +17,22 @@ export const CONFIRMS_PER_ADDRESS_PER_DAY = 3;
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /**
- * Who news may go to, for a query over `public.mailing_list m`: confirmed, and never pressed any of the shop's stop links
- * (marketing_stops, which nothing clears, so someone who unsubscribed and joined again still gets none).
+ * Who is on the list, for a query over `public.mailing_list m`: confirmed, and not in marketing_stops since. That table keeps when an
+ * address last said stop, so a yes confirmed after it is a new one. The one rule for who gets news, the owner's counts and the export.
  */
-export const ON_THE_LIST = `m.status = 'confirmed' and not exists (select 1 from public.marketing_stops s where s.email = m.email)`;
+export const ON_THE_LIST = `m.status = 'confirmed' and not exists (
+  select 1 from public.marketing_stops s where s.email = m.email and s.stopped_at >= m.confirmed_at)`;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
 const COLUMNS = `email, first_name, status, source, consent_version, consent_text, requested_at, confirmed_at, stop_token`;
+
+type Status = 'pending' | 'confirmed' | 'unsubscribed';
 
 interface ListRow {
   id: number;
   email: string;
   first_name: string | null;
-  status: 'pending' | 'confirmed' | 'unsubscribed';
+  status: Status;
   stop_token: string;
 }
 
@@ -63,10 +66,10 @@ export class MailingListService {
   }
 
   /**
-   * Asks to join. A new or unsubscribed address becomes `pending` with this consent and gets a confirmation email; a pending one gets
-   * a fresh link (the older link stops working); a confirmed one gets nothing. At most CONFIRMS_PER_ADDRESS_PER_DAY emails per address
-   * and mailingListDailyConfirms() in all. `trap` is the form's hidden field, which only a bot fills in: then nothing happens, with the
-   * same answer.
+   * Asks to join. A new address, or one that left the list (ON_THE_LIST), becomes `pending` with this consent and gets a confirmation
+   * email; a pending one gets a fresh link (the older link stops working); one on the list gets nothing. At most
+   * CONFIRMS_PER_ADDRESS_PER_DAY emails per address and mailingListDailyConfirms() in all. `trap` is the form's hidden field, which
+   * only a bot fills in: then nothing happens, with the same answer.
    */
   async join(input: {
     email: string;
@@ -85,11 +88,11 @@ export class MailingListService {
         'CONSENT_CHANGED',
       );
 
-    const existing = await this.db.one<ListRow>(
-      'select id, email, first_name, status, stop_token from public.mailing_list where email = $1',
+    const member = await this.db.one(
+      `select 1 from public.mailing_list m where m.email = $1 and ${ON_THE_LIST}`,
       [input.email],
     );
-    if (existing?.status === 'confirmed') return;
+    if (member) return;
     if (input.trap) {
       this.logger.log("Email list: the form's hidden field was filled in (a bot); nothing sent.");
       return;
@@ -111,14 +114,14 @@ export class MailingListService {
     const expires = new Date(Date.now() + CONFIRM_DAYS * 86_400_000).toISOString();
     // one row per address: a second ask updates it (and the unique index stops a race from adding another)
     const row = await this.db.one<ListRow>(
-      `insert into public.mailing_list (email, first_name, status, source, consent_version, consent_text, confirm_hash, confirm_expires_at)
+      `insert into public.mailing_list as m (email, first_name, status, source, consent_version, consent_text, confirm_hash, confirm_expires_at)
        values ($1, $2, 'pending', $3, $4, $5, $6, $7)
        on conflict (email) do update set
-         first_name = coalesce(excluded.first_name, mailing_list.first_name),
+         first_name = coalesce(excluded.first_name, m.first_name),
          status = 'pending', source = excluded.source, consent_version = excluded.consent_version,
          consent_text = excluded.consent_text, requested_at = now(), confirm_hash = excluded.confirm_hash,
          confirm_expires_at = excluded.confirm_expires_at, confirmed_at = null
-       where mailing_list.status <> 'confirmed'
+       where not (${ON_THE_LIST})
        returning id, email, first_name, status, stop_token`,
       [
         input.email,
@@ -188,10 +191,18 @@ export class MailingListService {
     return true;
   }
 
-  /** For the owner: how many are confirmed, waiting to confirm and unsubscribed, in all and by where they signed up. */
+  /**
+   * For the owner: how many are confirmed, waiting to confirm and unsubscribed, in all and by where they signed up. Someone confirmed
+   * who used another marketing email's stop link since counts as unsubscribed, so `confirmed` is who news goes to and who is exported.
+   */
   async counts() {
-    const rows = await this.db.many<{ source: string; status: ListRow['status']; n: number }>(
-      'select source, status, count(*)::int as n from public.mailing_list group by source, status order by source',
+    const rows = await this.db.many<{ source: string; status: Status; n: number }>(
+      `select source, status, count(*)::int as n
+         from (
+           select m.source,
+                  case when m.status = 'confirmed' and not (${ON_THE_LIST}) then 'unsubscribed' else m.status end as status
+             from public.mailing_list m) listed
+        group by source, status order by source`,
     );
     const empty = () => ({ confirmed: 0, pending: 0, unsubscribed: 0 });
     const total = empty();
@@ -206,12 +217,12 @@ export class MailingListService {
   }
 
   /**
-   * For the owner: confirmed subscribers only, as CSV, each with the record of their consent and their own unsubscribe link (for a
-   * mailing tool that sends on the shop's behalf).
+   * For the owner: the people news may go to (ON_THE_LIST), as CSV, each with the record of their consent and their own
+   * unsubscribe link (for a mailing tool that sends on the shop's behalf).
    */
   async exportCsv() {
     const rows = await this.db.many<Record<string, string | number | Date | null>>(
-      `select ${COLUMNS} from public.mailing_list where status = 'confirmed' order by confirmed_at, id`,
+      `select ${COLUMNS} from public.mailing_list m where ${ON_THE_LIST} order by confirmed_at, id`,
     );
     const header = [
       'email',
@@ -240,7 +251,7 @@ export class MailingListService {
     return [header.join(','), ...lines].join('\r\n') + '\r\n';
   }
 
-  /** How many people news would go to now, and how many confirmed ones it leaves out because they once pressed a stop link. */
+  /** How many people news would go to now, and how many confirmed ones it leaves out because they pressed a stop link since. */
   async reach() {
     const row = await this.db.one<{ recipients: number; stopped: number }>(
       `select count(*) filter (where ${ON_THE_LIST})::int as recipients,

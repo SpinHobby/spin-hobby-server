@@ -69,7 +69,8 @@ const available = async (variationId: string): Promise<number> =>
 const withProviders = async <T>(work: () => Promise<T>): Promise<T> => {
   const mock = mockFetch({
     '/v2/orders': () => ({ order: { id: `SQ-${unique()}` } }),
-    // a Square charge, and a PayPal refund (/v2/payments/captures/.../refund), of which only the HTTP status is read
+    // a PayPal refund (/v2/payments/captures/.../refund), which has to come before the Square charge its address also matches
+    '/v2/payments/captures': () => ({ id: `REF-${unique()}`, status: 'COMPLETED' }),
     '/v2/payments': () => ({ payment: { id: `PAY-${unique()}`, status: 'COMPLETED' } }),
     '/v1/oauth2/token': () => ({ access_token: 'tok' }),
     '/capture': () => ({
