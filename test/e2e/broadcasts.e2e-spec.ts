@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BroadcastsService } from '../../src/modules/broadcasts/broadcasts.service.js';
-import { mockFetch } from '../support/harness.js';
+import { RemindersScheduler } from '../../src/modules/reminders/reminders.scheduler.js';
+import { mockFetch, seedProduct } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
 
 const shop = await startShop();
@@ -216,7 +217,7 @@ describe('Send news: the draft', () => {
 });
 
 describe('Send news: who gets it', () => {
-  it('only confirmed addresses that never pressed a stop link, and only the number confirmed', async () => {
+  it('only confirmed addresses that pressed no stop link since, and only the number confirmed', async () => {
     await member('yes@example.com');
     await member('pending@example.com', 'pending');
     await member('left@example.com', 'unsubscribed');
@@ -273,6 +274,121 @@ describe('Send news: who gets it', () => {
   });
 });
 
+/**
+ * One rule (ON_THE_LIST) decides who gets news, what the owner's screens count and who is in the export. Everything here goes through
+ * the real sign-up, confirmation and stop links.
+ */
+describe('Send news: the latest answer counts', () => {
+  const linkToken = (html: string, path: string) =>
+    new RegExp(`${path}\\?token=([A-Za-z0-9_-]+)`).exec(html)![1];
+  const lastTo = (email: string) => sent().findLast((m) => m.to[0] === email)!;
+
+  const ask = async (email: string) => {
+    const terms = (await http.get('/mailing-list').expect(200)).body;
+    await http
+      .post('/mailing-list')
+      .send({ email, source: 'footer', consentVersion: terms.consent.version })
+      .expect(200);
+  };
+  /** Asks to join and confirms from the inbox; returns the unsubscribe token of the welcome email. */
+  const join = async (email: string) => {
+    await ask(email);
+    const token = linkToken(lastTo(email).html, '/email/confirm');
+    await http.post('/mailing-list/confirm').send({ token }).expect(200);
+    expect(lastTo(email).subject).toBe("You're on the Spin Hobby list");
+    return linkToken(lastTo(email).html, '/mailing-list/stop');
+  };
+  const unsubscribe = (token: string) => http.post(`/mailing-list/stop?token=${token}`).expect(200);
+  /** Presses the stop link of a cart reminder, which speaks of cart reminders only. */
+  const stopCartReminders = async (email: string) => {
+    const { rows } = await pglite.query<{ token: string }>(
+      `insert into public.cart_reminders (email, lines) values ($1, '[]') returning token`,
+      [email],
+    );
+    await http.post(`/reminders/stop?token=${rows[0].token}`).expect(200);
+  };
+
+  const ownerGet = (path: string) =>
+    http.get(`/admin/mailing-list${path}`).set('Authorization', owner.auth).expect(200);
+  const exported = async () =>
+    (await ownerGet('/export')).text
+      .trim()
+      .split('\r\n')
+      .slice(1)
+      .map((line) => /^"([^"]+)"/.exec(line)![1])
+      .sort();
+  /** Sends a broadcast and checks that it, the counts and the export all hold exactly these people. */
+  const expectOnTheList = async (emails: string[]) => {
+    const people = [...emails].sort();
+    expect((await overview()).recipients).toBe(people.length);
+    expect((await ownerGet('')).body.confirmed).toBe(people.length);
+    expect(await exported()).toEqual(people);
+    const before = reached().length;
+    const id = await tested();
+    await boss.post(`/${id}/send`, { recipients: people.length }).expect(200);
+    await round();
+    expect(reached().slice(before).sort()).toEqual(people);
+  };
+  /** The emails of the sign-up itself are not news. */
+  const forgetSignUps = () => mail.calls.splice(0);
+
+  it('unsubscribing, then joining and confirming again: in', async () => {
+    await unsubscribe(await join('back@example.com'));
+    expect(await overview()).toMatchObject({ recipients: 0, stopped: 0 });
+    await ask('back@example.com');
+    expect((await overview()).recipients).toBe(0); // asking is not a yes: only the emailed link is
+    await join('back@example.com');
+    forgetSignUps();
+    expect((await overview()).stopped).toBe(0);
+    await expectOnTheList(['back@example.com']);
+  });
+
+  it('stopping cart reminders, then joining for the first time: in', async () => {
+    await stopCartReminders('cart-first@example.com');
+    await join('cart-first@example.com');
+    forgetSignUps();
+    expect((await overview()).stopped).toBe(0);
+    await expectOnTheList(['cart-first@example.com']);
+  });
+
+  it('confirming, then pressing any stop link: out of the emails, the count and the export', async () => {
+    await join('stays-on@example.com');
+    await join('cart-later@example.com');
+    await unsubscribe(await join('leaves@example.com'));
+    await stopCartReminders('cart-later@example.com');
+    forgetSignUps();
+    expect((await overview()).stopped).toBe(1);
+    const counts = (await ownerGet('')).body;
+    expect(counts).toMatchObject({ confirmed: 1, pending: 0, unsubscribed: 2 });
+    expect(counts.bySource).toEqual([
+      { source: 'footer', confirmed: 1, pending: 0, unsubscribed: 2 },
+    ]);
+    await expectOnTheList(['stays-on@example.com']);
+  });
+
+  it('a stop in the same instant as the confirmation wins', async () => {
+    await member('tie@example.com');
+    await pglite.query(
+      `insert into public.marketing_stops (email, stopped_at)
+       select email, confirmed_at from public.mailing_list where email = 'tie@example.com'`,
+    );
+    expect(await overview()).toMatchObject({ recipients: 0, stopped: 1 });
+    expect(await exported()).toEqual([]);
+  });
+
+  it('someone a later stop took off the list can join again, and stays off until they confirm', async () => {
+    await join('again@example.com');
+    await stopCartReminders('again@example.com');
+    await ask('again@example.com');
+    expect(lastTo('again@example.com').subject).toBe('Confirm your Spin Hobby email sign-up');
+    expect((await overview()).recipients).toBe(0);
+    const token = linkToken(lastTo('again@example.com').html, '/email/confirm');
+    await http.post('/mailing-list/confirm').send({ token }).expect(200);
+    forgetSignUps();
+    await expectOnTheList(['again@example.com']);
+  });
+});
+
 describe('Send news: once each, within the limits', () => {
   it('nobody gets it twice: two presses, two servers at once, more rounds', async () => {
     await members(6);
@@ -314,14 +430,14 @@ describe('Send news: once each, within the limits', () => {
     expect(await one(id)).toMatchObject({ status: 'sent', sent: 1, failed: 1, waiting: 0 });
   });
 
-  it("stops at the news share of Resend's limit and carries on after it resets", async () => {
+  it("stops at its own share of Resend's limit and carries on after it resets", async () => {
     await members(5);
     const id = await tested();
     process.env.RESEND_DAILY_LIMIT = '10';
-    await pglite.query('update public.email_usage set sent = 5');
+    await pglite.query('update public.email_usage set sent = 3');
     expect((await overview()).roomNow).toBe(3);
     await boss.post(`/${id}/send`, { recipients: 5 }).expect(200);
-    expect(await round()).toBe(3); // 8 of 10: the last 2 are for codes and orders
+    expect(await round()).toBe(3); // 6 of 10: the rest is for other news, codes and orders
     expect(await round()).toBe(0);
     expect(await one(id)).toMatchObject({ status: 'sending', sent: 3, waiting: 2 });
     const { rows } = await pglite.query('select 1 from public.email_queue');
@@ -329,6 +445,47 @@ describe('Send news: once each, within the limits', () => {
     await pglite.query('delete from public.email_usage');
     expect(await round()).toBe(2);
     expect(new Set(reached()).size).toBe(5);
+  });
+
+  it('leaves room every day for the emails shoppers asked for about an item', async () => {
+    process.env.RESTOCK_EMAILS = 'on';
+    process.env.FOLLOW_ARRIVALS = 'on';
+    try {
+      await members(20);
+      const id = await tested();
+      process.env.RESEND_DAILY_LIMIT = '10';
+      await pglite.query('delete from public.email_usage');
+      await boss.post(`/${id}/send`, { recipients: 20 }).expect(200);
+      expect(await round()).toBe(6);
+
+      const goods = { category: 'Goods', priceCents: 2000, image: 'https://img/x.jpg' };
+      await seedProduct(pglite, { ...goods, id: 'WAITED1', name: 'Waited For', stock: 3 });
+      await seedProduct(pglite, { ...goods, id: 'ARRIVED1', name: 'New Arrival', stock: 1 });
+      await pglite.query(
+        "update public.product_metadata set manufacturer = 'Newcomer' where square_item_id = 'ARRIVED1'",
+      );
+      // the first round of new arrivals is over
+      await pglite.query(
+        "insert into public.arrivals_seen (square_item_id, seen_at, is_news) values ('PRZ1', now(), false)",
+      );
+      await http
+        .post('/arrival-follows')
+        .send({ email: 'follower@example.com', kind: 'maker', name: 'Newcomer' })
+        .expect(200);
+      await pglite.query(
+        "insert into public.stock_alerts (email, square_variation_id) values ('waiter@example.com', 'WAITED1_V')",
+      );
+      // the limit has reset, and the broadcast's round is the first to run
+      await pglite.query('delete from public.email_usage');
+      expect(await round()).toBe(6);
+      expect(await round()).toBe(0);
+      await app.get(RemindersScheduler).run();
+      expect(reached()).toContain('waiter@example.com');
+      expect(reached()).toContain('follower@example.com');
+    } finally {
+      delete process.env.RESTOCK_EMAILS;
+      delete process.env.FOLLOW_ARRIVALS;
+    }
   });
 
   it('waits for the next round when Resend says it is too much, without losing anyone', async () => {
