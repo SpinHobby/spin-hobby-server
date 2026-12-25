@@ -325,7 +325,7 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
 - **A declined card frees the item.** When Square refuses the card (error category `PAYMENT_METHOD_ERROR`, or a payment
   answered `FAILED`/`CANCELED`), the order is cancelled (`payment_failed`) and its hold and code use are released, so
   the buyer's next Pay press (a new checkout) gets the item. A final refusal of the request itself
-  (`payments/square-answers.ts`) does the same, unless another attempt to charge the order is still unsure. When the
+  (`payments/square-answers.ts`) does the same, only on the order's first attempt, with no newer one started. When the
   outcome is unknown (a timeout, a 5xx), the order and its hold stay: the money may still move.
   PayPal is treated the same way: a definite refusal (a 4xx whose issue is
   `INSTRUMENT_DECLINED`, `TRANSACTION_REFUSED` and the like, captures all `DECLINED`/`FAILED`, or an order PayPal never
