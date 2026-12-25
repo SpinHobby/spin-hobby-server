@@ -34,6 +34,15 @@ describe('EventDto', () => {
     });
   });
 
+  it('tells a confirmed mark that was not sent apart from one switched off', async () => {
+    expect((await body({ name: 'x' })).isConfirmed).toBeUndefined();
+    expect(await body({ name: 'x', isConfirmed: false })).toMatchObject({ isConfirmed: false });
+    expect(await body({ name: 'x', isConfirmed: true })).toMatchObject({ isConfirmed: true });
+    await expect(body({ name: 'x', isConfirmed: 'true' })).rejects.toMatchObject({
+      message: 'isConfirmed must be true or false.',
+    });
+  });
+
   it('needs a name', async () => {
     await expect(body({})).rejects.toMatchObject({ message: 'name is required.' });
   });
