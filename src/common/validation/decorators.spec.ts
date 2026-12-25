@@ -7,6 +7,7 @@ import {
   OptionalText,
   PositiveInt,
   Text,
+  withCode,
 } from './decorators.js';
 import { AppValidationPipe } from './validation.pipe.js';
 
@@ -57,6 +58,23 @@ describe('DTO validation', () => {
   ])('rejects %j with the original message', async (body, message) => {
     await expect(run(body)).rejects.toMatchObject({ message, status: 400 });
     await expect(run(body)).rejects.toBeInstanceOf(AppError);
+  });
+
+  it("carries a rule's code with its refusal, and none for a rule without one", async () => {
+    class CodedDto {
+      @Text('name', 10) name!: string;
+      @EmailAddress(withCode('EMAIL_INVALID')) email!: string;
+    }
+    const refuse = (body: unknown) => pipe.transform(body, { type: 'body', metatype: CodedDto });
+    await expect(refuse({ ...good, email: 'nope' })).rejects.toMatchObject({
+      message: 'Enter a valid email address.',
+      status: 400,
+      code: 'EMAIL_INVALID',
+    });
+    await expect(refuse({ ...good, name: '' })).rejects.toMatchObject({
+      message: 'name is required.',
+      code: undefined,
+    });
   });
 
   it('reports a missing required field by name', async () => {

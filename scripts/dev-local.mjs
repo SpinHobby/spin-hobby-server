@@ -140,6 +140,11 @@ if ((setting('SQUARE_ENV') || setting('SQUARE_ENVIRONMENT')) !== 'sandbox')
     ],
     'Square keys that are not sandbox ones',
   );
+if (setting('EASYPOST_API_KEY') && !setting('EASYPOST_API_KEY').startsWith('EZTK'))
+  blank(
+    ['EASYPOST_API_KEY'],
+    'an EasyPost key that is not a test one: it buys real shipping labels',
+  );
 if (setting('PAYPAL_ENV') === 'live')
   blank(['PAYPAL_CLIENT_ID', 'PAYPAL_CLIENT_SECRET', 'PAYPAL_WEBHOOK_ID'], 'live PayPal keys');
 if (setting('EBAY_ENVIRONMENT') !== 'sandbox')
@@ -219,8 +224,18 @@ const api = spawn(process.execPath, [nestCli, 'start', '--watch'], {
     ALLOWED_ORIGINS: 'http://localhost:5173,http://localhost:4173',
     // checkout completes with a test payment (no money) when no payment keys are set
     DEV_TEST_PAYMENTS: 'true',
+    // the homepage's live counts (buyableCount) are on for local runs; HOME_COUNTS=off in the shell gives the live site's shape
+    HOME_COUNTS: process.env.HOME_COUNTS ?? 'on',
+    // sale events (Admin > Sales) are on for local runs; SALE_EVENTS=off in the shell gives the live site's default
+    SALE_EVENTS: process.env.SALE_EVENTS ?? 'on',
+    // the newer homepage blocks (fresh, under35) are in the layout for local runs; FINDS_BLOCKS=off leaves them out
+    FINDS_BLOCKS: process.env.FINDS_BLOCKS ?? 'on',
     // links and pictures in emails (mascots, icons) point at the local website, which has them before the live site does
     STOREFRONT_URL: setting('DEV_STOREFRONT_URL') || 'http://localhost:3000',
+    // the shop's "New order #N" email goes to the local owner and staff (in Mailpit), not to nobody or to addresses in .env;
+    // ORDER_ALERT_EMAILS in the shell still chooses (off: nobody)
+    ORDER_ALERT_EMAILS:
+      process.env.ORDER_ALERT_EMAILS || 'owner@spinhobby.test,staff@spinhobby.test',
     // every email goes to the local Mailpit inbox, even with a Resend key in .env
     MAIL_TRANSPORT: 'mailpit',
     MAILPIT_URL: mailpitBase,

@@ -24,14 +24,14 @@ import { FollowService } from './follow.service.js';
 import { ReviewRequestService } from './review-request.service.js';
 import { WinBackService } from './win-back.service.js';
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The stop page's button: a link with `confirm=1`, so opening the email's link alone (mail scanners do) stops nothing. */
-const button = (token: string, text: string) =>
+export const button = (token: string, text: string) =>
   `<p><a class="btn" href="?token=${encodeURIComponent(token)}&amp;confirm=1">${escape(text)}</a></p>`;
 
 /** A tiny page on the API for the stop links in emails (works even when the website is down). */
-function page(res: Response, title: string, body: string, status = 200) {
+export function page(res: Response, title: string, body: string, status = 200) {
   const shop = storefrontUrl().replace(/\/$/, '');
   res
     .status(status)

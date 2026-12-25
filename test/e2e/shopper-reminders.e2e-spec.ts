@@ -355,7 +355,9 @@ describe('asking for a review after an order shipped', () => {
         expect(mine[0].html).toContain(`order #${order.id}`);
         expect(mine[0].html).toContain('Hobby Nipper');
         expect(mine[0].html).toContain('Display Stand');
-        expect(mine[0].html).toContain('/product/nip1/hobby-nipper#reviews');
+        expect(mine[0].html).toContain(
+          '/product/nip1/hobby-nipper?utm_source=email&amp;utm_medium=review#reviews',
+        );
         expect(mine[0].html).toContain(`/reviews/stop?token=${order.review_token}`);
         expect(mine[0].html).toContain('PO Box 1, Calgary, AB T2P 0A0');
         expect(all.some((m) => m.to[0] === 'justshipped@example.com')).toBe(false);

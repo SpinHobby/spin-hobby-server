@@ -1,13 +1,14 @@
 import { AppError } from '../../../../common/errors.js';
-import { Provided, Rule } from '../../../../common/validation/decorators.js';
+import { type MomentEdge, shopMomentIso } from '../../../../common/shop-moment.js';
+import { Flag, Provided, Rule } from '../../../../common/validation/decorators.js';
 import { optionalString, stringValue } from '../../../../common/validation/rules.js';
 
-const date = (field: string) => (v: unknown) => {
-  if (v == null || v === '') return null;
-  if (typeof v !== 'string' || Number.isNaN(Date.parse(v)))
-    throw new AppError(`${field} must be a date.`);
-  return new Date(v).toISOString();
-};
+const date =
+  (field: string, edge: MomentEdge = 'start') =>
+  (v: unknown) => {
+    if (v == null || v === '') return null;
+    return shopMomentIso(v, `${field} must be a date.`, edge); // without a zone: shop time (common/shop-moment.ts)
+  };
 const wholeOrNull = (field: string, max: number) => (v: unknown) => {
   if (v == null || v === '') return null;
   const n = Number(v);
@@ -43,12 +44,16 @@ export class CreateDiscountDto {
   @Rule(date('startsAt'))
   startsAt: string | null = null;
 
-  @Rule(date('endsAt'))
+  @Rule(date('endsAt', 'end'))
   endsAt: string | null = null;
 
   /** How many paid orders may use it (empty: no limit). */
   @Rule(wholeOrNull('maxUses', 1_000_000))
   maxUses: number | null = null;
+
+  /** Each customer (same email or same account) may use it on one paid order only. */
+  @Flag('oncePerCustomer')
+  oncePerCustomer = false;
 
   /** For staff only: where the code was given out. */
   @Rule((v) => optionalString(v, 200))
@@ -64,12 +69,16 @@ export class UpdateDiscountDto {
   active?: boolean;
 
   @Provided()
-  @Rule(date('endsAt'))
+  @Rule(date('endsAt', 'end'))
   endsAt?: string | null;
 
   @Provided()
   @Rule(wholeOrNull('maxUses', 1_000_000))
   maxUses?: number | null;
+
+  @Provided()
+  @Flag('oncePerCustomer')
+  oncePerCustomer?: boolean;
 
   @Provided()
   @Rule((v) => optionalString(v, 200))

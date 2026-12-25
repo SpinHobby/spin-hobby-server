@@ -4,6 +4,7 @@ import { AppError, notFound } from '../../common/errors.js';
 import { shopAssistantEnabled } from '../../config/app.config.js';
 import { CatalogService } from '../catalog/catalog.service.js';
 import { awayAnswer, matchProducts, priceText } from './match.js';
+import { shownPrice } from '../sales/live-sales.js';
 
 /**
  * The talking shop assistant on the storefront. A visitor's question waits here, in memory, for the shop's Gleamshelf app (on the shop's own
@@ -137,7 +138,7 @@ export class AssistantService {
         category: r.category,
         categoryPath: r.category_path,
         status: r.status,
-        priceCents: r.price_cents,
+        priceCents: shownPrice(r).priceCents, // what it sells at now: a live sale's price while one runs
         stockCount: r.stock_count,
       }));
     const found = matchProducts(question, products);

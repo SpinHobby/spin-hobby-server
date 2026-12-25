@@ -1,15 +1,25 @@
 import { ValidationPipe, type ArgumentMetadata, type ValidationError } from '@nestjs/common';
 import { AppError } from '../errors.js';
 
-/** The first human-readable message in a (possibly nested) validation error tree. */
-function firstMessage(errors: ValidationError[]): string {
+interface Problem {
+  message: string;
+  /** What the website reads instead of the words, for a field whose rule names one (withCode in decorators.ts). */
+  code?: string;
+}
+
+/** The first human-readable problem in a (possibly nested) validation error tree. */
+function firstProblem(errors: ValidationError[]): Problem | null {
   for (const error of errors) {
-    const own = Object.values(error.constraints ?? {})[0];
-    if (own) return own;
-    const nested = error.children?.length ? firstMessage(error.children) : '';
+    const [own] = Object.entries(error.constraints ?? {});
+    if (own) {
+      const [rule, message] = own;
+      const context = error.contexts?.[rule] as { code?: string } | undefined;
+      return { message, code: context?.code };
+    }
+    const nested = firstProblem(error.children ?? []);
     if (nested) return nested;
   }
-  return 'Invalid request.';
+  return null;
 }
 
 /**
@@ -17,7 +27,7 @@ function firstMessage(errors: ValidationError[]): string {
  *
  *  - Fields the DTO doesn't declare are dropped, never rejected (the API has always ignored extras).
  *  - The first problem is reported as an AppError (HTTP 400, `{ success: false, error }`), the same
- *    shape every other error in the API uses.
+ *    shape every other error in the API uses, with a `code` when the field's rule names one.
  *  - A body that isn't a JSON object is refused outright (unless the DTO sets `allowEmptyBody`).
  */
 export class AppValidationPipe extends ValidationPipe {
@@ -26,7 +36,10 @@ export class AppValidationPipe extends ValidationPipe {
       whitelist: true,
       transform: true,
       stopAtFirstError: true,
-      exceptionFactory: (errors) => new AppError(firstMessage(errors)),
+      exceptionFactory: (errors) => {
+        const problem = firstProblem(errors);
+        return new AppError(problem?.message ?? 'Invalid request.', 400, problem?.code);
+      },
     });
   }
 

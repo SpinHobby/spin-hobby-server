@@ -26,6 +26,22 @@ describe('QuoteRequestDto', () => {
     });
   });
 
+  it("reads the buyer's email in any capitals, and one still being typed as not given", async () => {
+    const emailOf = async (email?: unknown) =>
+      ((await body(QuoteRequestDto, { ...cart, email })) as QuoteRequestDto).email;
+    expect(await emailOf(' Aki@Example.COM ')).toBe('aki@example.com');
+    for (const unfinished of [undefined, null, '', 'aki@', 'aki@example', 42])
+      expect(await emailOf(unfinished)).toBeNull();
+  });
+
+  it('reads the order asked about, and anything that is not an order number as not given', async () => {
+    const aboutOf = async (aboutOrder?: unknown) =>
+      ((await body(QuoteRequestDto, { ...cart, aboutOrder })) as QuoteRequestDto).aboutOrder;
+    expect(await aboutOf(149)).toBe(149);
+    for (const wrong of [undefined, null, 0, -1, 1.5, '149', 'x', 2 ** 60, {}])
+      expect(await aboutOf(wrong)).toBeNull();
+  });
+
   it('merges repeated variations into one line', async () => {
     const dto = (await body(QuoteRequestDto, {
       ...cart,
@@ -79,10 +95,19 @@ describe('QuoteRequestDto', () => {
 });
 
 describe('CheckoutIntentDto', () => {
+  const home = {
+    firstName: 'Aki',
+    lastName: 'Tanaka',
+    address1: '10 Jasper Ave',
+    city: 'Edmonton',
+    province: 'AB',
+    postalCode: 'T5J 0N3',
+    country: 'CA',
+  };
   const buyer = {
     email: ' Fan@Example.com ',
-    billing: { city: 'Edmonton' },
-    shipping: { city: 'Calgary' },
+    billing: home,
+    shipping: { ...home, city: 'Calgary', postalCode: 't2p1j9' },
   };
 
   it('takes the cart under `quote`', async () => {
@@ -93,8 +118,8 @@ describe('CheckoutIntentDto', () => {
     });
     expect(dto).toMatchObject({
       email: 'fan@example.com',
-      billing: { city: 'Edmonton' },
-      shipping: { city: 'Calgary' },
+      billing: { city: 'Edmonton', postalCode: 'T5J 0N3' },
+      shipping: { city: 'Calgary', postalCode: 'T2P 1J9' },
     });
   });
 
@@ -142,6 +167,65 @@ describe('CheckoutIntentDto', () => {
         message: 'Billing and shipping addresses are required.',
       });
     }
+  });
+});
+
+describe('pickup and gift fields', () => {
+  // a shipped cart's addresses must be complete (checkout-truth's address check)
+  const toronto = {
+    firstName: 'Hana',
+    lastName: 'Sato',
+    address1: '1 Yonge St',
+    city: 'Toronto',
+    province: 'ON',
+    postalCode: 'M5E 1W7',
+    country: 'CA',
+  };
+  const buyer = { email: 'fan@example.com', billing: toronto, shipping: toronto };
+
+  it('a cart is shipped unless it asks for pickup', async () => {
+    expect(((await body(QuoteRequestDto, cart)) as QuoteRequestDto).delivery).toBe('ship');
+    expect(
+      ((await body(QuoteRequestDto, { ...cart, delivery: 'pickup' })) as QuoteRequestDto).delivery,
+    ).toBe('pickup');
+    expect(
+      (
+        (await body(CheckoutIntentDto, {
+          ...buyer,
+          quote: { ...cart, delivery: 'pickup' },
+        })) as CheckoutIntentDto
+      ).quote.delivery,
+    ).toBe('pickup');
+    await expect(body(QuoteRequestDto, { ...cart, delivery: 'drone' })).rejects.toMatchObject({
+      message: 'Choose shipping or pickup.',
+    });
+  });
+
+  it('takes an optional gift note and tick; no note and no tick by default', async () => {
+    const plain = (await body(CheckoutIntentDto, { ...buyer, quote: cart })) as CheckoutIntentDto;
+    expect(plain.giftMessage).toBeNull();
+    expect(plain.giftHidePrices).toBe(false);
+    const gift = (await body(CheckoutIntentDto, {
+      ...buyer,
+      quote: cart,
+      giftMessage: '  For Hana <3  ',
+      giftHidePrices: true,
+    })) as CheckoutIntentDto;
+    expect(gift.giftMessage).toBe('For Hana <3');
+    expect(gift.giftHidePrices).toBe(true);
+    // only a real true ticks it
+    expect(
+      (
+        (await body(CheckoutIntentDto, {
+          ...buyer,
+          quote: cart,
+          giftHidePrices: 'yes',
+        })) as CheckoutIntentDto
+      ).giftHidePrices,
+    ).toBe(false);
+    await expect(
+      body(CheckoutIntentDto, { ...buyer, quote: cart, giftMessage: 'x'.repeat(201) }),
+    ).rejects.toMatchObject({ message: 'Keep the gift message to 200 characters.' });
   });
 });
 

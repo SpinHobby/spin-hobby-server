@@ -118,6 +118,29 @@ describe('polish a photo', () => {
     }
   });
 
+  it('shows the AI a copy of 1200 px, and paints over the sticker on the photo itself', async () => {
+    reply({ stickers: [sticker] });
+    const big = await sharp(await photo())
+      .resize({ width: 3072 })
+      .toBuffer();
+    const res = await http
+      .post('/cashier/polish')
+      .set(as)
+      .field('removeStickers', 'true')
+      .attach('photo', big, { filename: 'box.jpg', contentType: 'image/jpeg' })
+      .expect(200);
+    expect(info(res)).toMatchObject({ stickersFilled: 1 });
+    const sent = claude.calls[0].body as {
+      messages: { content: { source: { data: string; media_type: string } }[] }[];
+    };
+    const { data, media_type } = sent.messages[0].content[0].source;
+    expect(media_type).toBe('image/jpeg');
+    const { width, height } = await sharp(Buffer.from(data, 'base64')).metadata();
+    expect([width, height]).toEqual([1200, 800]);
+    const { width: polished } = await sharp(res.body as Buffer).metadata();
+    expect(polished).toBeGreaterThan(1200);
+  });
+
   it('can do the title step and the sticker search in a single request', async () => {
     reply(
       {

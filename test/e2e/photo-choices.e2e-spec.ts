@@ -1,5 +1,6 @@
 import sharp from 'sharp';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { oneAtATime } from '../../src/common/photo-queue.js';
 import { QuickAddService } from '../../src/modules/admin/products/quick-add.service.js';
 import { SquarePhotosService } from '../../src/modules/admin/products/square-photos.service.js';
 import { mockFetch } from '../support/harness.js';
@@ -235,6 +236,41 @@ describe('choosing which photos go where', () => {
       )
     ).rows;
     expect(kept).toEqual([{ image_id: 'IMG_STUDIO', background_id: null }]);
+  });
+
+  it('makes the eBay copy only when no other photo is being worked on', async () => {
+    const d = await draftFromUpload('choices-queue.jpg');
+    vi.spyOn(quickAdd, 'add').mockImplementation(async (_a, dto) => ({
+      id: 'SQ_QUEUE',
+      name: dto.name,
+      photos: dto.imageUrls.length,
+    }));
+    vi.spyOn(photos, 'list').mockResolvedValue({ shown: [], hidden: [] });
+    const copies = () => [...stored.keys()].filter((k) => k.startsWith('channels/')).length;
+    const before = copies();
+    let finish = () => {};
+    const working = oneAtATime(() => new Promise<void>((done) => (finish = done)));
+    let added: Promise<unknown>;
+    try {
+      added = http
+        .post(`/admin/imports/${d.id}/add`)
+        .set(asStaff)
+        .send({
+          name: 'Queued',
+          priceCents: 4000,
+          stockCount: 1,
+          hidden: true,
+          photos: [{ key: 'studio', square: true, ebay: true }],
+        })
+        .expect(200)
+        .then((r) => r);
+      await new Promise((r) => setTimeout(r, 3000));
+      expect(copies()).toBe(before);
+    } finally {
+      finish();
+    }
+    await Promise.all([working, added]);
+    expect(copies()).toBe(before + 1);
   });
 
   it('refuses a photo the draft does not have, and a choice of nothing', async () => {

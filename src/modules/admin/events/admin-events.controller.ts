@@ -33,7 +33,7 @@ export class AdminEventsController {
     return { success: true, event: await this.events.create(admin.id, dto) };
   }
 
-  /** Replaces the whole event: send every field. */
+  /** Replaces the whole event: send every field (only `isConfirmed` keeps its value when left out). */
   @Put(':id')
   async replace(
     @CurrentUser() admin: AppUser,

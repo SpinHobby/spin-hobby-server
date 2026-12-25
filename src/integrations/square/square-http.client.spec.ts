@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SquareHttpClient } from './square-http.client.js';
+import { SquareHttpClient, SquareRequestError } from './square-http.client.js';
+import { ProviderTimeoutError } from '../provider-fetch.js';
 
 const SAVED = { ...process.env };
 const fetchMock = vi.fn();
@@ -16,6 +17,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
   process.env = { ...SAVED };
 });
+
+/** A provider that never answers: the request only ends when its time limit aborts it. */
+const hang = (_url: string, init: RequestInit) =>
+  new Promise((_, reject) =>
+    init.signal!.addEventListener('abort', () => reject(init.signal!.reason as Error)),
+  );
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -67,11 +74,84 @@ describe('SquareHttpClient', () => {
     });
   });
 
+  it("keeps Square's status, error category and code so a declined card can be told apart", async () => {
+    fetchMock.mockResolvedValue(
+      json(
+        {
+          errors: [
+            { category: 'PAYMENT_METHOD_ERROR', code: 'GENERIC_DECLINE', detail: 'Declined.' },
+          ],
+        },
+        402,
+      ),
+    );
+    await expect(client.request('/v2/payments', {})).rejects.toMatchObject({
+      message: 'Declined.',
+      status: 502,
+      httpStatus: 402,
+      category: 'PAYMENT_METHOD_ERROR',
+      squareCode: 'GENERIC_DECLINE',
+    });
+  });
+
   it('uses a generic message when Square gives no reason (even for a non-JSON reply)', async () => {
     fetchMock.mockResolvedValue(new Response('<html>bad gateway</html>', { status: 500 }));
     await expect(client.request('/v2/payments', {})).rejects.toMatchObject({
       message: 'Square rejected the request.',
       status: 502,
+    });
+  });
+
+  it('gives up after PAYMENT_PROVIDER_TIMEOUT_SECONDS with a timeout (an unknown outcome), never a Square refusal', async () => {
+    process.env.PAYMENT_PROVIDER_TIMEOUT_SECONDS = '0.05';
+    fetchMock.mockImplementation(hang);
+    const error = await client.request('/v2/payments', {}, 'key-1').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ProviderTimeoutError);
+    expect(error).not.toBeInstanceOf(SquareRequestError);
+    expect(error).toMatchObject({
+      message: 'Square did not answer in time.',
+      status: 504,
+      code: 'PROVIDER_TIMEOUT',
+    });
+  });
+
+  it('sends every call with a time limit, 20 seconds unless set', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    fetchMock.mockResolvedValue(json({}));
+    await client.request('/v2/payments', {});
+    expect(timeout).toHaveBeenCalledWith(20_000);
+    expect(fetchMock.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+    timeout.mockRestore();
+  });
+
+  it('passes a network failure through as it is (also an unknown outcome)', async () => {
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+    await expect(client.request('/v2/payments', {})).rejects.toThrow('fetch failed');
+  });
+
+  it('GETs a lookup with the token and no body', async () => {
+    fetchMock.mockResolvedValue(json({ payments: [{ id: 'P1' }] }));
+    expect(await client.get('/v2/payments?location_id=LOC1')).toEqual({ payments: [{ id: 'P1' }] });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://connect.squareupsandbox.com/v2/payments?location_id=LOC1');
+    expect(init.method).toBe('GET');
+    expect(init.body).toBeUndefined();
+    expect(init.headers).toEqual({ Authorization: 'Bearer sq-token' });
+  });
+
+  it('PUTs an update as JSON with its idempotency key', async () => {
+    fetchMock.mockResolvedValue(json({ order: { id: 'O1', state: 'CANCELED' } }));
+    const body = { order: { version: 2, state: 'CANCELED' }, idempotency_key: 'k1' };
+    expect(await client.put('/v2/orders/O1', body, 'k1')).toEqual({
+      order: { id: 'O1', state: 'CANCELED' },
+    });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://connect.squareupsandbox.com/v2/orders/O1');
+    expect(init.method).toBe('PUT');
+    expect(JSON.parse(init.body)).toEqual(body);
+    expect(init.headers).toMatchObject({
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'k1',
     });
   });
 });

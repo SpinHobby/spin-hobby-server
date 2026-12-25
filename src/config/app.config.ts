@@ -64,8 +64,11 @@ export const trustProxyHops = () => {
   return Number.isInteger(hops) && hops >= 0 ? hops : fallback;
 };
 
-/** The interactive API docs (Swagger UI at /docs) are for developers: on locally and on staging, never in production. */
-export const apiDocsEnabled = () => !isProduction() || isStaging();
+/**
+ * Whether the interactive API docs (Swagger UI at /docs) are served. They are for developers: always on locally, on staging only while
+ * `API_DOCS=on` (anyone with the address can read them there), and never on the live site, whatever API_DOCS says.
+ */
+export const apiDocsEnabled = () => (isStaging() ? env('API_DOCS') === 'on' : !isProduction());
 
 /** The staging storefront and Netlify deploy previews, allowed whenever APP_ENV=staging. */
 const STAGING_ORIGINS = [
@@ -156,6 +159,18 @@ export const rewardsAllowed = () => {
   const v = env('REWARDS');
   return v ? v === 'on' : !isProduction() || isStaging();
 };
+
+/**
+ * Whether the homepage carries live counts (`buyableCount`). `HOME_COUNTS=on` turns it on; anything else, or nothing, leaves it off,
+ * and the homepage answer is then exactly what it was before.
+ */
+export const homeCountsEnabled = () => env('HOME_COUNTS') === 'on';
+
+/**
+ * Whether layout answers include the newer homepage blocks (`fresh`, `under35`). `FINDS_BLOCKS=on` turns it on; anything else leaves
+ * them out, as before. Turn it on only once a website that knows them is live (an older one fails on a block it has no label for).
+ */
+export const findsBlocksEnabled = () => env('FINDS_BLOCKS') === 'on';
 
 /** The shop's Discord invite and Instagram, linked from the welcome email (the website has its own copy in src/v3/links.ts). */
 export const discordUrl = () => env('DISCORD_URL') ?? 'https://discord.gg/7wGWc7AGcd';

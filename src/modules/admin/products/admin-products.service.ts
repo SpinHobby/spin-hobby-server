@@ -1,21 +1,17 @@
 import { Injectable } from '@nestjs/common';
 import { AppError, notFound } from '../../../common/errors.js';
 import { Db } from '../../../database/db.service.js';
-import { EmailService } from '../../../integrations/email/email.service.js';
 import { CatalogService } from '../../catalog/catalog.service.js';
 import type { PublicProduct } from '../../catalog/product.mapper.js';
 import type { ProductQuery } from '../../catalog/dto/product-query.dto.js';
+import { RestockNewsService } from '../../reminders/restock-news.service.js';
 import { AdminLog } from '../admin-log.service.js';
 import { SeriesService } from '../series/series.service.js';
 import { sentFields } from '../dto/defined-fields.js';
 import { CatalogSearchService } from './catalog-search.service.js';
 import type { CatalogSearchQuery } from './dto/catalog-search.query.dto.js';
 import type { UpdateProductDto } from './dto/update-product.dto.js';
-import type {
-  CatalogProductRow,
-  ProductMetadataRow,
-  StorefrontProductRow,
-} from '../../../database/rows.js';
+import type { CatalogProductRow, ProductMetadataRow } from '../../../database/rows.js';
 
 /** Managing products in the admin: finding them, editing their storefront details, and restock emails. */
 @Injectable()
@@ -24,7 +20,7 @@ export class AdminProductsService {
     private readonly db: Db,
     private readonly catalog: CatalogService,
     private readonly search: CatalogSearchService,
-    private readonly email: EmailService,
+    private readonly restockNews: RestockNewsService,
     private readonly log: AdminLog,
     private readonly series: SeriesService,
   ) {}
@@ -213,36 +209,9 @@ export class AdminProductsService {
       [squareItemId],
     );
     if (!product) throw notFound('Product');
-    const recipients = await this.db.many<{ id: string; email: string }>(
-      `select a.id, a.email from public.stock_alerts a
-         join public.catalog_variations v on v.square_variation_id = a.square_variation_id
-        where v.square_item_id = $1 and a.notified_at is null`,
-      [squareItemId],
-    );
-    if (recipients.length && !this.email.configured)
-      throw new AppError('Restock email is not configured.', 503);
-    const listing = await this.db.one<StorefrontProductRow>(
-      'select * from public.storefront_products where id = $1',
-      [squareItemId],
-    );
-    const sent: string[] = [];
-    for (const r of recipients) {
-      const ok = await this.email.send(
-        r.email,
-        `${product.name} is back at Spin Hobby`,
-        this.email.restockHtml(product.name, listing),
-        'news',
-      );
-      if (ok) sent.push(r.id);
-    }
-    if (sent.length) {
-      await this.db.exec(
-        'update public.stock_alerts set notified_at = now() where id = any($1::uuid[])',
-        [sent],
-      );
-    }
-    await this.log.write(adminId, 'product.restock_notified', squareItemId, { sent: sent.length });
-    return sent.length;
+    const sent = await this.restockNews.notifyAll(squareItemId, product.name);
+    await this.log.write(adminId, 'product.restock_notified', squareItemId, { sent });
+    return sent;
   }
 
   private async assertCategoryExists(categoryId: string | null | undefined) {

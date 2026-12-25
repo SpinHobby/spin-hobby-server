@@ -17,8 +17,32 @@ export interface DiscountCodeInput {
   startsAt?: string | null;
   endsAt?: string | null;
   maxUses?: number | null;
+  oncePerCustomer?: boolean;
   note?: string | null;
 }
+
+/** Who is buying, as far as checkout knows: the email typed (lower-case) and the signed-in account. */
+export interface CodeBuyer {
+  email: string | null;
+  userId: string | null;
+}
+
+/**
+ * Whether this buyer has used code $1: an order for the same email ($2, lower-case as orders keep it) or the same account ($3).
+ *
+ * A use is a paid order, also when it was refunded later, as in the code's own count (`uses`, code-uses-check.service.ts): the shop
+ * decides whether a refunded customer gets another code. Unpaid and cancelled orders are none.
+ *
+ * With $4, the order about to be charged, another order whose charge has claimed the code (`code_claimed`, OrdersService.beginCapture)
+ * counts too: its money may be moving, and both could end up paid.
+ */
+const USED_BY_BUYER = `select 1 from public.orders o
+    where o.discount_code = $1
+      and (o.billing_email = $2::text or o.user_id = $3::uuid)
+      and ((o.paid_at is not null and o.status <> 'cancelled')
+           or ($4::bigint is not null and o.id <> $4::bigint and o.status = 'pending'
+               and coalesce((o.provider_metadata ->> 'code_claimed')::boolean, false)))
+    limit 1`;
 
 /** Discount codes: looked up at checkout, counted when paid, managed by the owner (Admin > Discount codes). */
 @Injectable()
@@ -32,6 +56,16 @@ export class DiscountsService {
       [normalizeCode(raw)],
       tx,
     );
+  }
+
+  /** Whether this buyer has used the code (USED_BY_BUYER); with `chargingOrderId`, or is paying for another order with it now. */
+  async usedBy(code: string, buyer: CodeBuyer, tx?: Queryable, chargingOrderId?: number) {
+    const used = await this.db.one(
+      USED_BY_BUYER,
+      [code, buyer.email, buyer.userId, chargingOrderId ?? null],
+      tx,
+    );
+    return !!used;
   }
 
   /** One more paid order used this code. */
@@ -59,8 +93,8 @@ export class DiscountsService {
       throw new AppError('The end date must be after the start date.');
     if (await this.find(code, tx)) throw new AppError(`There's already a code ${code}.`);
     return this.db.one<DiscountCodeRow>(
-      `insert into public.discount_codes (code, kind, value, min_subtotal_cents, starts_at, ends_at, max_uses, note, created_by)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning *`,
+      `insert into public.discount_codes (code, kind, value, min_subtotal_cents, starts_at, ends_at, max_uses, once_per_customer, note, created_by)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning *`,
       [
         code,
         input.kind,
@@ -69,6 +103,7 @@ export class DiscountsService {
         input.startsAt ?? null,
         input.endsAt ?? null,
         input.maxUses ?? null,
+        input.oncePerCustomer ?? false,
         input.note ?? null,
         adminId,
       ],
@@ -76,13 +111,17 @@ export class DiscountsService {
     );
   }
 
-  /** Switches a code on or off, or changes its end date, cap or note. The code, kind and value stay as they were sold. */
+  /**
+   * Switches a code on or off, or changes its end date, cap, once-per-customer setting or note. The code, kind and value stay as they
+   * were sold.
+   */
   async update(
     id: string,
     changes: {
       active?: boolean;
       endsAt?: string | null;
       maxUses?: number | null;
+      oncePerCustomer?: boolean;
       note?: string | null;
     },
   ) {
@@ -91,7 +130,8 @@ export class DiscountsService {
           active = coalesce($2, active),
           ends_at = case when $3 then $4::timestamptz else ends_at end,
           max_uses = case when $5 then $6::int else max_uses end,
-          note = case when $7 then $8 else note end
+          once_per_customer = coalesce($7, once_per_customer),
+          note = case when $8 then $9 else note end
         where id = $1 returning *`,
       [
         id,
@@ -100,6 +140,7 @@ export class DiscountsService {
         changes.endsAt ?? null,
         'maxUses' in changes,
         changes.maxUses ?? null,
+        changes.oncePerCustomer ?? null,
         'note' in changes,
         changes.note ?? null,
       ],

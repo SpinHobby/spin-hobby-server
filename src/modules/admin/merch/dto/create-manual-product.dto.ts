@@ -1,5 +1,12 @@
 import { OptionalText, Rule, Text } from '../../../../common/validation/decorators.js';
+import { orderByDayValue } from '../../../../common/order-by-day.js';
 import { positiveInteger } from '../../../../common/validation/rules.js';
+import {
+  boxCondition,
+  productCondition,
+  type BoxCondition,
+  type ProductCondition,
+} from '../../../catalog/product-condition.js';
 import { categoryId } from '../../categories/category-id.js';
 import { dateOrMonth, imageUrls, priceCents, stock } from './merch-rules.js';
 
@@ -24,7 +31,8 @@ export class CreateManualProductDto {
   @Rule((v) => (v === 'preorder' ? 'preorder' : 'auto'))
   availability: 'auto' | 'preorder' = 'auto';
 
-  @Rule((v) => dateOrMonth(v, 'order-by date'))
+  /** The last day to order, a calendar day (YYYY-MM-DD) in shop time (common/order-by-day.ts). */
+  @Rule(orderByDayValue)
   orderByDate: string | null = null;
 
   /** `YYYY-MM`; stored as the first of that month. */
@@ -63,6 +71,14 @@ export class CreateManualProductDto {
 
   @OptionalText(80)
   version: string | null = null;
+
+  /** The item's condition (`new`, `like_new`, `used` or `damaged`), or null when not said. */
+  @Rule(productCondition)
+  condition: ProductCondition | null = null;
+
+  /** Its box: `sealed`, `opened`, `damaged` or `no_box`, or null when not said. */
+  @Rule(boxCondition)
+  boxCondition: BoxCondition | null = null;
 
   @OptionalText(20)
   janCode: string | null = null;

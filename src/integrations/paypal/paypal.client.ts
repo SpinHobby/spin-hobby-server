@@ -7,17 +7,37 @@ import {
   paypalWebhookId,
 } from '../../config/paypal.config.js';
 import type { ExternalJson } from '../../common/external-json.js';
+import { providerFetch } from '../provider-fetch.js';
 
 const base = () => paypalBaseUrl();
+
+/**
+ * PayPal answered a capture with an error. Carries PayPal's HTTP status and its first detail's `issue` (INSTRUMENT_DECLINED,
+ * TRANSACTION_REFUSED, ...), so the caller can tell a definite refusal from an answer whose outcome is unknown. Shoppers only see the
+ * message.
+ */
+export class PayPalRequestError extends AppError {
+  constructor(
+    message: string,
+    readonly httpStatus: number,
+    readonly issue: string | undefined,
+  ) {
+    super(message, 502);
+  }
+}
 const dollars = (cents: number) => (cents / 100).toFixed(2);
 
+/**
+ * PayPal's REST API. Every call has a time limit (PAYMENT_PROVIDER_TIMEOUT_SECONDS): running out throws ProviderTimeoutError, an
+ * unknown outcome that callers never treat as a refusal.
+ */
 @Injectable()
 export class PayPalClient {
   private async token() {
     const id = paypalClientId();
     const secret = paypalClientSecret();
     if (!id || !secret) throw new AppError('PayPal checkout is not configured.', 503);
-    const res = await fetch(`${base()}/v1/oauth2/token`, {
+    const res = await providerFetch('PayPal', `${base()}/v1/oauth2/token`, {
       method: 'POST',
       headers: {
         Authorization: `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}`,
@@ -30,7 +50,7 @@ export class PayPalClient {
   }
 
   private async post(path: string, body: unknown, requestId: string) {
-    return fetch(`${base()}${path}`, {
+    return providerFetch('PayPal', `${base()}${path}`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${await this.token()}`,
@@ -66,17 +86,65 @@ export class PayPalClient {
       undefined,
       `spin-hobby-capture-${orderId}`,
     );
-    if (!res.ok) throw new AppError('PayPal could not capture this payment.', 502);
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as ExternalJson;
+      throw new PayPalRequestError(
+        'PayPal could not capture this payment.',
+        res.status,
+        body?.details?.[0]?.issue,
+      );
+    }
     return (await res.json()) as ExternalJson;
   }
 
-  async refund(captureId: string, orderId: number, amountCents: number) {
+  /**
+   * Looks up a checkout order (status, and its captures under purchase_units[].payments). Used to learn what became of a capture
+   * whose answer was lost; it never moves money.
+   */
+  async getOrder(paypalOrderId: string): Promise<ExternalJson> {
+    const res = await providerFetch(
+      'PayPal',
+      `${base()}/v2/checkout/orders/${encodeURIComponent(paypalOrderId)}`,
+      { method: 'GET', headers: { Authorization: `Bearer ${await this.token()}` } },
+    );
+    if (!res.ok)
+      throw new AppError('PayPal could not look up this order.', 502, undefined, {
+        providerStatus: res.status,
+      });
+    return (await res.json()) as ExternalJson;
+  }
+
+  /**
+   * Refunds part or all of a capture. `requestId` names this one refund (the same id again returns PayPal's first answer, never a
+   * second refund). Returns PayPal's refund: its `status` says whether the money went back (COMPLETED) or is still on its way
+   * (PENDING). A refusal carries PayPal's HTTP status in `extra.providerStatus`, so the caller can tell a "no" (4xx) from an unknown
+   * outcome.
+   */
+  async refund(captureId: string, amountCents: number, requestId: string): Promise<ExternalJson> {
     const res = await this.post(
       `/v2/payments/captures/${encodeURIComponent(captureId)}/refund`,
       { amount: { currency_code: 'CAD', value: dollars(amountCents) } },
-      `spin-hobby-refund-${orderId}-${amountCents}`,
+      requestId,
     );
-    if (!res.ok) throw new AppError('PayPal rejected the refund.', 502);
+    if (!res.ok)
+      throw new AppError('PayPal rejected the refund.', 502, undefined, {
+        providerStatus: res.status,
+      });
+    return (await res.json()) as ExternalJson;
+  }
+
+  /** Looks up a refund PayPal accepted earlier (its `status` now). It never moves money. */
+  async getRefund(refundId: string): Promise<ExternalJson> {
+    const res = await providerFetch(
+      'PayPal',
+      `${base()}/v2/payments/refunds/${encodeURIComponent(refundId)}`,
+      { method: 'GET', headers: { Authorization: `Bearer ${await this.token()}` } },
+    );
+    if (!res.ok)
+      throw new AppError('PayPal could not look up this refund.', 502, undefined, {
+        providerStatus: res.status,
+      });
+    return (await res.json()) as ExternalJson;
   }
 
   async verifyWebhook(

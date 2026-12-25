@@ -69,6 +69,30 @@ describe('UpdateProductDto', () => {
     });
   });
 
+  it('takes a condition and a box condition from the short lists, and a blank clears them', async () => {
+    for (const condition of ['new', 'like_new', 'used', 'damaged'])
+      expect(sentFields(await body(UpdateProductDto, { condition }))).toEqual({ condition });
+    for (const box_condition of ['sealed', 'opened', 'damaged', 'no_box'])
+      expect(sentFields(await body(UpdateProductDto, { box_condition }))).toEqual({
+        box_condition,
+      });
+    expect(
+      sentFields(await body(UpdateProductDto, { condition: '', box_condition: null })),
+    ).toEqual({ condition: null, box_condition: null });
+  });
+
+  it.each([
+    [{ condition: 'sealed' }, /Pick a condition from the list/],
+    [{ condition: ['new'] }, /Pick a condition from the list/],
+    [{ box_condition: 'used' }, /Pick a box condition from the list/],
+    [{ photos_show_box: 'yes' }, /photos_show_box/],
+    [{ photos_show_box: null }, /photos_show_box/],
+  ])('refuses %j', async (input, message) => {
+    await expect(body(UpdateProductDto, input)).rejects.toMatchObject({
+      message: expect.stringMatching(message),
+    });
+  });
+
   it('takes a category id or clears it', async () => {
     expect(sentFields(await body(UpdateProductDto, { category_id: CATEGORY }))).toEqual({
       category_id: CATEGORY,
