@@ -24,7 +24,7 @@ import { testPaymentsActive } from './test-payments.js';
 import { AnalyticsService } from '../analytics/analytics.service.js';
 import { ProviderTimeoutError } from '../../integrations/provider-fetch.js';
 import { squareListSettledMs } from '../../config/payments.config.js';
-import { squareRefusedForCertain } from './square-answers.js';
+import { squareRefusalIsFinal, squareRefusedForCertain } from './square-answers.js';
 import { CHARGE_UNSURE, UNSURE_SINCE, everyAttemptRefused } from '../orders/unsure-charge.js';
 import { OWN_CHECKING_MESSAGE } from '../orders/own-hold.js';
 import { orderHoldMinutes } from '../../config/orders.config.js';
@@ -51,7 +51,8 @@ const alreadyPaid = (order: Pick<OrderRow, 'status'>) =>
 
 /**
  * Square refused the card itself (declined, wrong CVV, insufficient funds): its category for these is PAYMENT_METHOD_ERROR, and no
- * money moved. Anything else (a timeout, a 5xx, an idempotency conflict) leaves the outcome unknown, so the order must stay as it is.
+ * money moved. Of anything else, only a final refusal of the request (squareRefusalIsFinal) says the same; a timeout, a 5xx or an
+ * idempotency conflict leaves the outcome unknown, so the order must stay as it is.
  */
 export const squareDeclined = (error: unknown) =>
   error instanceof SquareRequestError && error.category === 'PAYMENT_METHOD_ERROR';
@@ -273,7 +274,7 @@ export class PaymentsService {
       await this.orders.releaseBeforeCapture(order.id, { reason: 'square_order_failed' });
       throw error;
     }
-    const { startedAt, again } = await this.orders.beginCapture(order.id);
+    const { startedAt, again, first } = await this.orders.beginCapture(order.id);
     // Double charges are impossible because one order has exactly one payment key, spin-hobby-payment-{orderId}, whatever happens:
     //  - a retry of the same order (a double click, a timeout tried again) returns Square's first answer instead of charging again;
     //  - a declined order is cancelled below, so trying again means a new checkout, a new order and so a new key; the old order can
@@ -301,10 +302,36 @@ export class PaymentsService {
       if (!squareDeclined(error)) {
         // Square refused this attempt for certain (a final 4xx): no payment was made by it. A 5xx, a conflict (409), a rate limit
         // (429) or a lost connection proves nothing, so the order keeps the full wait before an empty payment list is believed.
-        if (squareRefusedForCertain(error))
+        if (squareRefusedForCertain(error)) {
           await this.orders.noteAnsweredFailure(order.id, startedAt).catch((e: unknown) => {
             this.logger.warn(`Order #${order.id}: could not note Square's answer: ${errorText(e)}`);
           });
+          // This refusal speaks for this attempt only: with an earlier one (not `first`: a final refusal would have let the order go),
+          // or a newer one started since (ifCaptureStartedAt), money may still move for the order, so it keeps its hold and the buyer
+          // is not told otherwise.
+          // Letting go also ends the payment check's look at the order, so it takes the stricter rule (squareRefusalIsFinal).
+          if (
+            first &&
+            squareRefusalIsFinal(error) &&
+            (await this.orders.releaseFailedCapture(
+              order.id,
+              { square_code: (error as SquareRequestError).squareCode ?? null },
+              { ifCaptureStartedAt: startedAt },
+            ))
+          ) {
+            this.squareOrders.closeLater(order.id);
+            // nothing else would tell the shop of a setup fault that makes Square refuse every charge; its text may repeat the email sent
+            const refusal = error as SquareRequestError;
+            this.logger.warn(
+              `Order #${order.id}: Square refused the charge (HTTP ${refusal.httpStatus}, ${refusal.squareCategories.join(', ')}, ${refusal.squareCodes.join(', ')}): ${refusal.message.replace(/\S+@\S+/g, '(email)')}`,
+            );
+            throw new AppError(
+              'The payment could not be taken. You have not been charged. You can try again or use another card. If it happens again, please contact us.',
+              402,
+              'PAYMENT_DECLINED',
+            );
+          }
+        }
         throw error;
       }
       const declined = error as SquareRequestError;
