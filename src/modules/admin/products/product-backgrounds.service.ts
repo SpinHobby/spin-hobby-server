@@ -20,6 +20,14 @@ interface FactsRow {
   box_art_url: string | null;
 }
 
+/** The products that do not show on the shop background, for the website. */
+interface PublicBackgrounds {
+  /** Product id to the background's address (null: plain white). */
+  items: Record<string, string | null>;
+  /** Those of `items` whose background is their box art, which the address does not say. */
+  boxArt: string[];
+}
+
 const FACTS = `
   select coalesce(pb.square_item_id, a.square_item_id) as square_item_id, pb.mode, pb.background_id,
          b.image_url as library_url, a.image_url as box_art_url
@@ -93,7 +101,7 @@ export class ProductBackgroundsService {
     private readonly log: AdminLog,
   ) {}
 
-  private publicList: { at: number; items: Record<string, string | null> } | null = null;
+  private publicList: { at: number; list: PublicBackgrounds } | null = null;
 
   /** Something a product's background depends on changed elsewhere (a library background was deleted): read the list again. */
   forget() {
@@ -113,26 +121,30 @@ export class ProductBackgroundsService {
     return row?.product_background_rule ?? 'shop';
   }
 
-  /** The products that show on a background of their own, for the website: product id to the background's address (null: plain white). */
-  async publicBackgrounds(): Promise<Record<string, string | null>> {
+  /** The products that show on a background of their own, for the website. */
+  async publicBackgrounds(): Promise<PublicBackgrounds> {
     if (this.publicList && Date.now() - this.publicList.at < PUBLIC_TTL_MS)
-      return this.publicList.items;
+      return this.publicList.list;
     const [rule, rows] = await Promise.all([this.rule(), this.db.many<FactsRow>(FACTS)]);
-    const items: Record<string, string | null> = {};
+    const items: PublicBackgrounds['items'] = {};
+    const boxArt: string[] = [];
     for (const r of rows) {
       const own = ownBackground(
         { mode: r.mode, libraryUrl: r.library_url, boxArtUrl: r.box_art_url },
         rule,
       );
-      if (own) items[r.square_item_id] = own.url;
+      if (!own) continue;
+      items[r.square_item_id] = own.url;
+      if ((r.mode ?? rule) === 'box_art') boxArt.push(r.square_item_id);
     }
-    this.publicList = { at: Date.now(), items };
-    return items;
+    const list = { items, boxArt };
+    this.publicList = { at: Date.now(), list };
+    return list;
   }
 
   /** One product's own background (undefined: the shop background), for places that make a photo on its background themselves. */
   async ownBackgroundOf(itemId: string): Promise<{ url: string | null } | undefined> {
-    const items = await this.publicBackgrounds();
+    const { items } = await this.publicBackgrounds();
     return itemId in items ? { url: items[itemId]! } : undefined;
   }
 
