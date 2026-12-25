@@ -49,6 +49,12 @@ export class AdminProductBackgroundsController {
     return { success: true, items: await this.backgrounds.boxArtCandidates() };
   }
 
+  /** Products whose main photo is not on the shop background yet, by what can be done about each. */
+  @Get('product-backgrounds/transparent-candidates')
+  async transparentCandidates() {
+    return { success: true, ...(await this.backgrounds.transparentCandidates()) };
+  }
+
   @Get('products/:id/background')
   async one(@Param('id') itemId: string) {
     return { success: true, background: await this.backgrounds.forProduct(itemId) };
