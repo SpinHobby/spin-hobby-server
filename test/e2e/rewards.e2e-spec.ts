@@ -164,7 +164,7 @@ describe('rewards', () => {
     expect(await mine()).toMatchObject({ balance: 780, pending: 780 });
     const refund = mockFetch({
       'api.resend.com': () => ({ id: 'e' }),
-      '/v2/refunds': () => ({ refund: { id: 'RF0' } }),
+      '/v2/refunds': () => ({ refund: { id: 'RF0', status: 'COMPLETED' } }),
     });
     try {
       await http
@@ -340,7 +340,7 @@ describe('rewards', () => {
   it('takes back the points of a refunded order, even below zero', async () => {
     const paypal = mockFetch({
       'api.resend.com': () => ({ id: 'e' }),
-      '/v2/refunds': () => ({ refund: { id: 'RF1' } }),
+      '/v2/refunds': () => ({ refund: { id: 'RF1', status: 'COMPLETED' } }),
     });
     try {
       await http
