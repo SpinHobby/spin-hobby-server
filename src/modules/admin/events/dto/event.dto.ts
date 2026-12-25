@@ -1,5 +1,11 @@
 import { AppError } from '../../../../common/errors.js';
-import { OptionalText, Rule, Text } from '../../../../common/validation/decorators.js';
+import {
+  Flag,
+  OptionalText,
+  Provided,
+  Rule,
+  Text,
+} from '../../../../common/validation/decorators.js';
 import { optionalString } from '../../../../common/validation/rules.js';
 import { SortOrder } from '../../dto/sort-order.js';
 
@@ -31,6 +37,11 @@ export class EventDto {
   /** Visible unless explicitly `false`. */
   @Rule((v) => v !== false)
   isVisible = true;
+
+  /** Lets a banner ad tied to the event show. Left out: a new event is not confirmed, and a saved one keeps its mark. */
+  @Provided()
+  @Flag('isConfirmed')
+  isConfirmed?: boolean;
 
   @SortOrder()
   sortOrder = 0;

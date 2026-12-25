@@ -783,8 +783,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       series,
     ] = await Promise.all([
       this.db.many<HeroSlideRow>(
-        `select * from public.hero_slides
+        // an ad tied to an event also waits for it: there, visible, confirmed, and its last day (none: never) not past in shop time
+        `select * from public.hero_slides ad
             where is_visible and (starts_at is null or starts_at <= now()) and (ends_at is null or ends_at > now())
+              and (ad.event_id is null or exists (
+                select 1 from public.store_events ev
+                 where ev.id = ad.event_id and ev.is_visible and ev.is_confirmed
+                   and coalesce(ev.end_date, ev.start_date, 'infinity') >= ${shopWallSql('now()')}::date))
             order by sort_order, created_at limit ${MAX_ADS}`,
       ),
       this.db.many<StorefrontProductRow>(
