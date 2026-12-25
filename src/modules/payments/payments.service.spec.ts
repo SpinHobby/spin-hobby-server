@@ -7,8 +7,11 @@ const STARTED_AT = '2026-12-01T10:00:00+00:00';
 const answered = (status: number, code = 'INVALID_VALUE') =>
   new SquareRequestError('Refused.', status, 'INVALID_REQUEST_ERROR', code);
 
-/** A checkout whose charge Square answers with `error`; `again`: an earlier attempt of it had no definite answer. */
-const setup = (error: Error, { again = false, released = true } = {}) => {
+/**
+ * A checkout whose charge Square answers with `error`; `again`: an earlier attempt of it had no definite answer; `first`: there was no
+ * earlier attempt.
+ */
+const setup = (error: Error, { again = false, first = !again, released = true } = {}) => {
   const order = {
     id: 7,
     status: 'pending',
@@ -20,7 +23,7 @@ const setup = (error: Error, { again = false, released = true } = {}) => {
   };
   const orders = {
     assertCapturable: vi.fn(async () => undefined),
-    beginCapture: vi.fn(async () => ({ startedAt: STARTED_AT, again })),
+    beginCapture: vi.fn(async () => ({ startedAt: STARTED_AT, again, first })),
     noteAnsweredFailure: vi.fn(async () => undefined),
     releaseFailedCapture: vi.fn(async () => released),
   };
@@ -71,10 +74,42 @@ describe('a Square charge that is refused, though not as a declined card', () =>
     expect(closer.closeLater).not.toHaveBeenCalled();
   });
 
+  it('keeps the order after an earlier attempt that was answered but did not let it go', async () => {
+    const error = answered(400);
+    const { orders, closer, pay } = setup(error, { first: false });
+    await expect(pay()).rejects.toBe(error);
+    expect(orders.releaseFailedCapture).not.toHaveBeenCalled();
+    expect(closer.closeLater).not.toHaveBeenCalled();
+  });
+
   it('never says "not charged" when the order was not let go (a newer attempt started)', async () => {
     const error = answered(400);
     const { closer, pay } = setup(error, { released: false });
     await expect(pay()).rejects.toBe(error);
+    expect(closer.closeLater).not.toHaveBeenCalled();
+  });
+
+  const notFinal: [string, SquareRequestError][] = [
+    ['an API_ERROR', new SquareRequestError('Refused.', 400, 'API_ERROR', 'SOME_CODE')],
+    ['no category', new SquareRequestError('Refused.', 400, undefined, 'SOME_CODE')],
+    ['a temporary code', answered(400, 'TEMPORARY_ERROR')],
+    [
+      'an API_ERROR after a final error',
+      new SquareRequestError(
+        'Refused.',
+        400,
+        'INVALID_REQUEST_ERROR',
+        'INVALID_VALUE',
+        ['INVALID_VALUE', 'SOME_CODE'],
+        ['INVALID_REQUEST_ERROR', 'API_ERROR'],
+      ),
+    ],
+  ];
+  it.each(notFinal)('leaves it to the payment check after a 400 with %s', async (_what, error) => {
+    const { orders, closer, pay } = setup(error);
+    await expect(pay()).rejects.toBe(error);
+    expect(orders.noteAnsweredFailure).toHaveBeenCalledExactlyOnceWith(7, STARTED_AT);
+    expect(orders.releaseFailedCapture).not.toHaveBeenCalled();
     expect(closer.closeLater).not.toHaveBeenCalled();
   });
 

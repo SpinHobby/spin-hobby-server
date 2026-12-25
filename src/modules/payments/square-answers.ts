@@ -26,3 +26,35 @@ export function squareRefusedForCertain(error: unknown): boolean {
     !error.squareCodes.some((code) => UNSETTLED_CODES.has(code))
   );
 }
+
+/** The error categories that are always about the request or our keys, so Square stopped before taking any payment. */
+const FINAL_CATEGORIES = new Set<string | undefined>([
+  'INVALID_REQUEST_ERROR',
+  'AUTHENTICATION_ERROR',
+]);
+/** Codes that say "not now" rather than "no", whatever category they come with. */
+const TEMPORARY_CODES = new Set([
+  'TEMPORARY_ERROR',
+  'BAD_GATEWAY',
+  'GATEWAY_TIMEOUT',
+  'REQUEST_TIMEOUT',
+  'CONFLICT',
+  'RATE_LIMITED',
+  'INTERNAL_SERVER_ERROR',
+  'SERVICE_UNAVAILABLE',
+]);
+
+/**
+ * The stricter rule for letting an order go at once (PaymentsService.captureSquare), after which the payment check no longer asks Square
+ * about it: a certain refusal (squareRefusedForCertain) in which every error is of a kind known to be final. Any other or missing
+ * category leaves the order to the payment check.
+ */
+export function squareRefusalIsFinal(error: unknown): boolean {
+  return (
+    error instanceof SquareRequestError &&
+    squareRefusedForCertain(error) &&
+    error.squareCategories.length > 0 &&
+    error.squareCategories.every((category) => FINAL_CATEGORIES.has(category)) &&
+    !error.squareCodes.some((code) => TEMPORARY_CODES.has(code))
+  );
+}

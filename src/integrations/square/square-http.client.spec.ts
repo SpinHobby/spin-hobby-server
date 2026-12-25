@@ -94,6 +94,32 @@ describe('SquareHttpClient', () => {
     });
   });
 
+  it('keeps the category of every error, and shows an error that has none', async () => {
+    fetchMock.mockResolvedValue(
+      json(
+        {
+          errors: [
+            { category: 'INVALID_REQUEST_ERROR', code: 'INVALID_VALUE' },
+            { category: 'API_ERROR', code: 'INTERNAL_SERVER_ERROR' },
+            { code: 'NEW_CODE' },
+          ],
+        },
+        400,
+      ),
+    );
+    await expect(client.request('/v2/payments', {})).rejects.toMatchObject({
+      squareCodes: ['INVALID_VALUE', 'INTERNAL_SERVER_ERROR', 'NEW_CODE'],
+      squareCategories: ['INVALID_REQUEST_ERROR', 'API_ERROR', undefined],
+    });
+  });
+
+  it('has no categories for an answer with no error list', async () => {
+    fetchMock.mockResolvedValue(new Response('<html>bad request</html>', { status: 400 }));
+    await expect(client.request('/v2/payments', {})).rejects.toMatchObject({
+      squareCategories: [],
+    });
+  });
+
   it('uses a generic message when Square gives no reason (even for a non-JSON reply)', async () => {
     fetchMock.mockResolvedValue(new Response('<html>bad gateway</html>', { status: 500 }));
     await expect(client.request('/v2/payments', {})).rejects.toMatchObject({

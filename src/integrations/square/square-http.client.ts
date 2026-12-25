@@ -8,9 +8,11 @@ import { providerFetch } from '../provider-fetch.js';
  * Square answered with an error. Carries Square's HTTP status, its first error's category and code, and the code of every error in
  * the answer (`squareCodes`, empty when the body was not Square's JSON error list: a proxy's page, say), so a caller can tell a
  * refused card (`PAYMENT_METHOD_ERROR`: no money moved) from a request whose outcome is unknown. Shoppers only see the message.
+ * `squareCategories` has one entry for every error, undefined for one with no category, so that an error of unknown kind still shows.
  */
 export class SquareRequestError extends AppError {
   readonly squareCodes: readonly string[];
+  readonly squareCategories: readonly (string | undefined)[];
 
   constructor(
     message: string,
@@ -18,9 +20,11 @@ export class SquareRequestError extends AppError {
     readonly category: string | undefined,
     readonly squareCode: string | undefined,
     squareCodes?: readonly string[],
+    squareCategories?: readonly (string | undefined)[],
   ) {
     super(message, 502);
     this.squareCodes = squareCodes ?? (squareCode ? [squareCode] : []);
+    this.squareCategories = squareCategories ?? (category ? [category] : []);
   }
 }
 
@@ -30,6 +34,14 @@ const errorCodes = (body: ExternalJson): string[] =>
     ? (body.errors as ExternalJson[])
         .map((e) => e?.code)
         .filter((c): c is string => typeof c === 'string')
+    : [];
+
+/** The category of each error in a Square error answer, undefined for an error without one (none when it has no `errors` list). */
+const errorCategories = (body: ExternalJson): (string | undefined)[] =>
+  Array.isArray(body?.errors)
+    ? (body.errors as ExternalJson[]).map((e) =>
+        typeof e?.category === 'string' ? e.category : undefined,
+      )
     : [];
 
 /**
@@ -81,6 +93,7 @@ export class SquareHttpClient {
         body.errors?.[0]?.category,
         body.errors?.[0]?.code,
         errorCodes(body),
+        errorCategories(body),
       );
     return body;
   }
