@@ -78,12 +78,12 @@ const varietySql = (filter: string) => `variety as (
   ) c
 )`;
 
-/** What a shopper can buy now: priced, with a photo, in stock or low (pre-orders are not included). One rule for the list filter and the count. */
+/** What a shopper can buy now: priced, with a photo, in stock or low (pre-orders are not included). One rule for the list filter and the counts. */
 export const BUYABLE_SQL =
   "price_cents > 0 and cardinality(images) > 0 and status in ('in', 'low')";
+const FACETS_SQL = `select category, category_id, status, price_cents, (${BUYABLE_SQL}) as buyable from public.storefront_products`;
 /** The facets' read while a sale is live: the same rows, with what a sale price is worked out from (live-sales.ts SaleRow). */
-const FACETS_SALE_SQL =
-  'select id, category, category_id, status, series, price_cents, compare_at_cents from public.storefront_products';
+const FACETS_SALE_SQL = `select id, category, category_id, status, series, price_cents, compare_at_cents, (${BUYABLE_SQL}) as buyable from public.storefront_products`;
 /** How long the homepage's live counts are kept before they are read again. */
 const HOME_COUNTS_TTL_MS = 60_000;
 /** This many products first added in the same minute count as a bulk import, not as new arrivals. */
@@ -668,12 +668,9 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           category_id: string | null;
           status: string;
           price_cents: number;
+          buyable: boolean;
         } & Partial<Pick<StorefrontProductRow, 'id' | 'compare_at_cents' | 'series'>>
-      >(
-        live
-          ? FACETS_SALE_SQL
-          : 'select category, category_id, status, price_cents from public.storefront_products',
-      ),
+      >(live ? FACETS_SALE_SQL : FACETS_SQL),
       this.categories(),
     ]);
     const squareCategories = new Map<string, number>();
@@ -684,10 +681,14 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       { label: '$75–150', min: 75, max: 150 as number | null, count: 0 },
       { label: '$150+', min: 150, max: null as number | null, count: 0 },
     ];
-    // Totals per shop category include everything in its subcategories.
+    // Totals per shop category include everything in its subcategories. They count sold-out items and closed pre-orders too, so what
+    // can be ordered now is counted beside them: the website leaves a category with nothing to order out of its menus. Unlike
+    // BUYABLE_SQL this includes open pre-orders ('pre'; a closed one is 'closed'), if priced: checkout takes nothing without a price.
     const parent = new Map(categories.map((c) => [c.id, c.parentId]));
     const categoryTotals: Record<string, number> = {};
-    for (const row of rows) {
+    const categoryBuyable: Record<string, number> = {};
+    for (const { buyable, ...row } of rows) {
+      const orderable = buyable || (row.status === 'pre' && row.price_cents > 0);
       if (row.category)
         squareCategories.set(row.category, (squareCategories.get(row.category) ?? 0) + 1);
       if (row.status === 'in' || row.status === 'low') status.in += 1;
@@ -703,6 +704,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         at = parent.get(at) ?? null, guard++
       ) {
         categoryTotals[at] = (categoryTotals[at] ?? 0) + 1;
+        if (orderable) categoryBuyable[at] = (categoryBuyable[at] ?? 0) + 1;
       }
     }
     return {
@@ -713,7 +715,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         .sort((a, b) => a.name.localeCompare(b.name)),
       shopCategories: categories
         .filter((c) => categoryTotals[c.id])
-        .map((c) => ({ ...c, total: categoryTotals[c.id] })),
+        .map((c) => ({
+          ...c,
+          total: categoryTotals[c.id],
+          buyable: categoryBuyable[c.id] ?? 0,
+        })),
       status,
       price: buckets,
     };
