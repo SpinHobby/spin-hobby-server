@@ -2,6 +2,7 @@ import { AppError } from '../../../../common/errors.js';
 import { OptionalText, Provided, Rule, Text } from '../../../../common/validation/decorators.js';
 import { OptionalSortOrder, SortOrder } from '../../dto/sort-order.js';
 import type { PhotoFrame } from '../../products/photo-frames.service.js';
+import { lineLink } from '../../settings/bar-line.js';
 import {
   adEventId,
   backdropValue,
@@ -9,6 +10,10 @@ import {
   photoFocusValue,
   pickedProducts,
 } from '../banner.js';
+
+/** Where an ad leads: a path on this site or an https:// address, as for the top bar; spaces ("/shop?series=My Hero") are encoded. */
+const adLink = (value: unknown) =>
+  lineLink('ad link', typeof value === 'string' ? value.trim().replace(/ /g, '%20') : value, 1000);
 
 /** A new homepage banner. */
 export class CreateSlideDto {
@@ -25,7 +30,7 @@ export class CreateSlideDto {
   @Rule(photoFocusValue)
   photoFocus: PhotoFrame | null = null;
 
-  @OptionalText(1000)
+  @Rule(adLink)
   linkUrl: string | null = null;
 
   /** The small tag above the headline ("Pre-orders"). */
@@ -81,7 +86,7 @@ export class UpdateSlideDto {
   photoFocus?: PhotoFrame | null;
 
   @Provided()
-  @OptionalText(1000)
+  @Rule(adLink)
   linkUrl?: string | null;
 
   @Provided()
