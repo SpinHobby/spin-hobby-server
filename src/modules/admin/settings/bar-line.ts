@@ -36,12 +36,12 @@ function lineText(name: string, value: unknown, maxText: number): string {
 }
 
 /** A path on this site, or an https:// address; anything else (javascript:, data:, http:, //elsewhere) is refused. */
-function lineLink(name: string, value: unknown): string | null {
+export function lineLink(name: string, value: unknown, maxLink = MAX_LINK): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'string') return refuse(name, 'the link must be text.');
   const link = value.trim();
   if (!link) return null;
-  if (link.length > MAX_LINK) refuse(name, `the link can be at most ${MAX_LINK} characters.`);
+  if (link.length > maxLink) refuse(name, `the link can be at most ${maxLink} characters.`);
   // eslint-disable-next-line no-control-regex
   if (/[\s\u0000-\u001f\u007f<>"`]/.test(link))
     refuse(name, 'the link cannot contain spaces or quotes.');
