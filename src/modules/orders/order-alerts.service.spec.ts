@@ -146,6 +146,54 @@ describe('OrderAlertsService', () => {
     expect(reminder?.html).toContain('for a day now');
   });
 
+  describe('what "Payment unanswered" says about the held items, with or without a Cancel order button', () => {
+    const FREES_ITSELF = 'the shop puts the items back on sale by itself';
+    const html = async (metadata: Record<string, unknown>, provider = 'square') => {
+      const { db } = fakeDb({ order: { provider, provider_metadata: metadata } });
+      const { email } = fakeEmail(async () => true);
+      const message = await new OrderAlertsService(db, email).compose({
+        order_id: 42,
+        event_type: 'charge_unanswered_alert',
+        data: { stage: 'stuck' },
+      });
+      return message?.html ?? '';
+    };
+
+    it.each([
+      ['square', 'Square'],
+      ['paypal', 'PayPal'],
+    ])('says the items free themselves once %s holds no payment', async (provider, name) => {
+      process.env.PAYMENT_RECOVERY_INTERVAL_MINUTES = '2';
+      const words = await html({}, provider);
+      expect(words).toContain(`${FREES_ITSELF} once ${name} says so`);
+      expect(words).toContain('If the order in the admin shows a Cancel order button');
+      expect(words).toContain(`only press it once you have seen that ${name} holds no payment`);
+      expect(words).not.toContain('switched off');
+    });
+
+    it('does not promise that while the payment check is off, and says to switch it back on', async () => {
+      process.env.PAYMENT_RECOVERY_INTERVAL_MINUTES = '0';
+      const words = await html({});
+      expect(words).not.toContain(FREES_ITSELF);
+      expect(words).not.toContain('records it on its own');
+      expect(words).toContain('payment check is switched off');
+      expect(words).toContain('Switch the check back on');
+      expect(words).toContain('the order in the admin shows a Cancel order button');
+    });
+
+    it('does not promise that when a person must settle the payment: the items stay held', async () => {
+      process.env.PAYMENT_RECOVERY_INTERVAL_MINUTES = '2';
+      const words = await html({
+        payment_needs_person: true,
+        payment_unknown_reason: 'the Square payment was refunded in Square',
+      });
+      expect(words).not.toContain(FREES_ITSELF);
+      expect(words).toContain('does not record it by itself');
+      expect(words).toContain('if the order in the admin shows a Cancel order button');
+      expect(words).toContain('Without that button the items stay held.');
+    });
+  });
+
   it('words "Paid after it was cancelled" as a decision, with the stock warning and an earlier order of the same buyer', async () => {
     const db = {
       one: async (sql: string) =>
