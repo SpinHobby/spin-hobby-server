@@ -165,13 +165,16 @@ export class GleamshelfController {
     };
   }
 
-  /** The next photo to improve, or no job. Asking also tells the shop this photo computer is awake and what it can do. */
+  /**
+   * The next photo to improve, or no job. Asking also tells the shop this photo computer is awake and what it can do. `retrySearch` is true
+   * once after a person pressed "Try search now" in the admin: a photo computer resting because web search was not answering tests it at once.
+   */
   @Post('jobs/claim')
   @HttpCode(200)
   @UseGuards(GleamshelfTokenGuard)
   @ApiBearerAuth()
   async claim(@AppToken() tokenId: string, @Body() dto: ClaimJobDto) {
-    return { success: true, job: await this.jobs.claim(tokenId, dto.features, dto.note) };
+    return { success: true, ...(await this.jobs.claim(tokenId, dto.features, dto.note)) };
   }
 
   /** The improved photo of a job the app holds. */

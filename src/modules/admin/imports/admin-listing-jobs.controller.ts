@@ -58,6 +58,16 @@ export class AdminListingJobsController {
     return { success: true, ...(await this.jobs.list()) };
   }
 
+  /**
+   * "Try search now": asks the photo computers resting because web search stopped answering to test it at once. A waiting photo computer is
+   * woken (WakesWorker) so it asks within seconds; `asked` is how many photo computers were asked. If search is still down, they say so again.
+   */
+  @Post('retry-search')
+  @HttpCode(200)
+  async retrySearch(@CurrentUser() admin: AppUser) {
+    return { success: true, ...(await this.jobs.requestSearchRetry(admin.id)) };
+  }
+
   /** Takes a photo that has not started out of the queue. */
   @Post(':id/cancel')
   @HttpCode(200)
