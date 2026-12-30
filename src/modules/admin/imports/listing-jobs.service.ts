@@ -240,9 +240,11 @@ export class ListingJobsService {
       last_used_at: string | null;
       features: string[];
       status_note: string | null;
+      search_retry_requested_at: string | null;
+      search_retry_checking: boolean;
       running: number;
     }>(
-      `select t.id, t.label, t.last_used_at, t.features, t.status_note,
+      `select t.id, t.label, t.last_used_at, t.features, t.status_note, t.search_retry_requested_at, t.search_retry_checking,
               (select count(*)::int from public.listing_jobs j where j.worker_id = t.id and j.status = 'running') as running
          from public.import_tokens t where t.revoked_at is null order by t.last_used_at desc nulls last`,
     );
@@ -257,8 +259,28 @@ export class ListingJobsService {
       canCleanPhotos: r.features.includes('clean'),
       // why it cannot write drafts right now, in its own words (web search down, no vision model)
       note: r.status_note,
+      // when a person pressed "Try search now" and the photo computer has not picked it up yet (it clears it when it next asks for work)
+      searchRetryRequestedAt: r.search_retry_requested_at
+        ? new Date(r.search_retry_requested_at).toISOString()
+        : null,
+      // it picked that up and has not asked for work since: it is testing web search, and `note` is still the one from before
+      searchRetryChecking: r.search_retry_checking,
       working: r.running,
     }));
+  }
+
+  /**
+   * "Try search now": asks the connected photo computers to end their rest after web search stopped answering and test it at once. Only a
+   * request: each picks it up the next time it asks for work (claim in photo-jobs.service.ts), and if search is still down it says so again.
+   */
+  async requestSearchRetry(adminId: string) {
+    const asked = await this.db.one<{ n: number }>(
+      'with a as (update public.import_tokens set search_retry_requested_at = now() where revoked_at is null returning 1) select count(*)::int as n from a',
+    );
+    await this.log.write(adminId, 'listings.search_retry_requested', 'gleamshelf', {
+      asked: asked?.n ?? 0,
+    });
+    return { asked: asked?.n ?? 0 };
   }
 
   /** Takes a photo that has not started out of the queue. */
