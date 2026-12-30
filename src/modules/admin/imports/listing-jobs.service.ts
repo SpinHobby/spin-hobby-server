@@ -241,9 +241,10 @@ export class ListingJobsService {
       features: string[];
       status_note: string | null;
       search_retry_requested_at: string | null;
+      search_retry_checking: boolean;
       running: number;
     }>(
-      `select t.id, t.label, t.last_used_at, t.features, t.status_note, t.search_retry_requested_at,
+      `select t.id, t.label, t.last_used_at, t.features, t.status_note, t.search_retry_requested_at, t.search_retry_checking,
               (select count(*)::int from public.listing_jobs j where j.worker_id = t.id and j.status = 'running') as running
          from public.import_tokens t where t.revoked_at is null order by t.last_used_at desc nulls last`,
     );
@@ -262,6 +263,8 @@ export class ListingJobsService {
       searchRetryRequestedAt: r.search_retry_requested_at
         ? new Date(r.search_retry_requested_at).toISOString()
         : null,
+      // it picked that up and has not asked for work since: it is testing web search, and `note` is still the one from before
+      searchRetryChecking: r.search_retry_checking,
       working: r.running,
     }));
   }

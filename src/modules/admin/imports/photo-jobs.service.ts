@@ -358,10 +358,12 @@ export class PhotoJobsService {
   /**
    * The next photo to improve, leased to this worker; null when there is none (or the worker cannot do photos). Also notes that the worker is alive,
    * and hands over a "Try search now" from the admin: `retrySearch` is true once per press (the same update reads and clears it).
+   * `search_retry_checking` is then set until its next claim, which comes after its search check: that claim's note is the answer.
    */
   async claim(tokenId: string, features: string[], note: string | null = null) {
     const token = await this.db.one<{ retry_search: boolean }>(
-      `update public.import_tokens t set features = $2, last_used_at = now(), status_note = $3, search_retry_requested_at = null
+      `update public.import_tokens t set features = $2, last_used_at = now(), status_note = $3, search_retry_requested_at = null,
+              search_retry_checking = before.search_retry_requested_at is not null
          from (select id, search_retry_requested_at from public.import_tokens where id = $1 for update) before
         where t.id = before.id returning before.search_retry_requested_at is not null as retry_search`,
       [
