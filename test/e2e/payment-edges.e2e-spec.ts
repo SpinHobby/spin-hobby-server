@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OrderAlertsService } from '../../src/modules/orders/order-alerts.service.js';
 import { OrdersService } from '../../src/modules/orders/orders.service.js';
 import { PaymentRecoveryService } from '../../src/modules/payments/payment-recovery.service.js';
@@ -129,6 +129,24 @@ const squareCount = (variationId: string, quantity: string) => {
     .send(raw)
     .expect(200);
 };
+/** A signed Square payment.updated delivery: what became of a payment. */
+const squareWebhook = (payment: unknown) => {
+  const raw = JSON.stringify({
+    event_id: `evt-${unique()}`,
+    type: 'payment.updated',
+    created_at: new Date().toISOString(),
+    data: { type: 'payment', object: { payment } },
+  });
+  const signature = createHmac('sha256', 'whsec')
+    .update('https://api.spinhobby.com/webhooks/square' + raw)
+    .digest('base64');
+  return http
+    .post('/webhooks/square')
+    .set('Content-Type', 'application/json')
+    .set('x-square-hmacsha256-signature', signature)
+    .send(raw)
+    .expect(200);
+};
 
 const declined = () =>
   new Response(
@@ -234,9 +252,15 @@ beforeEach(async () => {
 });
 
 describe('a retry after a charge that never reached Square', () => {
-  /** A checkout whose first charge Square refused as a request (a 400, not a decline): it keeps its hold. */
+  /**
+   * A checkout whose first charge Square refused as a request (a 400, not a decline), and which was not let go then: it is still
+   * pending with the refusal noted, as an order from before such a refusal cancelled it.
+   */
   const failedFirstCharge = async (item: string) => {
     const mock = square({ charge: invalidRequest });
+    const release = vi
+      .spyOn(shop.app.get(OrdersService), 'releaseFailedCapture')
+      .mockResolvedValueOnce(false);
     try {
       const { orderId } = (await intent(item)).body;
       await pay(orderId).expect(502);
@@ -245,6 +269,7 @@ describe('a retry after a charge that never reached Square', () => {
       expect(row.provider_metadata.capture_started_at).toBeTruthy();
       return orderId as number;
     } finally {
+      release.mockRestore();
       mock.restore();
     }
   };
@@ -406,13 +431,13 @@ describe("which of Square's error answers prove that no payment was made", () =>
         headers: { 'content-type': 'application/json' },
       });
   /** A checkout whose first charge Square answered with `charge`, then the item sold at the booth: the buyer presses Pay again. */
-  const retryAfter = async (charge: () => Response) => {
+  const retryAfter = async (charge: () => Response, answered = 502) => {
     const item = await oneOff();
     const first = square({ charge });
     let id: number;
     try {
       id = (await intent(item)).body.orderId;
-      await pay(id).expect(502);
+      await pay(id).expect(answered);
     } finally {
       first.restore();
     }
@@ -426,6 +451,8 @@ describe("which of Square's error answers prove that no payment was made", () =>
   };
 
   const unsure: [string, () => Response][] = [
+    ['a 408 (a request that ran out of time)', answer(408, 'REQUEST_TIMEOUT')],
+    ['a 425 (try again later)', answer(425)],
     ['a 409 (a request with the same key still running)', answer(409, 'CONFLICT')],
     ['a 429 (too many requests)', answer(429, 'RATE_LIMITED', 'RATE_LIMIT_ERROR')],
     ['a 502 from a gateway', answer(502, 'BAD_GATEWAY', 'API_ERROR')],
@@ -445,12 +472,131 @@ describe("which of Square's error answers prove that no payment was made", () =>
       expect(row.provider_metadata.capture_answered_for).toBeUndefined();
     });
 
-  it('after a final 400 (Square refused the request itself), an empty payment list is trusted at once', async () => {
-    const { id, res, charges } = await retryAfter(answer(400, 'INVALID_VALUE'));
+  it('after a final 400 (Square refused the request itself), the order is let go and can never be charged again', async () => {
+    const { id, res, charges } = await retryAfter(answer(400, 'INVALID_VALUE'), 402);
     expect(res.status).toBe(409);
     expect(res.body.code).toBe('ORDER_EXPIRED');
     expect(charges).toBe(0);
     expect((await order(id)).status).toBe('cancelled');
+  });
+});
+
+describe('a charge Square refused for certain, though not as a declined card', () => {
+  it('frees the item and gives the code use back at once, says nothing was charged, and the buyer can pay again', async () => {
+    await addCode('ONCE-SQ-REFUSED', 1);
+    const item = await oneOff();
+    let answer: () => unknown = invalidRequest;
+    const mock = square({ charge: () => answer() });
+    try {
+      const first = (await intent(item, { code: 'ONCE-SQ-REFUSED' })).body;
+      const refused = await pay(first.orderId).expect(402);
+      expect(refused.body).toMatchObject({ success: false, code: 'PAYMENT_DECLINED' });
+      expect(refused.body.error).toContain('The payment could not be taken');
+      expect(refused.body.error).toContain('You have not been charged');
+      expect(refused.body.error).not.toContain('Invalid value'); // Square's own words are not for the shopper
+      expect((await order(first.orderId)).status).toBe('cancelled');
+      expect((await events(first.orderId)).at(-1)).toMatchObject({
+        event_type: 'payment_failed',
+        data: { square_code: 'INVALID_VALUE' },
+      });
+      expect(await usesOf('ONCE-SQ-REFUSED')).toBe(0);
+      expect(await warnings(item)).toEqual([]);
+
+      // pressing Pay again is a new checkout with a key of its own, and it goes through
+      answer = completed;
+      const again = (await intent(item, { code: 'ONCE-SQ-REFUSED' })).body;
+      expect(again.orderId).not.toBe(first.orderId);
+      expect((await pay(again.orderId).expect(200)).body.status).toBe('paid');
+      expect(await usesOf('ONCE-SQ-REFUSED')).toBe(1);
+      expect(mock.charges().map((c) => c.body.idempotency_key)).toEqual([
+        `spin-hobby-payment-${first.orderId}`,
+        `spin-hobby-payment-${again.orderId}`,
+      ]);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('leaves the order to the payment check when one of the errors is not known to be final, after a retry too', async () => {
+    let answer: () => unknown = () =>
+      new Response(
+        JSON.stringify({
+          errors: [
+            { category: 'INVALID_REQUEST_ERROR', code: 'INVALID_VALUE', detail: 'Refused.' },
+            { category: 'API_ERROR', code: 'INTERNAL_SERVER_ERROR', detail: 'Refused.' },
+          ],
+        }),
+        { status: 400, headers: { 'content-type': 'application/json' } },
+      );
+    const mock = square({ charge: () => answer() });
+    try {
+      const id = (await intent(await oneOff())).body.orderId;
+      expect((await pay(id).expect(502)).body.code).toBeUndefined();
+      expect((await order(id)).status).toBe('pending');
+      expect(await types(id)).toEqual(['created']);
+
+      // a final refusal of the next attempt says nothing of the first one
+      answer = invalidRequest;
+      expect((await pay(id).expect(502)).body.code).toBeUndefined();
+      expect((await order(id)).status).toBe('pending');
+      expect(await types(id)).toEqual(['created']);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('keeps the hold when another attempt for the same order started meanwhile (a double press)', async () => {
+    const item = await oneOff();
+    let id = 0;
+    const mock = square({
+      charge: async () => {
+        await shop.app.get(OrdersService).beginCapture(id);
+        return invalidRequest();
+      },
+    });
+    try {
+      id = (await intent(item)).body.orderId;
+      expect((await pay(id).expect(502)).body.code).toBeUndefined();
+      const row = await order(id);
+      expect(row.status).toBe('pending');
+      expect(row.provider_metadata.capture_answered_for).toBeUndefined();
+      expect(await types(id)).toEqual(['created']);
+      expect(await warnings(item)).toEqual([expect.objectContaining({ code: 'OUT_OF_STOCK' })]);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('still records a completed payment Square tells of after the order was let go, as paid after a cancel', async () => {
+    let payment: Record<string, unknown> = {};
+    // the shop asks Square for the payment itself before it records what a webhook says
+    const mock = square({ charge: invalidRequest, list: () => ({ payment }) });
+    try {
+      const id = (await intent(await oneOff())).body.orderId;
+      await pay(id).expect(402);
+      const released = await order(id);
+      expect(released.status).toBe('cancelled');
+
+      payment = {
+        id: `SQ-PAY-${unique()}`,
+        status: 'COMPLETED',
+        order_id: released.square_order_id,
+        amount_money: { amount: Number(released.total_cents), currency: 'CAD' },
+        receipt_url: 'https://sq/r',
+      };
+      await squareWebhook(payment);
+      await alertsDone();
+      expect(await order(id)).toMatchObject({ status: 'paid', provider_payment_id: payment.id });
+      const late = (await events(id)).filter((e) => e.event_type === 'paid_after_cancel');
+      expect(late).toHaveLength(1);
+      expect(late[0].data).toMatchObject({
+        payment_id: payment.id,
+        via: 'square_webhook',
+        cancel_event: 'payment_failed',
+      });
+    } finally {
+      mock.restore();
+    }
   });
 });
 
