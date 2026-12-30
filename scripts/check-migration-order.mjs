@@ -2,6 +2,7 @@
 // The server only applies migrations newer than the newest one the database has recorded (src/database/migrations), so a
 // file with an older timestamp, merged after a newer one has run, would never be applied: the code would ship without its
 // table or column, and nothing would say so until /health was read. Rename the file with the current time to fix it.
+// It also fails when two new files have the same timestamp: the database records a migration by it, so only one could be applied.
 //
 //   node scripts/check-migration-order.mjs origin/staging
 import { execFileSync } from 'node:child_process';
@@ -35,6 +36,17 @@ if (tooOld.length) {
   console.error(
     'Rename each with the current time (YYYYMMDDHHMMSS_name.sql), newest last, and push again.',
   );
+  process.exit(1);
+}
+
+const version = (file) => file.slice(0, 14);
+const sameVersion = added.filter((file) =>
+  added.some((other) => other !== file && version(other) === version(file)),
+);
+if (sameVersion.length) {
+  console.error('These new migrations have the same timestamp, so only one could be applied:');
+  for (const file of sameVersion) console.error(`  ${DIR}/${file}`);
+  console.error('Rename one with a later time (YYYYMMDDHHMMSS_name.sql) and push again.');
   process.exit(1);
 }
 console.log(
