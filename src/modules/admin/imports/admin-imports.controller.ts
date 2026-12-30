@@ -108,7 +108,15 @@ export class AdminImportsController {
   ) {
     return {
       success: true,
-      product: await this.imports.add(admin.id, id, dto, dto.photo, dto.backgroundId, dto.photos),
+      product: await this.imports.add(
+        admin.id,
+        id,
+        dto,
+        dto.photo,
+        dto.backgroundId,
+        dto.photos,
+        dto.altText,
+      ),
     };
   }
 

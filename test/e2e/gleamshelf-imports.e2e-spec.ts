@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { SquareCatalogClient } from '../../src/integrations/square/square-catalog.client.js';
 import { QuickAddService } from '../../src/modules/admin/products/quick-add.service.js';
 import { mockFetch, seedProduct } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
@@ -17,6 +18,7 @@ afterAll(() => {
 });
 const { http, owner, staff, shopper } = shop;
 const quickAdd = shop.app.get(QuickAddService);
+const square = shop.app.get(SquareCatalogClient);
 
 /** A tiny JPEG-typed upload; the storage is local in tests (no network). */
 const PHOTO = Buffer.from(
@@ -796,5 +798,184 @@ describe('Gleamshelf numbers for the dashboard', () => {
     await http.get('/admin/imports/stats').set({ Authorization: shopper.auth }).expect(403);
     await http.get('/admin/imports/stats?days=0').set({ Authorization: staff.auth }).expect(400);
     await http.get('/admin/imports/stats?days=abc').set({ Authorization: staff.auth }).expect(400);
+  });
+});
+
+describe('the alt text of a draft', () => {
+  const ALT = 'Yukihana Lamy Prize Figure, from hololive';
+  const official = {
+    imageUrl: 'https://assets.1kuji.com/up/lamy.jpg',
+    pageUrl: 'https://1kuji.com/products/lamy',
+  };
+  const body = { name: 'Yukihana Lamy Prize Figure', priceCents: 4500, stockCount: 1 };
+  /** Sends a draft and adds it with no Square keys, as on a local copy: the product is kept by the shop alone. */
+  const added = async (key: string, sent: object, typed: object = {}) => {
+    const { token } = await connectedApp();
+    const id = (await send(token, draft({ sourceKey: key, ...sent })).expect(200)).body
+      .id as string;
+    const seen = (await http.get(`/admin/imports/${id}`).set({ Authorization: staff.auth })).body
+      .draft.details.altText as string | null;
+    vi.stubEnv('SQUARE_ACCESS_TOKEN', '');
+    try {
+      const done = await http
+        .post(`/admin/imports/${id}/add`)
+        .set({ Authorization: staff.auth })
+        .send({ ...body, ...typed })
+        .expect(200);
+      const productId = done.body.product.id as string;
+      const [product] = (await http.get(`/products?ids=${productId}`).expect(200)).body.items as {
+        images: string[];
+        alts?: Record<string, string>;
+      }[];
+      return { seen, productId, product };
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  };
+
+  it("shows in the inbox and becomes the product's photo's alt text", async () => {
+    const { seen, product } = await added('alt-text-key-01', { altText: ALT });
+    expect(seen).toBe(ALT);
+    expect(product.alts).toEqual({ [product.images[0]]: ALT });
+  });
+
+  it('is what the person left in the box: changed, or none', async () => {
+    const changed = await added(
+      'alt-text-key-02',
+      { altText: ALT },
+      { altText: ` Lamy\nin a blue dress ${'x'.repeat(200)}` },
+    );
+    const kept = Object.values(changed.product.alts!)[0];
+    expect(kept).toMatch(/^Lamy in a blue dress x+$/);
+    expect(kept).toHaveLength(125);
+    const cleared = await added('alt-text-key-03', { altText: ALT }, { altText: '' });
+    expect(cleared.product).not.toHaveProperty('alts');
+  });
+
+  it('is missing without trouble when the app sent none', async () => {
+    const { seen, product } = await added('alt-text-key-04', {});
+    expect(seen).toBeNull();
+    expect(product).not.toHaveProperty('alts');
+  });
+
+  it('goes on the first photo the website shows, not on one kept off it', async () => {
+    const { productId, product } = await added(
+      'alt-text-key-05',
+      { altText: ALT, official },
+      {
+        photos: [
+          { key: 'official', square: true, ebay: false, website: false },
+          { key: 'studio', square: true, ebay: false, website: true },
+        ],
+      },
+    );
+    expect(product.images).toHaveLength(1);
+    expect(product.alts).toEqual({ [product.images[0]]: ALT });
+    const rows = await shop.pglite.query(
+      'select alt_text from public.product_images where square_item_id = $1 order by sort_order',
+      [productId],
+    );
+    expect(rows.rows).toEqual([{ alt_text: null }, { alt_text: ALT }]);
+  });
+
+  it('goes on the first photo the website shows when the product is added in Square', async () => {
+    const item = {
+      id: 'SQ_ALT',
+      type: 'ITEM',
+      created_at: '2026-12-30T00:00:00Z',
+      updated_at: '2026-12-30T00:00:00Z',
+      item_data: {
+        name: body.name,
+        image_ids: ['ALT_IMG1', 'ALT_IMG2'],
+        variations: [
+          {
+            id: 'SQ_ALT_V',
+            type: 'ITEM_VARIATION',
+            item_variation_data: { name: 'Regular', price_money: { amount: body.priceCents } },
+          },
+        ],
+      },
+    };
+    const urlOf = (id: string) =>
+      `https://items-images-sandbox.s3.us-west-2.amazonaws.com/files/${id}.jpg`;
+    const spies = [
+      vi.spyOn(square, 'getOrCreateCategoryId').mockResolvedValue('SQCAT'),
+      vi.spyOn(square, 'createLocationItem').mockResolvedValue({
+        id: 'SQ_ALT',
+        item_data: { variations: [{ id: 'SQ_ALT_V' }] },
+      }),
+      vi
+        .spyOn(square, 'attachPhotos')
+        .mockImplementation((_id, _name, photos) => Promise.resolve(photos.length)),
+      vi.spyOn(square, 'setInitialInventoryCount').mockResolvedValue(body.stockCount),
+      vi.spyOn(square, 'readImageIds').mockResolvedValue(item.item_data.image_ids),
+    ];
+    // what the shop reads back from Square, and the photos it downloads to send there
+    const net = mockFetch({
+      'https://proj.supabase.co/storage/v1/object/public/product-images/': () =>
+        new Response(PHOTO, { headers: { 'content-type': 'image/jpeg' } }),
+      'https://proj.supabase.co/storage/v1/object/product-images': () => [],
+      'https://assets.1kuji.com/up/': () =>
+        new Response(Buffer.from('official-jpeg'), { headers: { 'content-type': 'image/jpeg' } }),
+      '/v2/catalog/batch-retrieve': (init) => {
+        const ids = JSON.parse(String(init?.body)).object_ids as string[];
+        return {
+          objects: ids.map((id) =>
+            id === 'SQ_ALT' ? item : { id, type: 'IMAGE', image_data: { url: urlOf(id) } },
+          ),
+        };
+      },
+      '/v2/catalog/search': () => ({ objects: [] }),
+      '/v2/inventory/counts/batch-retrieve': () => ({
+        counts: [{ catalog_object_id: 'SQ_ALT_V', quantity: String(body.stockCount) }],
+      }),
+    });
+    try {
+      const { token } = await connectedApp();
+      const id = (
+        await send(token, draft({ sourceKey: 'alt-text-key-07', altText: ALT, official })).expect(
+          200,
+        )
+      ).body.id as string;
+      const done = await http
+        .post(`/admin/imports/${id}/add`)
+        .set({ Authorization: staff.auth })
+        .send({
+          ...body,
+          photos: [
+            { key: 'official', square: true, ebay: false, website: false },
+            { key: 'studio', square: true, ebay: false, website: true },
+          ],
+        })
+        .expect(200);
+      expect(done.body.product.id).toBe('SQ_ALT');
+      const rows = await shop.pglite.query(
+        `select square_image_id, alt_text from public.product_images
+          where square_item_id = 'SQ_ALT' order by sort_order`,
+      );
+      expect(rows.rows).toEqual([
+        { square_image_id: 'ALT_IMG1', alt_text: null },
+        { square_image_id: 'ALT_IMG2', alt_text: ALT },
+      ]);
+      const [product] = (await http.get('/products?ids=SQ_ALT').expect(200)).body.items;
+      expect(product.images).toEqual([urlOf('ALT_IMG2')]);
+      expect(product.alts).toEqual({ [urlOf('ALT_IMG2')]: ALT });
+    } finally {
+      net.restore();
+      spies.forEach((x) => x.mockRestore());
+    }
+  });
+
+  it('stays with its photo when the photos of the product are put in another order', async () => {
+    const { productId, product } = await added('alt-text-key-06', { altText: ALT });
+    const other = 'https://proj.supabase.co/storage/v1/object/public/product-images/other.webp';
+    await http
+      .patch(`/admin/products/${productId}/catalog`)
+      .set({ Authorization: staff.auth })
+      .send({ imageUrls: [other, product.images[0]] })
+      .expect(200);
+    const [after] = (await http.get(`/products?ids=${productId}`).expect(200)).body.items;
+    expect(after.images).toEqual([other, product.images[0]]);
+    expect(after.alts).toEqual({ [product.images[0]]: ALT });
   });
 });

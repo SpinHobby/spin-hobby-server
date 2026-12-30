@@ -41,11 +41,17 @@ export class AdminMerchService {
   }
 
   private async replaceImages(itemId: string, urls: string[], tx: Queryable) {
-    await this.db.exec('delete from public.product_images where square_item_id = $1', [itemId], tx);
+    const before = await this.db.many<{ image_url: string; alt_text: string | null }>(
+      'delete from public.product_images where square_item_id = $1 returning image_url, alt_text',
+      [itemId],
+      tx,
+    );
+    // a photo that stays keeps its alt text
+    const alts = new Map(before.map((p) => [p.image_url, p.alt_text]));
     for (const [position, url] of urls.entries()) {
       await this.db.exec(
-        'insert into public.product_images (square_item_id, image_url, sort_order) values ($1, $2, $3)',
-        [itemId, url, position],
+        'insert into public.product_images (square_item_id, image_url, sort_order, alt_text) values ($1, $2, $3, $4)',
+        [itemId, url, position, alts.get(url) ?? null],
         tx,
       );
     }

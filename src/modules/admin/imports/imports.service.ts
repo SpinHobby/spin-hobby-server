@@ -518,6 +518,7 @@ export class ImportsService {
    * photos a person chose and whatever the staff member typed. Each photo the draft offers (the photo computer's studio photo, the product on one of
    * the shop's backgrounds, the photo as taken, that photo cropped to the product, the maker's official photo) can go to Square (the website and the
    * till), to eBay (kept for when it is connected), to both or to neither, in the order given. The draft stays a draft if anything fails.
+   * The first photo on the website gets the alt text: the person's (`altText`; null for none), or the draft's own when it is left out.
    */
   async add(
     adminId: string,
@@ -526,6 +527,7 @@ export class ImportsService {
     photo: 'own' | 'official' | 'both' = 'own',
     backgroundChoice?: string | null,
     picked?: PhotoChoice[] | null,
+    altText?: string | null,
   ) {
     const row = await this.db.one<ImportRow>('select * from public.product_imports where id = $1', [
       id,
@@ -677,7 +679,12 @@ export class ImportsService {
         // Square could not list them: show every photo rather than guess which is which
         if (off.length === offPlaces.length) await this.website.hide(product.id, off);
       }
+      const alt =
+        altText === undefined ? (row.details as Partial<DraftInput['details']>).altText : altText;
+      const main = square.findIndex((c) => c.website !== false);
+      const described = !!alt && main >= 0 && (await this.describePhoto(product.id, main, alt));
       await this.log.write(adminId, 'imports.added', id, {
+        altText: described,
         offWebsite: offPlaces.length,
         productId: product.id,
         square: square.map((c) => c.key),
@@ -693,6 +700,21 @@ export class ImportsService {
         [id],
       );
       throw error;
+    }
+  }
+
+  /** Writes the alt text of a new product's photo at this place in its list. A missing alt text is never a reason to undo the product. */
+  private async describePhoto(productId: string, index: number, alt: string): Promise<boolean> {
+    try {
+      const done = await this.db.one(
+        `update public.product_images set alt_text = $3
+          where id = (select id from public.product_images where square_item_id = $1 order by sort_order offset $2 limit 1)
+          returning id`,
+        [productId, index, alt],
+      );
+      return !!done;
+    } catch {
+      return false;
     }
   }
 

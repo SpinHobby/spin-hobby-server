@@ -23,6 +23,8 @@ export interface DraftDetails {
   /** The character's name alone ("Rem") and the version on the box ("Flower Dress"), when the app could tell them (Gleamshelf apps from late November 2026). */
   character?: string | null;
   version?: string | null;
+  /** The main photo in words, for screen readers and search engines: plain text on one line, checked by a person before the product is added. */
+  altText?: string | null;
   /** How sure the app's cut-out is (0-1, with its reasons), and the share of the product still as photographed (0-1). */
   quality: DraftQuality | null;
   /** The app's listing health: a 0-100 score and the top fixes. */
@@ -145,6 +147,23 @@ const text = (value: unknown, field: string, max: number, required = false): str
   const clean = withoutControls(value).trim();
   if (required && !clean) throw new AppError(`The draft needs a ${field}.`);
   return clean.slice(0, max) || null;
+};
+
+/** The longest alt text kept (Gleamshelf's own limit): screen readers may cut a longer one. */
+export const ALT_TEXT_MAX = 125;
+
+/**
+ * A photo's alt text as one line of plain text: line breaks become spaces, and control characters, text-direction marks and broken characters
+ * are dropped. It is never HTML: whoever shows it must escape it like any other text. Anything that is not text is no alt text, so an odd
+ * value never costs the shop the draft.
+ */
+export const cleanAltText = (value: unknown): string | null => {
+  if (typeof value !== 'string') return null;
+  const line = value
+    .replace(/[\p{Bidi_Control}\p{Cs}]/gu, '')
+    .replace(/[\p{Cc}\s]+/gu, ' ')
+    .trim();
+  return [...line].slice(0, ALT_TEXT_MAX).join('').trim() || null;
 };
 
 const list = (value: unknown, field: string, count: number, max: number): string[] => {
@@ -307,6 +326,7 @@ export function parseDraft(raw: unknown): DraftInput {
       productType: text(d.productType, 'product type', 60),
       character: text(d.character, 'character', 120),
       version: text(d.version, 'version', 80),
+      altText: cleanAltText(d.altText),
       quality: parseQuality(d.quality),
       health: parseHealth(d.health),
       cleanFrom: CLEAN_FROM.find((c) => c === d.cleanFrom) ?? null,
