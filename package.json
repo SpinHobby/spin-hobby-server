@@ -58,7 +58,7 @@
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
     "eslint": "^10.17.0",
-    "eslint-config-prettier": "^10.1.8",
+    "eslint-config-prettier": "^10.2.0",
     "globals": "^17.14.0",
     "heic-decode": "^2.1.0",
     "pdfjs-dist": "^6.5.438",
