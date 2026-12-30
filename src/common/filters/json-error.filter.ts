@@ -34,6 +34,30 @@ export class JsonErrorFilter implements ExceptionFilter {
       });
       return;
     }
+    // A request the body parser refused (too large, broken JSON, unknown charset): the client's mistake, not the server's. Such errors
+    // carry a 4xx status and expose: true (http-errors); answer with that status, without an error log or a Sentry event.
+    const clientError = exception as {
+      status?: unknown;
+      expose?: unknown;
+      message?: unknown;
+    } | null;
+    if (
+      clientError &&
+      typeof clientError === 'object' &&
+      clientError.expose === true &&
+      typeof clientError.status === 'number' &&
+      clientError.status >= 400 &&
+      clientError.status < 500
+    ) {
+      res.status(clientError.status).json({
+        success: false,
+        error:
+          clientError.status === 413
+            ? 'The request is too large.'
+            : 'The request could not be read.',
+      });
+      return;
+    }
     // Postgres constraint messages are useful to staff but not safe to echo verbatim; log them instead.
     const requestId = res.locals?.requestId as string | undefined;
     this.logger.error(

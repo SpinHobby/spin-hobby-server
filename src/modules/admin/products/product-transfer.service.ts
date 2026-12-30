@@ -6,6 +6,7 @@ import { SquareCatalogClient } from '../../../integrations/square/square-catalog
 import { squareAccessToken, squareLocationId } from '../../../config/square.config.js';
 import { PhotoCleanupService } from '../../catalog/photo-cleanup.service.js';
 import { SquareSyncService } from '../../square-sync/square-sync.service.js';
+import { StoreService } from '../../store/store.service.js';
 import { AdminLog } from '../admin-log.service.js';
 import { downloadPhoto } from './download-photo.js';
 
@@ -44,6 +45,7 @@ export class ProductTransferService {
     private readonly sync: SquareSyncService,
     private readonly photos: PhotoCleanupService,
     private readonly log: AdminLog,
+    private readonly store: StoreService,
   ) {}
 
   /**
@@ -337,7 +339,12 @@ export class ProductTransferService {
     const toAdd = photoUrls.slice(alreadyThere);
     if (toAdd.length) {
       const buffers = await Promise.all(toAdd.map((url) => downloadPhoto(url)));
-      const saved = await this.square.attachPhotos(squareId, product.name, buffers);
+      const saved = await this.square.attachPhotos(
+        squareId,
+        product.name,
+        buffers,
+        await this.store.photoSide(),
+      );
       if (saved < toAdd.length)
         throw new AppError(`Square accepted only ${saved} of ${toAdd.length} photos.`, 502);
     }

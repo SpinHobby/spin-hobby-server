@@ -59,6 +59,26 @@ describe('admin account activity', () => {
     expect(body.summary).toMatchObject({ orders: 2, favourites: 2, alertsWaiting: 1, refunds: 1 });
   });
 
+  it("names each order's stage as the Orders list does: one staff cancelled reads Cancelled, not Refunded", async () => {
+    const before = (await activity(shopper.id).expect(200)).body.orders;
+    expect(before.map((o: any) => o.stage_label)).toEqual(['Pre-order', 'To ship']);
+
+    const [cancelled, refunded] = before.map((o: any) => o.id);
+    await pglite.query("update public.orders set status = 'refunded' where id = any($1::int[])", [
+      [cancelled, refunded],
+    ]);
+    await pglite.query(
+      `insert into public.order_events (order_id, event_type, data)
+       values ($1, 'refunded', '{"amount_cents": 100, "refund": 1, "cancel": true}'), ($2, 'refunded', '{"amount_cents": 100, "refund": 1}')`,
+      [cancelled, refunded],
+    );
+    const after = (await activity(shopper.id).expect(200)).body.orders;
+    expect(after.map((o: any) => [o.id, o.status, o.stage, o.stage_label])).toEqual([
+      [cancelled, 'refunded', 'cancelled', 'Cancelled'],
+      [refunded, 'refunded', 'refunded', 'Refunded'],
+    ]);
+  });
+
   it('is empty, not an error, for an account that has done nothing', async () => {
     const body = (await activity(staff.id).expect(200)).body;
     expect(body).toMatchObject({

@@ -47,6 +47,16 @@ Gleamshelf is also a photo computer: a gaming PC left on overnight that improves
 3. **Check.** Admin, **Photos**: whether the photo computer is on, a progress bar per batch, and each new photo beside the old one. **Use this photo** puts it in the old one's place through the
    existing photo editing (the original is hidden, never deleted); **Don't use** discards it; **Try again** queues it again; **Use all** applies every finished photo of a batch.
 
+**The shop's older photos.** Admin, Photos also lists the products shoppers can see whose main photo is not on the shop background yet
+(`GET /admin/product-backgrounds/transparent-candidates`, staff, read only) and sends the ticked ones in groups of 100: main photo only, cut out from the real
+photo, never drawn. Turned-down photos (also when the old one was brought back) and drawn ones are listed apart and not ticked. Photos with a cut-out and a background of their own, products whose first photo
+in Square is not on the website, and products kept in our own database are only named, with where to change them.
+
+The Photos and Descriptions screens do not ask for their lists on a timer: they wait at `GET /admin/job-news?kind=photos|descriptions&since=<version>` (staff;
+answered when a job changes, or after 200 s) and load the list again only then. A finished or failed job is told at once; with `quiet=<seconds>` progress and
+staff's own changes are held back that long. The versions are in the server's memory (`src/modules/admin/job-news`) and move with the requests that change a
+job; claims are not counted, because the photo computer claims even when there is no work.
+
 Tables: `photo_batches`, `photo_jobs` (migration `20261013130000_photo_jobs.sql`). A photo is in the queue once (a partial unique index). Nothing is applied automatically.
 
 ## Backgrounds (the shop's own, not Square's)
@@ -157,6 +167,23 @@ Table: `model_jobs` (migration `20261205090000_model_jobs.sql`, which also makes
 `20261205110000_model_jobs_page.sql`). The rules are in
 `admin/model-jobs/model-job-rules.ts`.
 
+## Where the face is (large pictures framed on it)
+
+A large, cropped picture of a product (behind a home page banner ad) is framed on the photo's focus point (`photo_focus`): x and y in percent,
+and a zoom of 1 to 4. Staff can set one by hand; the photo computer can find the rest. Only with `FACE_POINTS=on`: otherwise a claim
+answers an empty list and a report keeps nothing.
+
+1. **Claim.** `POST /gleamshelf/face-points/claim` answers `{ photos: [{ productId, imageUrl }] }`: the main photos of up to 20 products
+   shoppers can see that have no point and have not been answered or cleared before, in product order. Send `{ after: <the last productId> }`
+   for the next ones, until the list is empty. Nothing is reserved.
+2. **Report.** `POST /gleamshelf/face-points/report` with `{ productId, imageUrl, point: { x, y, zoom } }`, or `point: null` when there is no
+   face. A photo it could not look at is not reported, so it is offered again on the next run. `saved` is false when the answer was not used.
+
+The first answer for a photo is kept and a person's choice always wins: a point staff set is never changed, and a photo whose point they
+cleared is not asked about again. A new main photo is. Both routes need the app's token.
+
+Table: `photo_face_looks`, and `photo_focus.set_by` (`person` or `app`), in the migration `20261223195754_face_points.sql`.
+
 ## Not done yet
 
 - A badge in the sidebar with the number of drafts and of new photos waiting to be checked.
@@ -222,10 +249,13 @@ The website's "Get the app" form posts here. Nothing is emailed from this server
 | --- | --- | --- |
 | `POST /gleamshelf/signups` | anyone (5 an hour per address) | `{ email, shopName, sells, computer: 'mac' \| 'windows' \| 'both', news?: boolean, lang?: 'en' \| 'ja' }` → `{ saved: true }`, the same answer with or without news |
 | `GET /gleamshelf/signups` | owner | newest first: the shop's details, `news`, and with news the words of the news box the person ticked, in the form's language (`SIGNUP_CONSENT` in `dto/usage.dto.ts`), and when |
+| `POST /gleamshelf/signups/:id/stop-news` | owner | for someone who wrote in to stop news: `news` false and the consent words cleared, the rest of the row kept → `{ stopped: true }`; 404 for an unknown id |
+| `DELETE /gleamshelf/signups/:id` | owner | for someone who wrote in to be deleted: the row is gone for good → `{ deleted: true }`; 404 for an unknown id |
 
 Asking for the download never needs agreeing to news (the owner's decision): `news` is its own box, not pre-ticked, false when left out.
 A sign-up without news is kept with `news` false and no consent words; with news, the words of the box are kept. One row per email address
-(lowercased): signing up again replaces the shop's details, the news choice and the time. Tables: `gleamshelf_usage_reports`,
+(lowercased): signing up again replaces the shop's details, the news choice and the time. Nothing deletes a sign-up on a schedule: the owner stops
+news for one or deletes it when the person asks (the admin's dashboard, Gleamshelf sign-ups). Tables: `gleamshelf_usage_reports`,
 `gleamshelf_signups` (migrations `20261204150000_gleamshelf_usage.sql` and `20261205100000_gleamshelf_signup_news.sql`), readable only by
 the service role.
 

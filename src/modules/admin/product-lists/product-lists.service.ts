@@ -1,3 +1,4 @@
+import { shopDay } from '../../../common/shop-day.js';
 import { Injectable } from '@nestjs/common';
 import { AppError, notFound } from '../../../common/errors.js';
 import { likePattern } from '../../../common/validation/rules.js';
@@ -97,15 +98,6 @@ const toEntry = (r: RowQueryResult): ProductListEntry => ({
 export const displayName = (e: Pick<ProductListEntry, 'name' | 'variationName'>) =>
   e.variationName ? `${e.name} – ${e.variationName}` : e.name;
 
-/** The shop's day, YYYY-MM-DD (Toronto time, like the rest of the admin). */
-const shopDate = () =>
-  new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Toronto',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date());
-
 interface SavedListSummary {
   id: string;
   name: string;
@@ -181,7 +173,7 @@ export class ProductListsService {
   async export(dto: ExportDto): Promise<{ fileName: string; bytes: Buffer; skipped: number }> {
     const entries = await this.rowsFor(dto.variationIds);
     if (!entries.length) throw new AppError('None of these products can be listed.', 404);
-    const date = shopDate();
+    const date = shopDay();
     const rows: CatalogueRow[] = entries.map((e) => ({
       sku: e.sku,
       upc: e.upc,

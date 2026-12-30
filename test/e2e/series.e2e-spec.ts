@@ -81,6 +81,15 @@ describe('series list', () => {
     await http.put(`/admin/series/${other}`).set(as).send({ name: 'リゼロ' }).expect(409);
   });
 
+  it('keeps the alternate names in the order entered, each once', async () => {
+    const add = (aliases: string[]) =>
+      http.post('/admin/series').set(as).send({ name: 'Frieren', aliases }).expect(200);
+    await add(['葬送のフリーレン', 'フリーレン']);
+    await add(['Sousou no Frieren', '葬送のフリーレン']);
+    const series = (await seriesList()).find((s: { name: string }) => s.name === 'Frieren');
+    expect(series.aliases).toEqual(['葬送のフリーレン', 'フリーレン', 'Sousou no Frieren']);
+  });
+
   it('checks who is asking and what was asked', async () => {
     await http.get('/admin/series').expect(401);
     await http.get('/admin/series').set({ Authorization: shopper.auth }).expect(403);

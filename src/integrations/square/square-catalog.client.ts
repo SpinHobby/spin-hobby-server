@@ -11,6 +11,7 @@ import {
   squareLocationId,
 } from '../../config/square.config.js';
 import type { ExternalJson } from '../../common/external-json.js';
+import type { PhotoSide } from '../../common/photo-side.js';
 import { isHiddenInSquareItself } from './visibility.js';
 import { AppError, errorText } from '../../common/errors.js';
 import { escapeHtml } from '../../common/html.js';
@@ -229,9 +230,15 @@ export class SquareCatalogClient {
   }
 
   /** Makes `photo` the item's primary picture. A failure is logged, never thrown: the item itself is already saved. */
-  private async attachPhoto(itemId: string, name: string, photo: Buffer, isPrimary = true) {
+  private async attachPhoto(
+    itemId: string,
+    name: string,
+    photo: Buffer,
+    maxSide: PhotoSide,
+    isPrimary = true,
+  ) {
     try {
-      const processedPhoto = await processForSquare(photo);
+      const processedPhoto = await processForSquare(photo, maxSide);
       await this.client.catalog.images.create({
         request: {
           idempotencyKey: randomUUID(),
@@ -542,13 +549,18 @@ export class SquareCatalogClient {
   }
 
   /**
-   * Adds photos to an item (converted to JPEG; the first becomes the main picture).
+   * Adds photos to an item, each at most `maxSide` on its long side (see `processForSquare`; the first becomes the main picture).
    * Returns how many were saved, so a caller that deletes its own copies can check they all arrived.
    */
-  async attachPhotos(itemId: string, name: string, photos: Buffer[]): Promise<number> {
+  async attachPhotos(
+    itemId: string,
+    name: string,
+    photos: Buffer[],
+    maxSide: PhotoSide,
+  ): Promise<number> {
     let saved = 0;
     for (const [index, photo] of photos.entries()) {
-      if (await this.attachPhoto(itemId, name, photo, index === 0)) saved += 1;
+      if (await this.attachPhoto(itemId, name, photo, maxSide, index === 0)) saved += 1;
     }
     return saved;
   }
@@ -675,7 +687,7 @@ export class SquareCatalogClient {
     name: string;
     description?: string;
     price: number; // smallest currency unit, e.g. cents
-    photo?: { buffer: Buffer; mimetype: string };
+    photo?: { buffer: Buffer; maxSide: PhotoSide };
     hidden: boolean;
     categoryId?: string;
     /** Barcode (UPC / EAN / JAN), digits only; Square's POS scans it. */
@@ -724,7 +736,7 @@ export class SquareCatalogClient {
     );
 
     if (createdItem?.id && item.photo)
-      await this.attachPhoto(createdItem.id, item.name, item.photo.buffer);
+      await this.attachPhoto(createdItem.id, item.name, item.photo.buffer, item.photo.maxSide);
 
     return createdItem;
   }
@@ -742,7 +754,7 @@ export class SquareCatalogClient {
     price: number; // smallest currency unit, e.g. cents
     hidden: boolean;
     categoryId?: string;
-    photo?: { buffer: Buffer; mimetype: string };
+    photo?: { buffer: Buffer; maxSide: PhotoSide };
     removePhoto?: boolean;
   }) {
     const existing = await this.retrieveObject(update.itemId);
@@ -816,7 +828,12 @@ export class SquareCatalogClient {
     );
 
     if (updatedItem?.id && update.photo)
-      await this.attachPhoto(updatedItem.id, update.name, update.photo.buffer);
+      await this.attachPhoto(
+        updatedItem.id,
+        update.name,
+        update.photo.buffer,
+        update.photo.maxSide,
+      );
 
     return updatedItem;
   }

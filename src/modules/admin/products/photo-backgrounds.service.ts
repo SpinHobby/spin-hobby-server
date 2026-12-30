@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import sharp from 'sharp';
+import { ByteCache } from '../../../common/byte-cache.js';
 import { AppError, notFound } from '../../../common/errors.js';
 import { photoEvents } from '../../../common/photo-events.js';
 import { Db } from '../../../database/db.service.js';
@@ -31,8 +32,11 @@ interface CutoutRow {
   transparent: boolean;
 }
 
-/** Photos on a background, made for places that cannot show transparency (eBay, link previews), kept for a while. */
-const COMPOSED_CACHE = 80;
+/**
+ * The memory for photos on a background, made for places that cannot show transparency (eBay, link previews) and kept for a while: about
+ * twenty of them, on a server with 512 MB for everything.
+ */
+const COMPOSED_CACHE_BYTES = 24 * 1024 * 1024;
 
 const present = (r: BackgroundRow) => ({
   id: r.id,
@@ -62,7 +66,7 @@ export class PhotoBackgroundsService {
     photoEvents.on(() => this.composed.clear());
   }
 
-  private readonly composed = new Map<string, Buffer>();
+  private readonly composed = new ByteCache(COMPOSED_CACHE_BYTES);
 
   // ---- the library ------------------------------------------------------------------------------------------------------------------
 
@@ -305,8 +309,6 @@ export class PhotoBackgroundsService {
       backgroundUrl ? downloadPhoto(backgroundUrl) : Promise.resolve(null),
     ]);
     const photo = await composeOnBackground(cutout, back);
-    if (this.composed.size >= COMPOSED_CACHE)
-      this.composed.delete(this.composed.keys().next().value!);
     this.composed.set(key, photo);
     return photo;
   }
