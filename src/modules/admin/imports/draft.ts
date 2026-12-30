@@ -160,8 +160,8 @@ export const ALT_TEXT_MAX = 125;
 export const cleanAltText = (value: unknown): string | null => {
   if (typeof value !== 'string') return null;
   const line = value
-    .replace(/[\p{Cc}\s]+/gu, ' ')
     .replace(/[\p{Bidi_Control}\p{Cs}]/gu, '')
+    .replace(/[\p{Cc}\s]+/gu, ' ')
     .trim();
   return [...line].slice(0, ALT_TEXT_MAX).join('').trim() || null;
 };

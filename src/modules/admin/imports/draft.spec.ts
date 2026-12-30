@@ -44,6 +44,7 @@ describe('parseDraft altText', () => {
   it('is one line without control, direction or broken characters', () => {
     expect(alt('  Rem\r\n Figure\u0000\u2028Re:Zero ')).toBe('Rem Figure Re:Zero');
     expect(alt('Rem\u202e Figure\ud800')).toBe('Rem Figure');
+    expect(alt('Rem \u202e Figure \ud800 box')).toBe('Rem Figure box');
   });
 
   it('is plain text: markup is kept as the characters it is, for the page to escape', () => {

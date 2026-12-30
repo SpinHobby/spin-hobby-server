@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { SquareCatalogClient } from '../../src/integrations/square/square-catalog.client.js';
 import { QuickAddService } from '../../src/modules/admin/products/quick-add.service.js';
 import { mockFetch, seedProduct } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
@@ -17,6 +18,7 @@ afterAll(() => {
 });
 const { http, owner, staff, shopper } = shop;
 const quickAdd = shop.app.get(QuickAddService);
+const square = shop.app.get(SquareCatalogClient);
 
 /** A tiny JPEG-typed upload; the storage is local in tests (no network). */
 const PHOTO = Buffer.from(
@@ -874,6 +876,94 @@ describe('the alt text of a draft', () => {
       [productId],
     );
     expect(rows.rows).toEqual([{ alt_text: null }, { alt_text: ALT }]);
+  });
+
+  it('goes on the first photo the website shows when the product is added in Square', async () => {
+    const item = {
+      id: 'SQ_ALT',
+      type: 'ITEM',
+      created_at: '2026-12-30T00:00:00Z',
+      updated_at: '2026-12-30T00:00:00Z',
+      item_data: {
+        name: body.name,
+        image_ids: ['ALT_IMG1', 'ALT_IMG2'],
+        variations: [
+          {
+            id: 'SQ_ALT_V',
+            type: 'ITEM_VARIATION',
+            item_variation_data: { name: 'Regular', price_money: { amount: body.priceCents } },
+          },
+        ],
+      },
+    };
+    const urlOf = (id: string) =>
+      `https://items-images-sandbox.s3.us-west-2.amazonaws.com/files/${id}.jpg`;
+    const spies = [
+      vi.spyOn(square, 'getOrCreateCategoryId').mockResolvedValue('SQCAT'),
+      vi.spyOn(square, 'createLocationItem').mockResolvedValue({
+        id: 'SQ_ALT',
+        item_data: { variations: [{ id: 'SQ_ALT_V' }] },
+      }),
+      vi
+        .spyOn(square, 'attachPhotos')
+        .mockImplementation((_id, _name, photos) => Promise.resolve(photos.length)),
+      vi.spyOn(square, 'setInitialInventoryCount').mockResolvedValue(body.stockCount),
+      vi.spyOn(square, 'readImageIds').mockResolvedValue(item.item_data.image_ids),
+    ];
+    // what the shop reads back from Square, and the photos it downloads to send there
+    const net = mockFetch({
+      'https://proj.supabase.co/storage/v1/object/public/product-images/': () =>
+        new Response(PHOTO, { headers: { 'content-type': 'image/jpeg' } }),
+      'https://proj.supabase.co/storage/v1/object/product-images': () => [],
+      'https://assets.1kuji.com/up/': () =>
+        new Response(Buffer.from('official-jpeg'), { headers: { 'content-type': 'image/jpeg' } }),
+      '/v2/catalog/batch-retrieve': (init) => {
+        const ids = JSON.parse(String(init?.body)).object_ids as string[];
+        return {
+          objects: ids.map((id) =>
+            id === 'SQ_ALT' ? item : { id, type: 'IMAGE', image_data: { url: urlOf(id) } },
+          ),
+        };
+      },
+      '/v2/catalog/search': () => ({ objects: [] }),
+      '/v2/inventory/counts/batch-retrieve': () => ({
+        counts: [{ catalog_object_id: 'SQ_ALT_V', quantity: String(body.stockCount) }],
+      }),
+    });
+    try {
+      const { token } = await connectedApp();
+      const id = (
+        await send(token, draft({ sourceKey: 'alt-text-key-07', altText: ALT, official })).expect(
+          200,
+        )
+      ).body.id as string;
+      const done = await http
+        .post(`/admin/imports/${id}/add`)
+        .set({ Authorization: staff.auth })
+        .send({
+          ...body,
+          photos: [
+            { key: 'official', square: true, ebay: false, website: false },
+            { key: 'studio', square: true, ebay: false, website: true },
+          ],
+        })
+        .expect(200);
+      expect(done.body.product.id).toBe('SQ_ALT');
+      const rows = await shop.pglite.query(
+        `select square_image_id, alt_text from public.product_images
+          where square_item_id = 'SQ_ALT' order by sort_order`,
+      );
+      expect(rows.rows).toEqual([
+        { square_image_id: 'ALT_IMG1', alt_text: null },
+        { square_image_id: 'ALT_IMG2', alt_text: ALT },
+      ]);
+      const [product] = (await http.get('/products?ids=SQ_ALT').expect(200)).body.items;
+      expect(product.images).toEqual([urlOf('ALT_IMG2')]);
+      expect(product.alts).toEqual({ [urlOf('ALT_IMG2')]: ALT });
+    } finally {
+      net.restore();
+      spies.forEach((x) => x.mockRestore());
+    }
   });
 
   it('stays with its photo when the photos of the product are put in another order', async () => {
