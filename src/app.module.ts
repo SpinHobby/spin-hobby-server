@@ -22,6 +22,7 @@ import { GleamshelfUpdatesModule } from './modules/gleamshelf-updates/gleamshelf
 import { GlossaryModule } from './modules/glossary/glossary.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { MailingListModule } from './modules/mailing-list/mailing-list.module.js';
+import { NotesModule } from './modules/notes/notes.module.js';
 import { OpsModule } from './modules/ops/ops.module.js';
 import { OrdersModule } from './modules/orders/orders.module.js';
 import { PaymentsModule } from './modules/payments/payments.module.js';
@@ -33,7 +34,6 @@ import { SampleModule } from './modules/sample/sample.module.js';
 import { SquareSyncModule } from './modules/square-sync/square-sync.module.js';
 import { StoreModule } from './modules/store/store.module.js';
 import { WebhooksModule } from './modules/webhooks/webhooks.module.js';
-import { NotesModule } from './modules/notes/notes.module.js';
 
 /**
  * The root module: lists the feature modules and registers the two things that apply to every
