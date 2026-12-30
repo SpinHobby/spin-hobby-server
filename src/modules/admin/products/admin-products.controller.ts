@@ -23,10 +23,12 @@ import { QuickAddService } from './quick-add.service.js';
 import { SquarePhotosService } from './square-photos.service.js';
 import { PhotoBackgroundsService } from './photo-backgrounds.service.js';
 import { ChannelPhotosService } from './channel-photos.service.js';
+import { PhotoAltsService } from './photo-alts.service.js';
 import { PhotoFramesService } from './photo-frames.service.js';
 import { PhotoFocusService } from './photo-focus.service.js';
 import { WebsitePhotosService } from './website-photos.service.js';
 import { WebsitePhotoDto } from './dto/website-photo.dto.js';
+import { PhotoAltDto } from './dto/photo-alt.dto.js';
 import { PhotoFrameDto } from './dto/photo-frame.dto.js';
 import { ChannelPhotosDto } from './dto/channel-photos.dto.js';
 import { CatalogSearchService } from './catalog-search.service.js';
@@ -60,6 +62,7 @@ export class AdminProductsController {
     private readonly frames: PhotoFramesService,
     private readonly focus: PhotoFocusService,
     private readonly website: WebsitePhotosService,
+    private readonly alts: PhotoAltsService,
   ) {}
 
   /**
@@ -198,6 +201,26 @@ export class AdminProductsController {
     return {
       success: true,
       offWebsite: await this.website.set(admin.id, squareItemId, dto.id, dto.onWebsite),
+    };
+  }
+
+  /** What each of the product's photos shows, in words (the ones that have an alt text), by address. */
+  @Get('products/:id/photo-alts')
+  async photoAlts(@Param('id') squareItemId: string) {
+    return { success: true, alts: await this.alts.list(squareItemId) };
+  }
+
+  /** Saves one photo's alt text (blank: none). The website shows it at once; Square is not told. */
+  @Put('products/:id/photo-alt')
+  @HttpCode(200)
+  async photoAlt(
+    @CurrentUser() admin: AppUser,
+    @Param('id') squareItemId: string,
+    @Body() dto: PhotoAltDto,
+  ) {
+    return {
+      success: true,
+      alts: await this.alts.set(admin.id, squareItemId, dto.url, dto.altText),
     };
   }
 
