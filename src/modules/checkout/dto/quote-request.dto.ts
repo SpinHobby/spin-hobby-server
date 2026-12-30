@@ -1,8 +1,10 @@
 import { AppError } from '../../../common/errors.js';
 import { Rule } from '../../../common/validation/decorators.js';
-import { positiveInteger, stringValue } from '../../../common/validation/rules.js';
+import { email, positiveInteger, stringValue } from '../../../common/validation/rules.js';
 import type { QuoteInput } from '../../orders/quote.service.js';
 import { normalizePostal } from '../../shipping/shipping-math.js';
+import { deliveryMethod, type DeliveryMethod } from '../../orders/delivery.js';
+import { holdToken } from '../../orders/own-hold.js';
 
 export const MAX_CART_LINES = 40;
 export const MAX_LINE_QUANTITY = 99;
@@ -55,9 +57,23 @@ export function discountCode(value: unknown): string | null {
   return value.trim() || null;
 }
 
+/** The buyer's email, lower-cased; one still being typed counts as not given, so it never stops a price from showing. */
+export function buyerEmail(value: unknown): string | null {
+  try {
+    return email(value);
+  } catch {
+    return null;
+  }
+}
+
 /** An optional short text (a courier option id, a city): at most `max` characters, else null. */
 export function optionalShort(value: unknown, max: number): string | null {
   return typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
+}
+
+/** An optional order number; anything else counts as not given. */
+export function orderNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
 /** A whole cart request as sent by the storefront (used where the cart is nested inside another request). */
@@ -72,6 +88,7 @@ export function cartRequest(value: unknown): QuoteInput {
     province: shipToProvince(cart.province),
     discountCode: discountCode(cart.discountCode),
     ...shippingTo(cart),
+    delivery: deliveryMethod(cart.delivery),
   };
 }
 
@@ -115,6 +132,10 @@ export class QuoteRequestDto implements QuoteInput {
   @Rule(discountCode)
   discountCode: string | null = null;
 
+  /** The buyer's email, once typed (optional; a malformed one is ignored). Only a once-per-customer discount code looks at it. */
+  @Rule(buyerEmail)
+  email: string | null = null;
+
   /** The postal or ZIP code, for live courier rates (optional; a malformed one is ignored). */
   @Rule((v) => (typeof v === 'string' ? v.slice(0, 12) : null))
   postalCode: string | null = null;
@@ -125,4 +146,25 @@ export class QuoteRequestDto implements QuoteInput {
   /** The courier option picked from a quote (its id), optional. */
   @Rule((v) => optionalShort(v, 80))
   shippingOption: string | null = null;
+
+  /**
+   * `ship` (the default) or `pickup`: collected in Calgary, free, taxed as a sale in Alberta whatever country and province are sent.
+   * Refused (400 `PICKUP_UNAVAILABLE`) while the server doesn't offer pickup, or for a cart with a pre-order.
+   */
+  @Rule(deliveryMethod)
+  delivery: DeliveryMethod = 'ship';
+
+  /**
+   * The `holdToken` an earlier `POST /checkout/intent` of this tab returned (optional). Proves that checkout is the buyer's own, so
+   * while unpaid it doesn't hold its items against them. Anything else is ignored.
+   */
+  @Rule(holdToken)
+  holdToken: string | null = null;
+
+  /**
+   * An order whose payment the buyer never heard back about (optional). The answer then carries `aboutOrder`: how that payment stands
+   * (`paid`, `refunded`, `unpaid` or `checking`), or null unless the `holdToken` or the signed-in account proves the order is theirs.
+   */
+  @Rule(orderNumber)
+  aboutOrder: number | null = null;
 }

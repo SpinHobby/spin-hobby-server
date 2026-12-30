@@ -1,5 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { gleamshelfSiteOrigin, originAllowed, shopAssistantEnabled } from './app.config.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  apiDocsEnabled,
+  gleamshelfSiteOrigin,
+  originAllowed,
+  shopAssistantEnabled,
+} from './app.config.js';
 
 describe('originAllowed', () => {
   afterEach(() => {
@@ -35,6 +40,38 @@ describe('gleamshelfSiteOrigin', () => {
     expect(gleamshelfSiteOrigin('https://gleamshelf.com.evil.example')).toBe(false);
     expect(originAllowed('https://gleamshelf.com')).toBe(false);
   });
+});
+
+describe('apiDocsEnabled', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    { where: 'local', NODE_ENV: 'development', APP_ENV: '', API_DOCS: '', served: true },
+    { where: 'local', NODE_ENV: 'development', APP_ENV: '', API_DOCS: 'off', served: true },
+    { where: 'tests', NODE_ENV: 'test', APP_ENV: '', API_DOCS: '', served: true },
+    { where: 'staging', NODE_ENV: 'production', APP_ENV: 'staging', API_DOCS: '', served: false },
+    {
+      where: 'staging',
+      NODE_ENV: 'production',
+      APP_ENV: 'staging',
+      API_DOCS: 'yes',
+      served: false,
+    },
+    { where: 'staging', NODE_ENV: 'production', APP_ENV: 'staging', API_DOCS: 'on', served: true },
+    { where: 'staging', NODE_ENV: '', APP_ENV: 'staging', API_DOCS: '', served: false },
+    { where: 'the live site', NODE_ENV: 'production', APP_ENV: '', API_DOCS: '', served: false },
+    { where: 'the live site', NODE_ENV: 'production', APP_ENV: '', API_DOCS: 'on', served: false },
+  ])(
+    'on $where (NODE_ENV="$NODE_ENV") with API_DOCS="$API_DOCS": $served',
+    ({ NODE_ENV, APP_ENV, API_DOCS, served }) => {
+      vi.stubEnv('NODE_ENV', NODE_ENV);
+      vi.stubEnv('APP_ENV', APP_ENV);
+      vi.stubEnv('API_DOCS', API_DOCS);
+      expect(apiDocsEnabled()).toBe(served);
+    },
+  );
 });
 
 describe('shopAssistantEnabled', () => {

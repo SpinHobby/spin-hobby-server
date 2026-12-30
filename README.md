@@ -85,6 +85,7 @@ npm run typecheck && npm run lint && npm run format:check && npm test && npm run
 | Get started as an intern | [`docs/INTERNS.md`](docs/INTERNS.md) |
 | Understand how the code is organised | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
 | Add a new endpoint, step by step | [`docs/ADD-AN-ENDPOINT.md`](docs/ADD-AN-ENDPOINT.md) |
+| Know how the shop counts days and times (Calgary) | [`docs/SHOP-TIME.md`](docs/SHOP-TIME.md) |
 | Know how to branch, commit and open a PR | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
 | See every setting the server reads | [`.env.example`](.env.example) |
 | Set up or use the staging site | [`STAGING.md`](STAGING.md) |

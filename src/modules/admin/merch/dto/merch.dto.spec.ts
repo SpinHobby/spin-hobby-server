@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { ORDER_BY_DAY_MESSAGE } from '../../../../common/order-by-day.js';
 import { AppValidationPipe } from '../../../../common/validation/validation.pipe.js';
 import { sentFields } from '../../dto/defined-fields.js';
 import { CreateManualProductDto } from './create-manual-product.dto.js';
@@ -83,7 +84,8 @@ describe('CreateManualProductDto', () => {
       { ...ok, imageUrls: ['http://insecure.example/y.jpg'] },
       'Photo URLs must start with https://',
     ],
-    [{ ...ok, orderByDate: 'soon' }, 'Invalid order-by date.'],
+    [{ ...ok, orderByDate: 'soon' }, ORDER_BY_DAY_MESSAGE],
+    [{ ...ok, orderByDate: '2027-01-31T18:00:00-06:00' }, ORDER_BY_DAY_MESSAGE],
     [{ ...ok, releaseMonth: 'spring' }, 'Invalid release month.'],
     [{ ...ok, categoryId: 'nope' }, 'Invalid category.'],
     [{ ...ok, compareAtCents: -5 }, 'Enter a price above $0.'],

@@ -1309,6 +1309,40 @@ const ROWS: Row[] = [
     113,
     'blindbox',
   ],
+  // ---- a second Miku, so a search for "miku" finds two series (Hatsune Miku in Vocaloid, Miku Nakano here)
+  [
+    'Miku Nakano Fuwa Fuwa Plush (20 cm)',
+    'Character Plush',
+    'The Quintessential Quintuplets',
+    'Miku Nakano',
+    'Sega',
+    32,
+    'in:5',
+    114,
+    'plush',
+  ],
+  [
+    'Miku Nakano Mascot Plush',
+    'Mascot Plush',
+    'The Quintessential Quintuplets',
+    'Miku Nakano',
+    'Movic',
+    18,
+    'in:2',
+    115,
+    'plush',
+  ],
+  [
+    'Miku Nakano Big Plush: Headphones Ver.',
+    'Character Plush',
+    'The Quintessential Quintuplets',
+    'Miku Nakano',
+    'Sega',
+    45,
+    'pre:2027-05:40',
+    116,
+    'plush',
+  ],
 ];
 
 const BLURB: Record<Kind, string> = {

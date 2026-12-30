@@ -33,8 +33,14 @@ export class CheckoutController {
   @Post('cart/quote')
   @HttpCode(200)
   async quote(@Body() dto: QuoteRequestDto, @CurrentUser() user: AppUser | null) {
-    // who is buying matters for products only some customers can buy (Admin > product > Rewards points)
-    return { success: true, ...(await this.quotes.quote({ ...dto, userId: user?.id ?? null })) };
+    const { holdToken, aboutOrder, ...cart } = dto;
+    const userId = user?.id ?? null;
+    const owner = { userId, holdToken };
+    // who is buying matters for products only some customers can buy (Admin > product > Rewards points), and the buyer's own
+    // unfinished checkout (by account or by the tab's token) doesn't hold stock against them
+    const quote = await this.quotes.quote({ ...cart, userId }, undefined, { owner });
+    if (!aboutOrder) return { success: true, ...quote };
+    return { success: true, ...quote, aboutOrder: await this.quotes.ownPayment(owner, aboutOrder) };
   }
 
   /**
@@ -47,8 +53,15 @@ export class CheckoutController {
   async intent(@CurrentUser() user: AppUser | null, @Body() dto: CheckoutIntentDto) {
     const started = await this.payments.start(
       dto.quote,
-      { email: dto.email, billing: dto.billing, shipping: dto.shipping },
+      {
+        email: dto.email,
+        billing: dto.billing,
+        shipping: dto.shipping,
+        gift: { message: dto.giftMessage, hidePrices: dto.giftHidePrices },
+      },
       user,
+      dto.source,
+      dto.holdToken,
     );
     return { success: true, ...started };
   }

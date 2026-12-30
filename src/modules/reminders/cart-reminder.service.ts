@@ -3,6 +3,7 @@ import { AppError } from '../../common/errors.js';
 import { Db } from '../../database/db.service.js';
 import type { StorefrontProductRow } from '../../database/rows.js';
 import { EmailService } from '../../integrations/email/email.service.js';
+import { PAYMENT_RECORDED_AT } from '../orders/payment-recorded.js';
 
 export type SavedLine = { variationId: string; quantity: number };
 
@@ -66,7 +67,7 @@ export class CartReminderService {
     );
     // kept apart from email_opt_outs, which ticking the cart box clears: a yes to cart reminders is not a yes to marketing email
     await this.db.exec(
-      'insert into public.marketing_stops (email) values ($1) on conflict do nothing',
+      'insert into public.marketing_stops (email) values ($1) on conflict (email) do update set stopped_at = now()',
       [row.email],
     );
     return true;
@@ -86,7 +87,7 @@ export class CartReminderService {
           and r.updated_at < $1::timestamptz - make_interval(hours => $2)
           and r.updated_at > $1::timestamptz - make_interval(days => $3)
           and not exists (select 1 from public.email_opt_outs x where x.email = r.email)
-          and not exists (select 1 from public.orders o where o.billing_email = r.email and o.paid_at >= r.updated_at)
+          and not exists (select 1 from public.orders o where o.billing_email = r.email and ${PAYMENT_RECORDED_AT} >= r.updated_at)
         order by r.updated_at
         limit 50`,
       [now.toISOString(), REMIND_AFTER_HOURS, FORGET_AFTER_DAYS],

@@ -1,11 +1,12 @@
 import sharp, { type OutputInfo, type Sharp } from 'sharp';
 import { AppError } from '../../../common/errors.js';
-import { MAX_PHOTO_SIDE } from '../../cashier/image-processing.js';
+import { oneAtATime } from '../../../common/photo-queue.js';
+import { photoBlendOn } from '../../../config/storage.config.js';
 import { blendOnBackground } from './blend-photo.js';
 
-/** The finished photo is a square this many pixels wide: the same as the longest side the shop keeps any photo at (MAX_PHOTO_SIDE), so a
- *  cut-out on the shop background is as sharp as the photo it came from (it was 1600: spin-hobby#110). */
-export const PHOTO_SIZE = MAX_PHOTO_SIDE;
+/** The finished photo is a square this many pixels wide (it was 1600: spin-hobby#110), whatever photo size the shop chose: the product is
+ *  scaled to fill the square, so a bigger one would only enlarge it, and this work already needs the most memory of all photo steps. */
+export const PHOTO_SIZE = 3072;
 /** Space left around the product on each side, as a share of the square (the admin's preview uses the same). */
 export const PHOTO_PADDING = 0.08;
 
@@ -20,7 +21,7 @@ export async function composeOnBackground(
   background: Buffer | null,
   size = PHOTO_SIZE,
 ): Promise<Buffer> {
-  return placeCutout(cutout, background, size, false);
+  return oneAtATime(() => placeCutout(cutout, background, size, false));
 }
 
 /**
@@ -28,8 +29,15 @@ export async function composeOnBackground(
  * square, as a PNG. Wherever it is shown, the shop's background shows through, so one setting changes the background of every such photo.
  */
 export async function transparentPhoto(cutout: Buffer, size = PHOTO_SIZE): Promise<Buffer> {
-  return placeCutout(cutout, null, size, true);
+  return oneAtATime(() => placeCutout(cutout, null, size, true));
 }
+
+/**
+ * The blended look (blend-photo.ts) is made only where PHOTO_BLEND=on. It works on the whole 2000 px square as numbers and needs several
+ * hundred MB for one photo, more than a small server has: the live server restarted out of memory the day it arrived (2026-12-11). Without
+ * the switch a product is placed on the background the plain way below (centred, with its soft outline shadow), as before.
+ */
+const blendIsOn = (): boolean => photoBlendOn();
 
 async function placeCutout(
   cutout: Buffer,
@@ -52,7 +60,7 @@ async function placeCutout(
   const { width, height } = product.info;
   const left = Math.round((size - width) / 2);
   const top = Math.round((size - height) / 2);
-  if (background && !transparent)
+  if (background && !transparent && blendIsOn())
     return blendedOnBackground(product.data, left, top, background, size);
 
   // the shadow: the product's outline, faint and blurred, a little lower (as on Gleamshelf's own studio square)
@@ -159,7 +167,7 @@ export async function hasTransparency(bytes: Buffer): Promise<boolean> {
   try {
     const image = sharp(bytes);
     const { hasAlpha } = await image.metadata();
-    return !!hasAlpha && !(await image.stats()).isOpaque;
+    return !!hasAlpha && !(await oneAtATime(() => image.stats())).isOpaque;
   } catch {
     return false;
   }
@@ -173,6 +181,14 @@ export async function cropToProduct(
   photo: Buffer,
   rect: { x: number; y: number; width: number; height: number },
   margin = 0.04,
+): Promise<Buffer> {
+  return oneAtATime(() => cropped(photo, rect, margin));
+}
+
+async function cropped(
+  photo: Buffer,
+  rect: { x: number; y: number; width: number; height: number },
+  margin: number,
 ): Promise<Buffer> {
   const upright = await sharp(photo).rotate().toBuffer({ resolveWithObject: true });
   const { width: W, height: H } = upright.info;

@@ -69,6 +69,9 @@ const own = async () =>
     string,
     string | null
   >;
+/** The products the public list marks as showing on their box art. */
+const onBoxArt = async () =>
+  (await http.get('/product-photos/backgrounds').expect(200)).body.boxArt as string[];
 const boxArt = async (itemId: string, rgb: [number, number, number], size = 800, status = 200) =>
   http
     .put(`/admin/products/${itemId}/box-art`)
@@ -137,6 +140,7 @@ describe("a product's own background", () => {
     const art = (await boxArt('PB_RAM', [40, 90, 160])).body.background.boxArtUrl as string;
     expect(art).toMatch(/\/product-images\/backgrounds\//);
     expect(await own()).toEqual({ PB_RAM: null }); // still white: having box art does not choose it
+    expect(await onBoxArt()).toEqual([]);
     expect(
       (await http.get('/admin/product-backgrounds/box-art-candidates').set(asStaff)).body.items,
     ).toEqual([]);
@@ -152,6 +156,7 @@ describe("a product's own background", () => {
     expect(many.changed).toBe(1);
     expect(many.skipped).toBeGreaterThanOrEqual(1);
     expect(await own()).toEqual({ PB_RAM: art });
+    expect(await onBoxArt()).toEqual(['PB_RAM']);
     const onArt = (await http.get('/product-photos/on-background?image=PB_IMG_1').expect(200))
       .body as Buffer;
     expect(near(await pixel(onArt, 5, 5), [40, 90, 160])).toBe(true);
@@ -178,6 +183,7 @@ describe("a product's own background", () => {
       .send({ rule: 'box_art' })
       .expect(200);
     expect(await own()).toEqual({ PB_RAM: art });
+    expect(await onBoxArt()).toEqual(['PB_RAM']); // by the rule, not a choice of its own
     // a product's own choice wins over the rule
     await http
       .put('/admin/products/PB_RAM/background')
@@ -217,6 +223,7 @@ describe("a product's own background", () => {
     ).body;
     expect(named.changed).toBe(1);
     expect(await own()).toEqual({ PB_REM: wood.imageUrl });
+    expect(await onBoxArt()).toEqual([]);
     await http.delete(`/admin/photo-backgrounds/${wood.id}`).set(asStaff).expect(200);
     expect(await own()).toEqual({});
 

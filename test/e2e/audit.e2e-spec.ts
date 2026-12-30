@@ -1,3 +1,4 @@
+import { shopDayOf } from '../../src/common/shop-time.js';
 import { exportPKCS8, generateKeyPair } from 'jose';
 import { afterAll, describe, expect, it } from 'vitest';
 import { mockFetch } from '../support/harness.js';
@@ -13,10 +14,7 @@ const { http, pglite, owner, staff, shopper } = shop;
 await placeSampleOrders(shop);
 
 /** A day in the shop's time zone, `offset` days from today. */
-const shopDay = (offset = 0) =>
-  new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(
-    new Date(Date.now() + offset * 86_400_000),
-  );
+const shopDay = (offset = 0) => shopDayOf(Date.now() + offset * 86_400_000);
 
 describe('admin audit', () => {
   it('is only for owners and the staff the owner allows', async () => {
@@ -115,6 +113,39 @@ describe('admin audit', () => {
         .expect(200)
     ).body;
     expect(empty.totals).toMatchObject({ orders: 0, grossCents: 0, refunds: 0 });
+  });
+
+  it('names the stage of each order as the Orders list does, beside the raw status the CSV holds', async () => {
+    const { rows } = await pglite.query<{ id: number }>(
+      'select id from public.orders where paid_at is not null order by id',
+    );
+    const [cancelled, refunded] = rows.map((o) => o.id);
+    await pglite.query("update public.orders set status = 'refunded' where id = any($1::int[])", [
+      [cancelled, refunded],
+    ]);
+    // Cancel order on a paid order is a refund whose event says it was the cancel's
+    await pglite.query(
+      `insert into public.order_events (order_id, event_type, data)
+       values ($1, 'refunded', '{"amount_cents": 100, "refund": 1, "cancel": true}'), ($2, 'refunded', '{"amount_cents": 100, "refund": 1}')`,
+      [cancelled, refunded],
+    );
+    const { orders } = (
+      await http
+        .get(`/admin/audit/sales?from=${shopDay(-1)}&to=${shopDay(1)}`)
+        .set('Authorization', owner.auth)
+        .expect(200)
+    ).body;
+    const reported = (id: number) => orders.find((o: any) => o.id === id);
+    expect(reported(cancelled)).toMatchObject({
+      status: 'refunded',
+      stage: 'cancelled',
+      stage_label: 'Cancelled',
+    });
+    expect(reported(refunded)).toMatchObject({
+      status: 'refunded',
+      stage: 'refunded',
+      stage_label: 'Refunded',
+    });
   });
 
   it('checks the period', async () => {
