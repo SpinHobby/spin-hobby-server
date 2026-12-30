@@ -103,6 +103,7 @@ const list = async () =>
       canCleanPhotos?: boolean;
       note: string | null;
       searchRetryRequestedAt: string | null;
+      searchRetryChecking: boolean;
     }[];
   };
 
@@ -320,6 +321,7 @@ describe('Try search now', () => {
     expect((await list()).workers.find((x) => x.label === 'Search PC')).toMatchObject({
       note: SEARCH_NOTE,
       searchRetryRequestedAt: null,
+      searchRetryChecking: false,
     });
     const answered = http
       .get('/gleamshelf/wait?seconds=20')
@@ -333,11 +335,19 @@ describe('Try search now', () => {
     const asked = (await list()).workers.find((x) => x.label === 'Search PC')!;
     expect(Date.parse(asked.searchRetryRequestedAt!)).toBeGreaterThan(Date.now() - 60_000);
     // the next claim hands it over and clears it; the one after does not repeat it
+    expect(asked.searchRetryChecking).toBe(false);
     expect((await w.claimPhoto(['photo'], SEARCH_NOTE)).retrySearch).toBe(true);
+    // it is testing search now: the note is still the one from before
+    expect((await list()).workers.find((x) => x.label === 'Search PC')).toMatchObject({
+      note: SEARCH_NOTE,
+      searchRetryRequestedAt: null,
+      searchRetryChecking: true,
+    });
     expect((await w.claimPhoto(['photo'], SEARCH_NOTE)).retrySearch).toBe(false);
     expect((await list()).workers.find((x) => x.label === 'Search PC')).toMatchObject({
       note: SEARCH_NOTE,
       searchRetryRequestedAt: null,
+      searchRetryChecking: false,
     });
     const logged = await pglite.query<{ data: { asked: number } }>(
       "select data from public.admin_logs where action = 'listings.search_retry_requested'",
