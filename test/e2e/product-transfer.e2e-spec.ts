@@ -240,6 +240,10 @@ describe('move a product into Square', () => {
   it('creates it in Square, carries our extras over, retires the old row and frees the photos', async () => {
     const id = await createLocal('Moved product');
     await http.post('/wishlist').set(as(shopper)).send({ squareItemId: id }).expect(200);
+    await pglite.query(
+      "insert into public.notes (user_id, product_id, body) values ($1, $2, 'For Aki')",
+      [shopper.id, id],
+    );
     await http
       .post('/alerts')
       .send({ email: 'wait@example.com', variationId: `${id}-v` })
@@ -314,6 +318,8 @@ describe('move a product into Square', () => {
         "select count(*)::int as n from public.wishlist_items where square_item_id = 'SQ_NEW'",
       );
       expect(wished.rows[0]).toEqual({ n: 1 });
+      const note = await http.get('/notes?productId=SQ_NEW').set(as(shopper)).expect(200);
+      expect(note.body.note).toMatchObject({ productId: 'SQ_NEW', body: 'For Aki' });
       const alert = await pglite.query(
         "select square_variation_id from public.stock_alerts where email = 'wait@example.com'",
       );
