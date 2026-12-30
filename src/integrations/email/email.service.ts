@@ -779,21 +779,37 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * "Payment unanswered" to the owner and staff (OrderAlertsService.deliverAlerts): the order's charge has had no definite answer
-   * from the provider, so the shop keeps its items held until the provider or a person settles it (orders/unsure-charge.ts).
+   * from the provider, so the shop keeps its items held until the provider or a person settles it (orders/unsure-charge.ts). The admin
+   * may draw no Cancel order button for an unpaid order (a website flag this API cannot see), so the email never counts on it.
    */
   unansweredChargeHtml(
     order: Pick<OrderRow, 'id' | 'total_cents' | 'provider'>,
     items: Pick<OrderItemRow, 'name' | 'quantity'>[],
-    /** `needsPerson`: the provider holds a payment the shop never records by itself (`reason` says why, PaymentRecoveryService). */
-    options: { reminder?: boolean; reason?: string | null; needsPerson?: boolean } = {},
+    /**
+     * `needsPerson`: the provider holds a payment the shop never records by itself (`reason` says why, PaymentRecoveryService).
+     * `paymentCheckOn`: the payment check is running; without it nobody asks the provider, so the items never free themselves.
+     */
+    options: {
+      reminder?: boolean;
+      reason?: string | null;
+      needsPerson?: boolean;
+      paymentCheckOn?: boolean;
+    } = {},
   ) {
     const C = EMAIL_COLORS;
     const provider = order.provider === 'paypal' ? 'PayPal' : 'Square';
     const what = options.needsPerson
       ? `${provider} has a payment for it, but the shop does not record it by itself. Look the order up in ${provider} and settle it there: refund what is left of it, or agree with the buyer. ` +
-        `Then press Cancel order in the admin to put the items back on sale: cancelling refunds nothing.`
-      : `look the order up in ${provider}. If the payment went through, the shop records it on its own within minutes once ${provider} answers. ` +
-        `If ${provider} holds no payment for it, press Cancel order in the admin to put the items back on sale (or void a payment still in progress in ${provider} first).`;
+        `Then, if the order in the admin shows a Cancel order button, press it to put the items back on sale: cancelling refunds nothing. Without that button the items stay held.`
+      : options.paymentCheckOn
+        ? `look the order up in ${provider}. If the payment went through, the shop records it on its own within minutes once ${provider} answers. ` +
+          `If ${provider} holds no payment for it, the shop puts the items back on sale by itself once ${provider} says so. ` +
+          `If the order in the admin shows a Cancel order button, pressing it does that sooner, but only press it once you have seen that ${provider} holds no payment. ` +
+          `A payment still in progress has to finish, or be voided in ${provider}, first.`
+        : `look the order up in ${provider}. The shop's payment check is switched off in the server settings, so the shop is not asking ${provider} and the items stay held. ` +
+          `Switch the check back on: it records the payment if it went through, or puts the items back on sale if ${provider} holds none. ` +
+          `If ${provider} holds no payment and the order in the admin shows a Cancel order button, pressing it also puts them back on sale ` +
+          `(void a payment still in progress in ${provider} first).`;
     return (
       `<p>The charge for web order <strong>#${escape(order.id)}</strong> (<strong>${money(order.total_cents)} CAD</strong>) has ` +
       (options.needsPerson ? 'needed a person ' : `had no answer from ${provider} `) +

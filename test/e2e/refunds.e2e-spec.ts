@@ -472,6 +472,44 @@ describe('partial refunds add up', () => {
     await settle(paid.id);
   });
 
+  it('the same key with another amount says what was really refunded, and refunds nothing more', async () => {
+    const paid = await buy([SQR], 'square');
+    const requestKey = `other-amount-${paid.id}`;
+    let settled = true;
+    const fake = providers({
+      refund: () => (settled ? undefined : new Response('', { status: 504 })),
+    });
+    try {
+      // refunded, but say its answer never reached the browser: then another amount, or everything left with a restock
+      await refund(paid.id, { amountCents: 300, requestKey }).expect(200);
+      for (const body of [{ amountCents: 500 }, { amountCents: paid.total_cents, restock: true }]) {
+        const res = await refund(paid.id, { ...body, requestKey }).expect(409);
+        expect(res.body.code).toBe('EARLIER_REFUND_COMPLETED');
+        expect(res.body.error).toContain('$3.00');
+      }
+      expect(await order(paid.id)).toMatchObject({ status: 'paid', refunded_cents: 300 });
+      expect(await events(paid.id)).not.toContain('restocked');
+      expect(callsTo(fake, '/v2/refunds')).toHaveLength(1);
+      expect(refundMails(fake)).toHaveLength(1);
+
+      // one the provider has not answered is finished with its own key and amount first
+      settled = false;
+      const second = `other-amount-2-${paid.id}`;
+      await refund(paid.id, { amountCents: 200, requestKey: second }).expect(502);
+      settled = true;
+      const res = await refund(paid.id, { amountCents: 700, requestKey: second }).expect(409);
+      expect(res.body.code).toBe('EARLIER_REFUND_COMPLETED');
+      expect(res.body.error).toContain('$2.00');
+      expect((await order(paid.id)).refunded_cents).toBe(500);
+      expect(callsTo(fake, '/v2/refunds').map((c) => c.body.amount_money.amount)).toEqual([
+        300, 200, 200,
+      ]);
+    } finally {
+      fake.restore();
+    }
+    await settle(paid.id);
+  });
+
   it('an unknown outcome stays counted and is finished, with its own key, before anything else', async () => {
     const paid = await buy([SQR], 'square');
     let answer: 'down' | 'no' | 'ok' = 'down';
@@ -611,6 +649,49 @@ describe('partial refunds add up', () => {
     },
   );
 
+  it('a full refund with no answer still offers Refund, and pressing it again finishes that same refund', async () => {
+    const paid = await buy([SQR], 'square');
+    let settled = false;
+    const fake = providers({ refund: () => (settled ? undefined : answered(504, '')()) });
+    const listed = async () =>
+      (
+        await http
+          .get('/admin/orders')
+          .query({ q: String(paid.id), limit: 100 })
+          .set('Authorization', staff.auth)
+          .expect(200)
+      ).body.items.find((o: any) => o.id === paid.id);
+    try {
+      expect((await refund(paid.id).expect(502)).body.code).toBe('REFUND_UNCONFIRMED');
+      // the drawer opens from the list's row or from the order itself
+      for (const read of [await order(paid.id), await listed()])
+        expect(read).toMatchObject({
+          status: 'paid',
+          stage_label: 'Refund pending',
+          actions: ['refund'],
+          refund_pending: { amount_cents: paid.total_cents, accepted: false },
+        });
+      expect(refundMails(fake)).toHaveLength(0);
+
+      settled = true;
+      expect((await refund(paid.id).expect(200)).body).toMatchObject({
+        status: 'refunded',
+        amountCents: paid.total_cents,
+        refundedCents: paid.total_cents,
+        customerEmailed: true,
+      });
+      expect(callsTo(fake, '/v2/refunds').map((c) => c.body.idempotency_key)).toEqual(
+        Array(2).fill(`spin-hobby-refund-${paid.id}-n1`),
+      );
+      expect(refundMails(fake)).toHaveLength(1);
+    } finally {
+      fake.restore();
+    }
+    const done = await order(paid.id);
+    expect(done).toMatchObject({ status: 'refunded', stage: 'refunded', refund_pending: null });
+    expect(done.actions).not.toContain('refund');
+  });
+
   it.each([
     ['square', squareError(400, 'INVALID_VALUE')],
     ['paypal', answered(422, { name: 'UNPROCESSABLE_ENTITY' })],
@@ -623,9 +704,14 @@ describe('partial refunds add up', () => {
       expect(res.body.code).toBeUndefined();
       expect((await order(paid.id)).refunded_cents).toBe(0);
       const again = await refund(paid.id, { amountCents: 300, requestKey }).expect(409);
-      expect(again.body.error).toBe(
-        'The payment provider refused this refund. Nothing was refunded.',
-      );
+      expect(again.body).toMatchObject({
+        error: 'The payment provider refused this refund. Nothing was refunded.',
+        code: 'REFUND_REFUSED',
+      });
+      // a new key is a new refund: the provider is asked again
+      const asked = fake.calls.length;
+      await refund(paid.id, { amountCents: 300, requestKey: `${requestKey}-new` }).expect(502);
+      expect(fake.calls.length).toBeGreaterThan(asked);
     } finally {
       fake.restore();
     }

@@ -1,7 +1,13 @@
 import { parcelField } from '../../../shipping/parcel-fields.js';
 import { AppError } from '../../../../common/errors.js';
 import { orderByDayValue } from '../../../../common/order-by-day.js';
-import { Provided, Rule } from '../../../../common/validation/decorators.js';
+import { Flag, Provided, Rule } from '../../../../common/validation/decorators.js';
+import {
+  boxCondition,
+  productCondition,
+  type BoxCondition,
+  type ProductCondition,
+} from '../../../catalog/product-condition.js';
 import { categoryId } from '../../categories/category-id.js';
 
 /** An empty string means "clear this field". */
@@ -84,6 +90,21 @@ export class UpdateProductDto {
     return typeof version === 'string' ? version.trim() || null : version;
   })
   product_version?: string | null;
+
+  /** The item's condition (`new`, `like_new`, `used` or `damaged`); blank clears it. */
+  @Provided()
+  @Rule(productCondition)
+  condition?: ProductCondition | null;
+
+  /** Its box: `sealed`, `opened`, `damaged` or `no_box`; blank clears it. */
+  @Provided()
+  @Rule(boxCondition)
+  box_condition?: BoxCondition | null;
+
+  /** The photos show the very box the buyer gets. */
+  @Provided()
+  @Flag('photos_show_box')
+  photos_show_box?: boolean;
 
   @Provided()
   @Rule(clearable)

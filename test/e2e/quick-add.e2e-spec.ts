@@ -112,6 +112,8 @@ describe('add a product straight into Square', () => {
             productType: 'Prize Figure',
             character: 'Rem',
             version: 'Flower Dress',
+            condition: 'new',
+            boxCondition: 'opened',
           }),
         )
         .expect(200);
@@ -125,10 +127,12 @@ describe('add a product straight into Square', () => {
           categoryId: 'SQCAT',
         }),
       );
-      expect(s.photos).toHaveBeenCalledWith('SQ_QA', 'Rem Figure', [
-        expect.any(Buffer),
-        expect.any(Buffer),
-      ]);
+      expect(s.photos).toHaveBeenCalledWith(
+        'SQ_QA',
+        'Rem Figure',
+        [expect.any(Buffer), expect.any(Buffer)],
+        3072,
+      );
       expect(s.stock).toHaveBeenCalledWith('SQ_QA_V', 3);
 
       const listed = (await http.get('/admin/catalog?q=SQ_QA').set(as).expect(200)).body.items[0];
@@ -151,6 +155,8 @@ describe('add a product straight into Square', () => {
         productType: 'Prize Figure',
         character: 'Rem',
         version: 'Flower Dress',
+        condition: 'new',
+        boxCondition: 'opened',
       });
       // collectors search for the line
       const found = (await http.get('/products?q=relax%20time')).body.items;

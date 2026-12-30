@@ -5,12 +5,29 @@ import { reportError } from '../../integrations/sentry/sentry.js';
 import { Db } from '../../database/db.service.js';
 import { REFUNDED_CENTS_SQL } from '../admin/orders/order-refunds.service.js';
 import type { CspViolation } from './csp-report.js';
+import { TEST_VERSIONS, TRAFFIC_TESTS, type TestGroup } from './experiments.js';
 import { UNKNOWN_SOURCE, type VisitSource } from './source.js';
 
 export const EVENTS = ['visit', 'product_view', 'add_to_cart', 'checkout_view'] as const;
 /** The shopping steps in the dashboard's funnel. */
 export type FunnelEvent = (typeof EVENTS)[number];
-/** Counted for the Finds and Faces pages; stored like the funnel steps but not part of the funnel summary. */
+const HOME_CLICK = 'home_click_';
+/** The home page blocks counted before the others were; their first day says nothing about the rest. */
+const EARLIER_HOME_CLICKS = ['home_click_fresh', 'home_click_under35', 'home_click_faces'] as const;
+const LATER_HOME_CLICKS = [
+  'home_click_banner',
+  'home_click_wall',
+  'home_click_preorders',
+  'home_click_ranking',
+  'home_click_arrived',
+  'home_click_series',
+  'home_click_recent',
+  'home_click_grid',
+  'home_click_sold',
+] as const;
+/** A product opened from a block of the home page, one name per block (from the series tiles: a series page opened). */
+export const HOME_CLICK_EVENTS = [...EARLIER_HOME_CLICKS, ...LATER_HOME_CLICKS] as const;
+/** Counted for the Finds and Faces pages and the home page; stored like the funnel steps but not part of the funnel's totals. */
 export const FINDS_EVENTS = [
   'face_pick',
   'corner_view',
@@ -18,10 +35,8 @@ export const FINDS_EVENTS = [
   'reach_add',
   'follow_submit',
   'sold_open',
-  'home_click_fresh',
-  'home_click_under35',
-  'home_click_faces',
   'sold_similar_click',
+  ...HOME_CLICK_EVENTS,
 ] as const;
 /** Every name the server counts. Anything else is dropped, so a newer or older website never costs a batch its known steps. */
 export const ACCEPTED_EVENTS: readonly string[] = [...EVENTS, ...FINDS_EVENTS];
@@ -90,11 +105,13 @@ export class AnalyticsService {
 
   /**
    * Adds one to each step (with its product, where it has one) for today, in shop time. The funnel steps are also counted under
-   * the visit's source ('unknown' when the website sent none), for the owner's "Where sales come from" report.
+   * the visit's source ('unknown' when the website sent none), for the owner's "Where sales come from" report, and under the
+   * version of each traffic test the visit is in.
    */
   async record(
     events: { name: AnalyticsEvent; productId: string | null }[],
     source: VisitSource | null = null,
+    tests: TestGroup[] = [],
   ) {
     for (const e of events) {
       await this.db.exec(
@@ -117,6 +134,14 @@ export class AnalyticsService {
           source?.landing ?? '',
         ],
       );
+      for (const { test, version } of tests)
+        await this.db.exec(
+          `insert into public.analytics_tests_daily (day, test, version, event, count)
+           values (${shopWallSql('now()')}::date, $1, $2, $3, 1)
+           on conflict (day, test, version, event)
+           do update set count = public.analytics_tests_daily.count + 1`,
+          [test, version, e.name],
+        );
     }
   }
 
@@ -215,6 +240,43 @@ export class AnalyticsService {
     };
   }
 
+  /**
+   * Each traffic test's two versions side by side over the last `days`: the funnel steps, zero where nothing was counted.
+   * `countingFrom` is the first day the test was counted, whatever `days` is (null before any). Paid orders are not split: an order
+   * does not say which version its visit had.
+   */
+  async testReport(days: number) {
+    const today = `${shopWallSql('now()')}::date`;
+    const since = `${today} - ${days - 1}`;
+    const [window, steps] = await Promise.all([
+      this.db.one<{ from: string; to: string }>(
+        `select (${since})::text as "from", ${today}::text as "to"`,
+      ),
+      this.db.many<TestGroup & { event: FunnelEvent; count: number; began: string }>(
+        `select test, version, event, min(day)::text as began,
+                coalesce(sum(count) filter (where day >= ${since}), 0)::int as count
+           from public.analytics_tests_daily group by test, version, event`,
+      ),
+    ]);
+    return {
+      days,
+      from: window!.from,
+      to: window!.to,
+      tests: TRAFFIC_TESTS.map((test) => {
+        const counted = steps.filter((s) => s.test === test);
+        return {
+          test,
+          countingFrom: counted.map((s) => s.began).sort()[0] ?? null,
+          versions: TEST_VERSIONS.map((version) => {
+            const row = { version, visits: 0, productViews: 0, addToCarts: 0, checkouts: 0 };
+            for (const s of counted) if (s.version === version) row[STEP_FIELDS[s.event]] = s.count;
+            return row;
+          }),
+        };
+      }),
+    };
+  }
+
   clientError(report: ClientErrorReport) {
     const error = new Error(report.message);
     error.name = 'ClientError';
@@ -237,17 +299,25 @@ export class AnalyticsService {
   }
 
   /**
-   * The last `days` days: totals per step with paid orders, each day's numbers, and the most viewed products. Paid orders count
-   * from the first day steps were counted (no earlier), so a new shop's funnel doesn't show more orders than checkouts.
+   * The last `days` days: totals per step with paid orders, each day's numbers, each day's clicks per home page block, and the most
+   * viewed products. Paid orders count from the first day steps were counted (no earlier), so a new shop's funnel doesn't show more
+   * orders than checkouts. Days without any count are left out of the lists; `countingFrom` and `homeClicksFrom` (null before any)
+   * tell a quiet day from one before counting began.
    */
   async summary(days: number) {
     if (!Number.isInteger(days) || days < 1 || days > 365)
       throw new AppError('days must be from 1 to 365.');
     const since = `${shopWallSql('now()')}::date - ${days - 1}`;
-    const [steps, orders, top] = await Promise.all([
+    const [began, steps, orders, top] = await Promise.all([
+      this.db.one<{ counting_from: string | null; home_clicks_from: string | null }>(
+        `select min(day)::text as counting_from,
+                (min(day) filter (where event = any($1::text[])))::text as home_clicks_from
+           from public.analytics_daily`,
+        [[...LATER_HOME_CLICKS]],
+      ),
       this.db.many<{ day: string; event: string; count: number }>(
         `select day::text as day, event, sum(count)::int as count from public.analytics_daily
-          where day >= ${since} group by day, event order by day`,
+          where day >= ${since} group by day, event order by day, event`,
       ),
       this.db.many<{ day: string; count: number }>(
         `select ${shopWallSql('paid_at')}::date::text as day, count(*)::int as count from public.orders
@@ -298,6 +368,13 @@ export class AnalyticsService {
       daily: [...byDay]
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([day, row]) => ({ day, ...row })),
+      /** The first day anything was counted, whatever `days` is. */
+      countingFrom: began!.counting_from,
+      homeClicks: steps
+        .filter((s) => s.event.startsWith(HOME_CLICK))
+        .map((s) => ({ day: s.day, block: s.event.slice(HOME_CLICK.length), count: s.count })),
+      /** The first day every home page block was counted (some were counted earlier). */
+      homeClicksFrom: began!.home_clicks_from,
       topProducts: top,
     };
   }
