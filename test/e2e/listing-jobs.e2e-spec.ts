@@ -11,7 +11,7 @@ afterAll(() => {
   storage.restore();
   return shop.close();
 });
-const { http, owner, staff, shopper } = shop;
+const { http, owner, staff, shopper, pglite } = shop;
 const asStaff = { Authorization: staff.auth };
 
 const PHOTO = Buffer.from(
@@ -36,6 +36,11 @@ async function worker(label = 'Gaming PC') {
   const token = (await http.post('/gleamshelf/pair').send({ code, label })).body.token as string;
   const as = { Authorization: `Bearer ${token}` };
   return {
+    as,
+    /** What the worker asks first every round: the photo queue, which also hands over "Try search now". */
+    claimPhoto: async (features: string[] = ['photo'], note?: string) =>
+      (await http.post('/gleamshelf/jobs/claim').set(as).send({ features, note }).expect(200))
+        .body as { success: boolean; job: unknown; retrySearch: boolean },
     claim: async (features: string[] = ['photo', 'listing'], note?: string) =>
       (
         await http
@@ -97,6 +102,7 @@ const list = async () =>
       canCreateListings: boolean;
       canCleanPhotos?: boolean;
       note: string | null;
+      searchRetryRequestedAt: string | null;
     }[];
   };
 
@@ -290,6 +296,71 @@ describe('why photos wait', () => {
     await w.claim();
     me = (await list()).workers.find((x) => x.label === 'Note PC')!;
     expect(me).toMatchObject({ canCreateListings: true, note: null });
+  });
+});
+
+describe('Try search now', () => {
+  const SEARCH_NOTE = 'web search is not answering, so it cannot look products up';
+
+  it('is for staff only', async () => {
+    await http.post('/admin/listing-jobs/retry-search').expect(401);
+    await http
+      .post('/admin/listing-jobs/retry-search')
+      .set({ Authorization: shopper.auth })
+      .expect(403);
+  });
+
+  it('wakes a waiting photo computer, which is told once to try web search again', async () => {
+    const w = await worker('Search PC');
+    expect(await w.claimPhoto(['photo'], SEARCH_NOTE)).toMatchObject({
+      success: true,
+      job: null,
+      retrySearch: false,
+    });
+    expect((await list()).workers.find((x) => x.label === 'Search PC')).toMatchObject({
+      note: SEARCH_NOTE,
+      searchRetryRequestedAt: null,
+    });
+    const answered = http
+      .get('/gleamshelf/wait?seconds=20')
+      .set(w.as)
+      .then((r) => r.body as { work: boolean });
+    await new Promise((r) => setTimeout(r, 300));
+    const res = await http.post('/admin/listing-jobs/retry-search').set(asStaff).expect(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.asked).toBeGreaterThanOrEqual(1);
+    expect((await answered).work).toBe(true);
+    const asked = (await list()).workers.find((x) => x.label === 'Search PC')!;
+    expect(Date.parse(asked.searchRetryRequestedAt!)).toBeGreaterThan(Date.now() - 60_000);
+    // the next claim hands it over and clears it; the one after does not repeat it
+    expect((await w.claimPhoto(['photo'], SEARCH_NOTE)).retrySearch).toBe(true);
+    expect((await w.claimPhoto(['photo'], SEARCH_NOTE)).retrySearch).toBe(false);
+    expect((await list()).workers.find((x) => x.label === 'Search PC')).toMatchObject({
+      note: SEARCH_NOTE,
+      searchRetryRequestedAt: null,
+    });
+    const logged = await pglite.query<{ data: { asked: number } }>(
+      "select data from public.admin_logs where action = 'listings.search_retry_requested'",
+    );
+    expect(logged.rows.at(-1)?.data.asked).toBe(res.body.asked);
+  });
+
+  it('does not ask a photo computer whose connection was removed', async () => {
+    const w = await worker('Removed PC');
+    await w.claimPhoto();
+    const t = await pglite.query<{ id: string }>(
+      "select id from public.import_tokens where label = 'Removed PC'",
+    );
+    await http
+      .delete(`/admin/imports/connections/${t.rows[0].id}`)
+      .set({ Authorization: owner.auth })
+      .expect(200);
+    await http.post('/admin/listing-jobs/retry-search').set(asStaff).expect(200);
+    const row = await pglite.query<{ search_retry_requested_at: string | null }>(
+      'select search_retry_requested_at from public.import_tokens where id = $1',
+      [t.rows[0].id],
+    );
+    expect(row.rows[0].search_retry_requested_at).toBeNull();
   });
 });
 
