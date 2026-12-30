@@ -1,5 +1,8 @@
 import { AppError } from '../../../common/errors.js';
 import { type MomentEdge, shopMomentIso } from '../../../common/shop-moment.js';
+import { isUuid } from '../categories/category-id.js';
+import { numberBetween } from '../products/dto/photo-frame.dto.js';
+import type { PhotoFrame } from '../products/photo-frames.service.js';
 
 /** The most ads the banner holds. More than this and the late ones are never seen. */
 export const MAX_ADS = 10;
@@ -7,6 +10,8 @@ export const MAX_ADS = 10;
 export const MAX_PICKED = 12;
 /** How many product pictures sit behind one ad. */
 export const BACKDROP_PHOTOS = 5;
+/** How far in an ad's own photo can be zoomed. Keep in step with MAX_ZOOM in spin-hobby src/v3/admin/FocusPicker.tsx. */
+export const MAX_PHOTO_ZOOM = 3;
 
 export const BACKDROPS = ['products', 'photo', 'chosen'] as const;
 export type Backdrop = (typeof BACKDROPS)[number];
@@ -24,6 +29,25 @@ export function pickedProducts(value: unknown): string[] {
   const ids = [...new Set(value as string[])];
   if (ids.length > MAX_PICKED) throw new AppError(`Pick at most ${MAX_PICKED} products for an ad.`);
   return ids;
+}
+
+/** The event an ad is tied to, or null for none. */
+export function adEventId(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  if (!isUuid(value)) throw new AppError('eventId must be the id of an event.');
+  return value;
+}
+
+/** The point an ad's own photo is framed on, and how far in; null for the middle of the photo. */
+export function photoFocusValue(value: unknown): PhotoFrame | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'object') throw new AppError('photoFocus must hold x, y and zoom.');
+  const { x, y, zoom } = value as Record<string, unknown>;
+  return {
+    x: numberBetween(x, 'x', 0, 100),
+    y: numberBetween(y, 'y', 0, 100),
+    zoom: numberBetween(zoom, 'zoom', 1, MAX_PHOTO_ZOOM),
+  };
 }
 
 /** A date and time, or null for "no limit". `edge` 'end': a date alone runs to the end of that day (common/shop-moment.ts). */

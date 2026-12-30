@@ -6,7 +6,9 @@ import { Access } from '../auth/access.js';
 import { AnalyticsService } from './analytics.service.js';
 import { parseCspReport } from './csp-report.js';
 import { SourceReportQuery } from './dto/source-report.dto.js';
+import { TestReportQuery } from './dto/test-report.dto.js';
 import { parseEvents } from './events.js';
+import { parseTests } from './experiments.js';
 import { parseSource } from './source.js';
 
 /** Content-Security-Policy reports logged per address (see cspReport). */
@@ -22,21 +24,23 @@ export class AnalyticsController {
   constructor(private readonly analytics: AnalyticsService) {}
 
   /**
-   * A batch of shopping steps from one page: `{ events: [{ name: "product_view", productId }], source? }` (at most 20; names the
-   * server does not know are dropped, the rest still count). `source` is where the visit came from, `{ source, medium, campaign,
-   * landing }` (see source.ts); without it (an older website) the steps count under 'unknown'.
+   * A batch of shopping steps from one page: `{ events: [{ name: "product_view", productId }], source?, tests? }` (at most 20; names
+   * the server does not know are dropped, the rest still count). `source` is where the visit came from, `{ source, medium, campaign,
+   * landing }` (see source.ts); without it (an older website) the steps count under 'unknown'. `tests` is the version of each
+   * traffic test the visit is in, `{ box_art: "a" }` (see experiments.ts).
    */
   @Post('analytics/events')
   @HttpCode(204)
   @Access('public')
   @RateLimit({ limit: 60, windowMs: 60_000 })
   async events(@Body() body: unknown) {
-    const list = (body as { events?: unknown })?.events;
+    const batch = (body ?? {}) as { events?: unknown; source?: unknown; tests?: unknown };
+    const list = batch.events;
     if (!Array.isArray(list) || list.length < 1 || list.length > 20)
       throw new AppError('Send 1 to 20 events.');
     const events = parseEvents(list);
     if (events.length)
-      await this.analytics.record(events, parseSource((body as { source?: unknown }).source));
+      await this.analytics.record(events, parseSource(batch.source), parseTests(batch.tests));
   }
 
   /** An error a shopper's browser ran into: `{ message, stack?, page?, release? }`. */
@@ -75,7 +79,7 @@ export class AnalyticsController {
       this.analytics.cspViolations(violations);
   }
 
-  /** Visits, product views, add-to-carts, checkouts and paid orders over the last `days` (default 30), for the dashboard. */
+  /** Visits, product views, add-to-carts, checkouts, paid orders and home page clicks over the last `days` (default 30), for the dashboard. */
   @Get('admin/analytics')
   @Access('staff')
   async summary(@Query('days') days?: string) {
@@ -87,5 +91,12 @@ export class AnalyticsController {
   @Access('owner')
   async sources(@Query() query: SourceReportQuery) {
     return { success: true, ...(await this.analytics.sourceReport(query.days)) };
+  }
+
+  /** The traffic tests, for the dashboard: visits, product views, add-to-carts and checkouts per version over `days`. */
+  @Get('admin/analytics/tests')
+  @Access('staff')
+  async tests(@Query() query: TestReportQuery) {
+    return { success: true, ...(await this.analytics.testReport(query.days)) };
   }
 }

@@ -351,6 +351,29 @@ describe('admin', () => {
       .set('Authorization', staff.auth)
       .send({ backdrop: 'video' })
       .expect(400);
+    // The ad's own photo is framed on the point marked on it, until the photo changes.
+    const photoAd = `/admin/homepage/slides/${b.id}`;
+    const save = async (sent: object) =>
+      (await http.put(photoAd).set('Authorization', staff.auth).send(sent).expect(200)).body.slide;
+    const point = { x: 80, y: 25.5, zoom: 2 };
+    const booth = 'https://photos.example/booth.webp';
+    await save({ backdrop: 'photo', imageUrl: booth });
+    expect(await save({ photoFocus: point })).toMatchObject({ photo_focus: point });
+    const live = (await http.get('/homepage')).body.slides.find((s: any) => s.id === b.id);
+    expect(live).toMatchObject({ photo_focus: point });
+    await http
+      .put(photoAd)
+      .set('Authorization', staff.auth)
+      .send({ photoFocus: { ...point, zoom: 4 } })
+      .expect(400);
+    expect(await save({ headline: 'Second', imageUrl: booth })).toMatchObject({
+      photo_focus: point,
+    });
+    expect(await save({ imageUrl: 'https://photos.example/hall.webp' })).toMatchObject({
+      photo_focus: null,
+    });
+    await save({ photoFocus: point });
+    expect(await save({ imageUrl: null })).toMatchObject({ image_url: null, photo_focus: null });
     // The banner holds at most ten ads.
     for (let i = 0; i < 8; i += 1)
       await http

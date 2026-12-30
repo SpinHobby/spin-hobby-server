@@ -235,7 +235,8 @@ const notRefunded = (order: Pick<OrderRow, 'provider'>, refund: RefundRow) =>
  *
  * Each refund is a row in order_refunds, reserved (pending) with the order locked before the provider is asked, so the amount left
  * is always the total minus what was really refunded, two presses can't both take the same remainder, and the provider's idempotency
- * key comes from the refund's own number. A request repeated with the same `requestKey` returns the first one's result.
+ * key comes from the refund's own number. A request repeated with the same `requestKey` returns the first one's result; with another
+ * amount it is refused with what the first one refunded (EARLIER_REFUND_COMPLETED), and after a refusal with REFUND_REFUSED.
  *
  * A refund the provider accepted but has not finished stays pending too, with a 'refund_pending' event holding the provider's id for
  * it. From then on it is looked up, never sent again, by the next request for the order and by RefundCheckService. Only once it is
@@ -425,13 +426,19 @@ export class OrderRefundsService {
         ? refunds.find((r) => r.request_key === request.requestKey)
         : undefined;
       if (same?.status === 'failed')
-        throw new AppError('The payment provider refused this refund. Nothing was refunded.', 409);
+        throw new AppError(
+          'The payment provider refused this refund. Nothing was refunded.',
+          409,
+          'REFUND_REFUSED',
+        );
+      // the same key with another amount is not a repeat: that refund is finished first and its real amount told, never answered as
+      // if the new amount had been refunded
       if (same)
         return {
           order,
           refund: same,
           replay: same.status === 'completed',
-          earlier: false,
+          earlier: request.amountCents !== undefined && request.amountCents !== same.amount_cents,
           repeated: true,
         };
       const pending = refunds.find((r) => r.status === 'pending');

@@ -267,10 +267,12 @@ describe('move a product into Square', () => {
         hidden: false,
         categoryId: 'SQCAT',
       });
-      expect(spies.photos).toHaveBeenCalledWith('SQ_NEW', 'Moved product', [
-        expect.any(Buffer),
-        expect.any(Buffer),
-      ]);
+      expect(spies.photos).toHaveBeenCalledWith(
+        'SQ_NEW',
+        'Moved product',
+        [expect.any(Buffer), expect.any(Buffer)],
+        3072,
+      );
       expect(spies.stock).toHaveBeenCalledWith('SQ_NEW_V', 3);
 
       // The new product is a normal Square-mirrored one, with its photo now in Square.

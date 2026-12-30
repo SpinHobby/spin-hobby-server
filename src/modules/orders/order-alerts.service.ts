@@ -5,6 +5,7 @@ import type { OrderItemRow, OrderRow } from '../../database/rows.js';
 import { EmailService } from '../../integrations/email/email.service.js';
 import { orderAlertEmails, orderAlertsOff, paymentAlertEmails } from '../../config/email.config.js';
 import { isStaging } from '../../config/app.config.js';
+import { paymentRecoveryIntervalMinutes } from '../../config/payments.config.js';
 import { CHARGE_UNSURE } from './unsure-charge.js';
 import { HELD_FOR_CANCELLED } from './held-payment.js';
 import { OUTSIDE_SQUARE, UNSHIPPED } from './outside-square.js';
@@ -536,6 +537,7 @@ export class OrderAlertsService implements OnModuleDestroy {
           reminder,
           reason: typeof reason === 'string' ? reason : null,
           needsPerson: order.provider_metadata?.payment_needs_person === true,
+          paymentCheckOn: paymentRecoveryIntervalMinutes() > 0,
         }),
       };
     }

@@ -162,6 +162,33 @@ const cases: [
     [],
     false,
   ],
+  [
+    'an order whose full refund the provider has accepted',
+    { refunded_cents: 5000 },
+    { refund_pending: { accepted: true } },
+    'to_ship',
+    'Refund pending',
+    [],
+    false,
+  ],
+  [
+    'an order whose full refund got no answer can only be refunded again',
+    { refunded_cents: 5000 },
+    { refund_pending: { accepted: false } },
+    'to_ship',
+    'Refund pending',
+    ['refund'],
+    false,
+  ],
+  [
+    'a partial refund that got no answer changes no action',
+    { refunded_cents: 1250 },
+    { refund_pending: { accepted: false } },
+    'to_ship',
+    'To ship',
+    ['ship', 'refund', 'cancel'],
+    true,
+  ],
 ];
 
 describe('orderStage', () => {

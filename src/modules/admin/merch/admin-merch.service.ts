@@ -87,8 +87,8 @@ export class AdminMerchService {
         tx,
       );
       await this.db.exec(
-        `insert into public.product_metadata (square_item_id, availability, release_month, order_by_date, series, series_id, jan_code, compare_at_cents, max_per_customer, is_featured, category_id, manufacturer, product_line, product_type, character, product_version)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+        `insert into public.product_metadata (square_item_id, availability, release_month, order_by_date, series, series_id, jan_code, compare_at_cents, max_per_customer, is_featured, category_id, manufacturer, product_line, product_type, character, product_version, condition, box_condition)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
         [
           itemId,
           dto.availability,
@@ -106,6 +106,8 @@ export class AdminMerchService {
           dto.productType ?? null,
           dto.character ?? null,
           dto.version ?? null,
+          dto.condition ?? null,
+          dto.boxCondition ?? null,
         ],
         tx,
       );
