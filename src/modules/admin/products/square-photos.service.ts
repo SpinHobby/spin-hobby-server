@@ -168,7 +168,21 @@ export class SquarePhotosService {
       const shown = replaces
         ? withoutNew.map((id) => (id === replaces ? created : id))
         : [...withoutNew, created];
+      // the new picture of the same thing keeps the words that described the old one
+      const alt = replaces
+        ? (
+            await this.db.one<{ alt_text: string | null }>(
+              'select alt_text from public.product_images where square_image_id = $1',
+              [replaces],
+            )
+          )?.alt_text
+        : null;
       await this.apply(adminId, itemId, shown, replaces ? [replaces] : [], []);
+      if (alt)
+        await this.db.exec(
+          'update public.product_images set alt_text = $2 where square_image_id = $1',
+          [created, alt],
+        );
       return { created, saved: { width, height }, ...(await this.list(itemId)) };
     });
   }

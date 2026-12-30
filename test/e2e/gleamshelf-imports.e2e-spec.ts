@@ -798,3 +798,94 @@ describe('Gleamshelf numbers for the dashboard', () => {
     await http.get('/admin/imports/stats?days=abc').set({ Authorization: staff.auth }).expect(400);
   });
 });
+
+describe('the alt text of a draft', () => {
+  const ALT = 'Yukihana Lamy Prize Figure, from hololive';
+  const official = {
+    imageUrl: 'https://assets.1kuji.com/up/lamy.jpg',
+    pageUrl: 'https://1kuji.com/products/lamy',
+  };
+  const body = { name: 'Yukihana Lamy Prize Figure', priceCents: 4500, stockCount: 1 };
+  /** Sends a draft and adds it with no Square keys, as on a local copy: the product is kept by the shop alone. */
+  const added = async (key: string, sent: object, typed: object = {}) => {
+    const { token } = await connectedApp();
+    const id = (await send(token, draft({ sourceKey: key, ...sent })).expect(200)).body
+      .id as string;
+    const seen = (await http.get(`/admin/imports/${id}`).set({ Authorization: staff.auth })).body
+      .draft.details.altText as string | null;
+    vi.stubEnv('SQUARE_ACCESS_TOKEN', '');
+    try {
+      const done = await http
+        .post(`/admin/imports/${id}/add`)
+        .set({ Authorization: staff.auth })
+        .send({ ...body, ...typed })
+        .expect(200);
+      const productId = done.body.product.id as string;
+      const [product] = (await http.get(`/products?ids=${productId}`).expect(200)).body.items as {
+        images: string[];
+        alts?: Record<string, string>;
+      }[];
+      return { seen, productId, product };
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  };
+
+  it("shows in the inbox and becomes the product's photo's alt text", async () => {
+    const { seen, product } = await added('alt-text-key-01', { altText: ALT });
+    expect(seen).toBe(ALT);
+    expect(product.alts).toEqual({ [product.images[0]]: ALT });
+  });
+
+  it('is what the person left in the box: changed, or none', async () => {
+    const changed = await added(
+      'alt-text-key-02',
+      { altText: ALT },
+      { altText: ` Lamy\nin a blue dress ${'x'.repeat(200)}` },
+    );
+    const kept = Object.values(changed.product.alts!)[0];
+    expect(kept).toMatch(/^Lamy in a blue dress x+$/);
+    expect(kept).toHaveLength(125);
+    const cleared = await added('alt-text-key-03', { altText: ALT }, { altText: '' });
+    expect(cleared.product).not.toHaveProperty('alts');
+  });
+
+  it('is missing without trouble when the app sent none', async () => {
+    const { seen, product } = await added('alt-text-key-04', {});
+    expect(seen).toBeNull();
+    expect(product).not.toHaveProperty('alts');
+  });
+
+  it('goes on the first photo the website shows, not on one kept off it', async () => {
+    const { productId, product } = await added(
+      'alt-text-key-05',
+      { altText: ALT, official },
+      {
+        photos: [
+          { key: 'official', square: true, ebay: false, website: false },
+          { key: 'studio', square: true, ebay: false, website: true },
+        ],
+      },
+    );
+    expect(product.images).toHaveLength(1);
+    expect(product.alts).toEqual({ [product.images[0]]: ALT });
+    const rows = await shop.pglite.query(
+      'select alt_text from public.product_images where square_item_id = $1 order by sort_order',
+      [productId],
+    );
+    expect(rows.rows).toEqual([{ alt_text: null }, { alt_text: ALT }]);
+  });
+
+  it('stays with its photo when the photos of the product are put in another order', async () => {
+    const { productId, product } = await added('alt-text-key-06', { altText: ALT });
+    const other = 'https://proj.supabase.co/storage/v1/object/public/product-images/other.webp';
+    await http
+      .patch(`/admin/products/${productId}/catalog`)
+      .set({ Authorization: staff.auth })
+      .send({ imageUrls: [other, product.images[0]] })
+      .expect(200);
+    const [after] = (await http.get(`/products?ids=${productId}`).expect(200)).body.items;
+    expect(after.images).toEqual([other, product.images[0]]);
+    expect(after.alts).toEqual({ [product.images[0]]: ALT });
+  });
+});

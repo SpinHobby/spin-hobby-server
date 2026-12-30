@@ -459,6 +459,15 @@ export class ProductTransferService {
         [oldId],
         tx,
       );
+      // the photos went to Square in the same order: each keeps its alt text
+      await this.db.exec(
+        `update public.product_images n set alt_text = o.alt_text
+           from public.product_images o
+          where n.square_item_id = $2 and o.square_item_id = $1 and o.alt_text is not null
+            and n.sort_order = o.sort_order`,
+        [oldId, squareId],
+        tx,
+      );
       // shoppers' notes on it follow (one per shopper and product: a note already on the new id stays)
       await this.db.exec(
         `update public.notes n set product_id = $2

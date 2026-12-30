@@ -148,6 +148,37 @@ describe('Square product photos', () => {
     fake.deleted = [];
   });
 
+  it('gives a photo that takes the place of another its alt text', async () => {
+    const before = [...fake.shown];
+    const row = (id: string, alt: string | null) =>
+      shop.pglite.query(
+        "insert into public.product_images (square_item_id, square_image_id, image_url, alt_text, sort_order) values ('PRZ1', $1, $2, $3, 50)",
+        [id, url(id), alt],
+      );
+    await row('C', 'A prize figure in a red dress');
+    // the sync after the change: our copy has the new photo instead of the old one
+    vi.mocked(sync.syncItems).mockImplementationOnce(async () => {
+      await shop.pglite.query("delete from public.product_images where square_image_id = 'C'");
+      await row(`NEW${fake.nextId - 1}`, null);
+      return { products: 1, variations: 1 };
+    });
+    const res = await http
+      .post('/admin/products/PRZ1/photos')
+      .set(as)
+      .send({ contentType: 'image/png', data: png, replaces: 'C' })
+      .expect(200);
+    const kept = await shop.pglite.query(
+      'select alt_text from public.product_images where square_image_id = $1',
+      [res.body.created],
+    );
+    expect(kept.rows).toEqual([{ alt_text: 'A prize figure in a red dress' }]);
+    // as it was, for the tests below
+    await shop.pglite.query('delete from public.product_images where sort_order = 50');
+    await http.put('/admin/products/PRZ1/photos').set(as).send({ ids: before }).expect(200);
+    await http.delete(`/admin/products/PRZ1/photos/${res.body.created}`).set(as).expect(200);
+    fake.deleted = [];
+  });
+
   it('deletes a photo only when asked, and takes it off the product first', async () => {
     const res = await http.delete('/admin/products/PRZ1/photos/A').set(as).expect(200);
     expect(fake.deleted).toEqual(['A']);

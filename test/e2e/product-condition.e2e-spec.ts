@@ -104,12 +104,13 @@ describe("a product's condition and its box's", () => {
       `select column_name from information_schema.columns
         where table_schema = 'public' and table_name = 'storefront_products' order by ordinal_position`,
     );
-    expect(rows.map((r) => r.column_name).slice(-5)).toEqual([
+    expect(rows.map((r) => r.column_name).slice(-6)).toEqual([
       'product_version',
       'model',
       'condition',
       'box_condition',
       'photos_show_box',
+      'image_alts',
     ]);
   });
 });

@@ -257,6 +257,8 @@ export interface StorefrontProductRow {
   cutout_images?: string[];
   /** Moved or zoomed photos, by address: the point kept in view (x, y in %) and the zoom (photo_frames). */
   photo_frames?: Record<string, { x: number; y: number; zoom: number }>;
+  /** What a photo shows, in words, by address (product_images.alt_text); photos without one are left out. */
+  image_alts?: Record<string, string>;
   /** The maker (brand), for search engines. */
   manufacturer?: string | null;
   /** The product line ("Relax Time", "Luminasta"). */

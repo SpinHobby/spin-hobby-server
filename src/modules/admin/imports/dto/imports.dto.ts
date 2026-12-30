@@ -2,6 +2,7 @@ import { AppError } from '../../../../common/errors.js';
 import { OptionalText, Rule, Text } from '../../../../common/validation/decorators.js';
 import { backgroundChoice } from '../../products/dto/backgrounds.dto.js';
 import { QuickAddDto } from '../../products/dto/quick-add.dto.js';
+import { cleanAltText } from '../draft.js';
 import type { PhotoKey } from '../imports.service.js';
 
 /** A Gleamshelf app trading the code shown in the admin for its token. */
@@ -129,6 +130,10 @@ export class JobFailDto {
 export class AddImportDto extends QuickAddDto {
   @Rule((v) => (v === 'official' || v === 'both' ? v : 'own'))
   photo: 'own' | 'official' | 'both' = 'own';
+
+  /** The alt text for the product's main photo as the person left it (blank: none). Left out, the draft's own is used. */
+  @Rule((v) => (v === undefined ? undefined : cleanAltText(v)))
+  altText?: string | null;
 
   /** The background to put the shop's own photo on, when the draft has a cut-out (left out: the shop's default; null: white). */
   @Rule(backgroundChoice)
