@@ -62,7 +62,8 @@ Tables: `photo_batches`, `photo_jobs` (migration `20261013130000_photo_jobs.sql`
 **Try search now.** When web search stops answering, the photo computer rests and says so in its note (Admin, Imports, Make drafts from photos). Staff can press
 **Try search now** (`POST /admin/listing-jobs/retry-search`, answers `{ asked }`): it sets `import_tokens.search_retry_requested_at` on every connected photo computer
 (shown as `searchRetryRequestedAt` in `GET /admin/listing-jobs`) and wakes one that is waiting. Its next `POST /gleamshelf/jobs/claim` reads and clears it in one update
-and answers `retrySearch: true` once, and the photo computer tests web search at once. Only a request: if search is still down, the note comes back.
+and answers `retrySearch: true` once, and the photo computer tests web search at once. Only a request: if search is still down, the note comes back. A photo computer in the middle of a photo
+picks it up when that photo is done; one that is off, when it is next on. An app too old to know `retrySearch` ignores it, and its note stays.
 
 ## Backgrounds (the shop's own, not Square's)
 
