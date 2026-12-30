@@ -18,3 +18,35 @@ describe('parseDraft cleanFrom', () => {
     expect(parseDraft({ ...base, cleanFrom: 1 }).details.cleanFrom).toBeNull();
   });
 });
+
+describe('parseDraft altText', () => {
+  const alt = (altText?: unknown) => parseDraft({ ...base, altText }).details.altText;
+
+  it('keeps the alt text the app sent', () => {
+    expect(alt('Yukihana Lamy Prize Figure, from hololive')).toBe(
+      'Yukihana Lamy Prize Figure, from hololive',
+    );
+    expect(alt('レム フィギュア')).toBe('レム フィギュア');
+  });
+
+  it('has none when it is missing, blank or not text, and still takes the draft', () => {
+    for (const none of [undefined, null, '', ' \n\t ', 7, { a: 1 }, ['Rem']])
+      expect(alt(none)).toBeNull();
+    expect(parseDraft(base).details.altText).toBeNull();
+  });
+
+  it('cuts one that is too long, never through the middle of a character', () => {
+    expect(alt('a'.repeat(400))).toBe('a'.repeat(125));
+    expect(alt(`${'a'.repeat(124)}😀😀`)).toBe(`${'a'.repeat(124)}😀`);
+    expect(alt(`${'a'.repeat(124)} tail`)).toBe('a'.repeat(124));
+  });
+
+  it('is one line without control, direction or broken characters', () => {
+    expect(alt('  Rem\r\n Figure\u0000\u2028Re:Zero ')).toBe('Rem Figure Re:Zero');
+    expect(alt('Rem\u202e Figure\ud800')).toBe('Rem Figure');
+  });
+
+  it('is plain text: markup is kept as the characters it is, for the page to escape', () => {
+    expect(alt('Rem <b>"Figure"</b> & box')).toBe('Rem <b>"Figure"</b> & box');
+  });
+});

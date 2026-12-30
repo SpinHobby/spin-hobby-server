@@ -248,6 +248,10 @@ describe('move a product into Square', () => {
       .post('/alerts')
       .send({ email: 'wait@example.com', variationId: `${id}-v` })
       .expect(200);
+    await pglite.query(
+      "update public.product_images set alt_text = 'The back of the box' where square_item_id = $1 and sort_order = 1",
+      [id],
+    );
     const addedBefore = (await catalogItem('Moved product')).createdAt;
     const spies = squareSpies();
     const net = fakes();
@@ -308,6 +312,12 @@ describe('move a product into Square', () => {
         'products/2026-10/Moved product-1.webp',
         'products/2026-10/Moved product-2.webp',
       ]);
+
+      // Each photo kept its alt text.
+      const alts = await pglite.query(
+        "select alt_text from public.product_images where square_item_id = 'SQ_NEW' order by sort_order",
+      );
+      expect(alts.rows).toEqual([{ alt_text: null }, { alt_text: 'The back of the box' }]);
 
       // Series/JAN, the wishlist entry and the waiting restock alert moved to the Square product.
       const meta = await pglite.query(

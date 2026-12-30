@@ -21,6 +21,11 @@ shop's own computer. This is how its drafts reach the admin. Nothing it sends is
 a product the same way a hand-typed one does: Square item, series, storefront details, and undone again if any step fails. The draft stays a draft when
 the add fails. The form keeps the product off the website by default.
 
+The draft's **alt text** (`altText`, what the photo shows in words, made by the app from the title and series; `details.altText`, at most 125 characters, one
+line of plain text, never HTML) can be changed on the draft's card. Adding the product saves it on its first website photo (`product_images.alt_text`), and
+the storefront gets it as `alts` (by photo address). It is the shop's own: it is not sent to Square, and the Square sync, a reorder and a photo redone in
+place keep it. A photo without one is described by the product's name.
+
 ## Routes
 
 | Route | Who | What |

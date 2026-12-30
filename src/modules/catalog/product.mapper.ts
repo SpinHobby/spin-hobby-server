@@ -20,6 +20,10 @@ const modelOf = (p: StorefrontProductRow): { model?: StorefrontModel } => {
   return model ? { model } : {};
 };
 
+/** Its photos' alt texts by address, or nothing when no photo has one. Plain text: a page must escape it. */
+const altsOf = (p: StorefrontProductRow): { alts?: Record<string, string> } =>
+  p.image_alts && Object.keys(p.image_alts).length ? { alts: p.image_alts } : {};
+
 /** The product shape the storefront receives, built from a `storefront_products` row. */
 export function publicProduct(p: StorefrontProductRow) {
   return {
@@ -38,6 +42,7 @@ export function publicProduct(p: StorefrontProductRow) {
     cutouts: p.cutout_images ?? [],
     // photos the admin moved or zoomed inside their square, by address (the rest sit in the middle)
     frames: p.photo_frames ?? {},
+    ...altsOf(p),
     // its own price and struck-out price, or a live sale's (Admin > Sales; the same rule the cart is charged by)
     ...shownPrice(p),
     currency: p.currency,
