@@ -345,6 +345,17 @@ describe('Try search now', () => {
     expect(logged.rows.at(-1)?.data.asked).toBe(res.body.asked);
   });
 
+  it('is only handed over by the first ask of a round, and pressing twice is still one request', async () => {
+    const w = await worker('Twice PC');
+    await w.claimPhoto(['photo'], SEARCH_NOTE);
+    await http.post('/admin/listing-jobs/retry-search').set(asStaff).expect(200);
+    await http.post('/admin/listing-jobs/retry-search').set(asStaff).expect(200);
+    // asking for a photo to list does not take it: the app only reads it from the photo queue's answer
+    await w.claim(['photo'], SEARCH_NOTE);
+    expect((await w.claimPhoto(['photo'], SEARCH_NOTE)).retrySearch).toBe(true);
+    expect((await w.claimPhoto(['photo'], SEARCH_NOTE)).retrySearch).toBe(false);
+  });
+
   it('does not ask a photo computer whose connection was removed', async () => {
     const w = await worker('Removed PC');
     await w.claimPhoto();
