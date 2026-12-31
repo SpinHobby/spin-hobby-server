@@ -44,6 +44,7 @@ hidden, and when a photo of a product kept only in our database is edited (`phot
 | --- | --- | --- |
 | `POST /gleamshelf/pair` | anyone (10 a minute per address, 20 wrong codes in 10 minutes in all) | trades a code for the app's token |
 | `GET /gleamshelf/ping`, `GET /gleamshelf/config` | the app's token | still connected? the category and series lists |
+| `POST /gleamshelf/already-listed` | the app's token | does the shop already list what is in this photo? See "Already listed" below |
 | `POST /gleamshelf/imports` | the app's token | a draft (JSON in the `draft` field) with its photo (the `photo` file, up to 6 MB) and, optionally, its cut-out (the `cutout` file: a PNG or WebP with a transparent background) |
 | `GET /admin/imports?status=draft\|added\|rejected` | staff | the list and the counts. Drafts to review come with what their cards show (not `highlights`, `unverifiedNumbers`, `character`, `version` and `generator`: `GET /admin/imports/:id` has everything); added and rejected ones only with their title, date, product and reason |
 | `GET /admin/imports/:id`, `POST …/:id/add`, `POST …/:id/reject` | staff | look, add, reject |
@@ -83,6 +84,43 @@ Tables: `photo_batches`, `photo_jobs` (migration `20261013130000_photo_jobs.sql`
 and answers `retrySearch: true` once, and the photo computer tests web search at once. From that answer until its next claim, `searchRetryChecking` is true in `GET /admin/listing-jobs`: once both are
 empty again, its note is the answer. Only a request: if search is still down, the note comes back. A photo computer in the middle of a photo
 picks it up when that photo is done; one that is off, when it is next on. An app too old to know `retrySearch` ignores it, and its note stays.
+
+## Already listed (asked before a draft is made)
+
+A photo of something the shop already lists should become stock on that listing, not a second one. The photo computer asks right after it
+downloads the photo, and stops there when the answer is yes. **This section is the contract** between this API, Gleamshelf
+(`connectors/spinhobby.ts`, `worker.ts`) and the admin (`Imports.tsx`): the names below are used as they are in all three.
+
+**The question.** `POST /gleamshelf/already-listed` (the app's token), JSON:
+
+| Field | What |
+| --- | --- |
+| `barcode` | the one barcode read off the photo (EAN-13, UPC-A or EAN-8; digits), or null |
+| `identity` | what the box says, or null: `maker`, `line`, `character`, `characterEnglish`, `version`, `series`, `title`, each text or null. `characterEnglish` is sent only when the box prints it: a model's own spelling could be another character |
+
+**The answer.** `{ success, alreadyListed }`. `alreadyListed` is null (not listed, or it cannot be told), or `{ by, products }`: `by` is
+`barcode` or `identity`, and `products` is 1 to 3 of `{ id, name, stockCount, imageUrl, hidden }`.
+
+- **By barcode**: the product's JAN code, or the barcode of the variation its stock is counted on, however it was typed (a UPC-A is its EAN-13 with a
+  leading 0). Two or three products with the same barcode are all named, for a person to choose; more than three count as none.
+- **By identity**: exactly one listing with the same character, line and version. Every word of the listing's name must be on the box and every
+  word of the box's title in the listing, so another version, another line or a second character is never a match. A symbol such as + or ★ counts
+  like a word. A box whose version was not read (`version` null, or only words like "figure") never matches by identity, even a listing that names
+  no version: the version may be printed where it was missed. The photo computer does not ask by identity then. Nor is a listing whose own
+  barcode differs from the box's a match.
+  The rules are in `src/modules/admin/imports/already-listed.ts`: **a miss is better than a false match**.
+- Hidden products count. Archived ones do not, nor ones sold as used, opened or damaged.
+- Any error, and a 404 from an API from before this, means "carry on as always" to the photo computer.
+
+**The mark on a draft.** The short draft (the photo as taken, the listing's name as title) carries `alreadyListed: { by, productIds }`, kept in `details`.
+Ids the shop does not have are dropped on receipt, so `productIds` can be empty. `GET /admin/imports` puts those listings first in `matches`, and says `beingMade: true`
+while the draft's photo is waiting for, or with, the photo computer to be made again. `waitingJobId` is that job's id until the photo computer
+takes it, then null: with it the card offers to cancel (`POST /admin/listing-jobs/:id/cancel`; the draft keeps its photo).
+
+**What staff do.** "Add 1 to its stock" is the existing `POST /admin/imports/:id/restock` (`{ productId, quantity }`; it also works for a product kept only
+in our database). "Make the full draft anyway" is `POST /admin/listing-jobs/drafts/:importId` with `{ fullDraft: true }` and no photos: the photo
+goes back in the queue with `fullDraft: true` in the job's `options`, the photo computer does not ask, and the full draft replaces the short one. A
+draft made again with base photos has `fullDraft` too. Left out of `options` otherwise.
 
 ## Backgrounds (the shop's own, not Square's)
 

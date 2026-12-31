@@ -73,17 +73,28 @@ export class QuickAddService {
       : null;
   }
 
-  /** Adds units to the stock of a Square product (a restock of something already listed). Returns the new count. */
+  /** Adds units to the stock of something already listed: in Square, or in our database for a product kept only there. Returns the new count. */
   async addStock(adminId: string, itemId: string, quantity: number): Promise<number> {
     const product = await this.db.one<{ source: string; variation_id: string | null }>(
       'select source, default_variation_id as variation_id from public.catalog_products where square_item_id = $1',
       [itemId],
     );
     if (!product) throw notFound('Product');
-    if (product.source !== 'square' || !product.variation_id)
-      throw new AppError(
-        'Only Square products can be restocked here. Edit this one in its drawer.',
+    if (product.source === 'manual' && product.variation_id) {
+      const row = await this.db.one<{ quantity: number }>(
+        `insert into public.inventory_snapshots (square_variation_id, quantity, synced_at) values ($1, $2, now())
+         on conflict (square_variation_id) do update set quantity = coalesce(inventory_snapshots.quantity, 0) + excluded.quantity, synced_at = now()
+         returning quantity`,
+        [product.variation_id, quantity],
       );
+      await this.log.write(adminId, 'product.stock_added', itemId, {
+        quantity,
+        next: row!.quantity,
+      });
+      return row!.quantity;
+    }
+    if (product.source !== 'square' || !product.variation_id)
+      throw new AppError('This product cannot be restocked here. Edit it in its drawer.');
     const current =
       (await this.square.getInventoryCounts([product.variation_id]).catch(fromSquare))[
         product.variation_id

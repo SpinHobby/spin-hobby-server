@@ -368,6 +368,7 @@ const EXPECTED: string[] = [
   'POST /ebay/account-deletion [public] no-limit',
   'POST /follows [public] limit 20/60s',
   'POST /follows/stop [public] limit 20/60s',
+  'POST /gleamshelf/already-listed [public]',
   'POST /gleamshelf/assistant/:id/answer [public]',
   'POST /gleamshelf/assistant/claim [public]',
   'POST /gleamshelf/assistant/profile [public]',

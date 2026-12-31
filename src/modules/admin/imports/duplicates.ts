@@ -58,7 +58,7 @@ const GENERIC = new Set([
   'spirits',
 ]);
 
-const flat = (s: string | null | undefined) => (s ?? '').normalize('NFKC').toLowerCase();
+export const flat = (s: string | null | undefined) => (s ?? '').normalize('NFKC').toLowerCase();
 
 /** The distinctive words of a name: lower case, no punctuation, generic and one-letter words left out. Japanese runs are kept whole. */
 export function distinctiveTokens(text: string | null | undefined): Set<string> {
@@ -71,7 +71,8 @@ export function distinctiveTokens(text: string | null | undefined): Set<string> 
   return out;
 }
 
-const sameName = (a: string | null | undefined, b: string | null | undefined) => {
+/** The same name, or one inside the other ("Re:Zero" and "Re:ZERO -Starting Life in Another World-"). */
+export const sameName = (a: string | null | undefined, b: string | null | undefined) => {
   const x = flat(a).replace(/[^\p{L}\p{N}]+/gu, ''),
     y = flat(b).replace(/[^\p{L}\p{N}]+/gu, '');
   return (

@@ -53,6 +53,8 @@ interface ListedJob extends Omit<
   draft_series: string | null;
   /** What the web lookup read the product as, of a draft still to be reviewed. */
   draft_read: string | null;
+  /** The listings a draft is marked with (AlreadyListedMark); null when it is not. */
+  draft_listed: string[] | null;
 }
 
 const present = (r: ListedJob) => ({
@@ -140,16 +142,20 @@ export class ListingJobsService {
   }
 
   /**
-   * A draft whose window box had no maker's photos, made again from the same photo with base photos of the figure a person added (out of
-   * its box, from anywhere): the photo computer cuts the figure out of the first and redraws it sharper when it is small, instead of the
-   * cleaned box front. The draft is replaced when it comes back (same photo), while nobody has handled it.
+   * A draft made again from the same photo; it is replaced when it comes back, while nobody has handled it. Two reasons:
+   * - its window box had no maker's photos: with base photos of the figure a person added (out of its box, from anywhere), the photo computer
+   *   cuts the figure out of the first and redraws it sharper when it is small, instead of the cleaned box front;
+   * - it was stopped because the shop already lists the product, and a person wants the full draft (`fullDraft`, no photos needed).
+   * Either way the shop's listings are not checked again: a person has asked for a whole draft.
    */
   async tryDraftAgain(
     adminId: string,
     importId: string,
     files: { buffer: Buffer; mimetype: string; originalname?: string }[],
+    fullDraft = false,
   ) {
-    if (!files.length) throw new AppError('Add at least one base photo of the figure.');
+    if (!files.length && !fullDraft)
+      throw new AppError('Add at least one base photo of the figure.');
     if (files.length > MAX_BASE_PHOTOS)
       throw new AppError(`Add at most ${MAX_BASE_PHOTOS} base photos.`);
     const bad = files.find((f) => !IMAGE_TYPES[f.mimetype]);
@@ -184,8 +190,8 @@ export class ListingJobsService {
         stored.push((await this.storage.uploadImage(f.buffer, f.mimetype, 'uploads')).url);
       const options = {
         ...parsePhotoOptions(earlier?.options ?? {}),
-        clean: true,
-        references: stored,
+        fullDraft: true,
+        ...(stored.length ? { clean: true, references: stored } : {}),
       };
       await this.db.exec(
         'insert into public.listing_jobs (batch_id, created_by, file_name, options, source_url) values ($1, $2, $3, $4, $5)',
@@ -203,6 +209,7 @@ export class ListingJobsService {
     }
     await this.log.write(adminId, 'listings.draft_tried_again', importId, {
       basePhotos: files.length,
+      fullDraft,
     });
     return { queued: 1 };
   }
@@ -214,7 +221,8 @@ export class ListingJobsService {
       `select j.id, j.batch_id, j.file_name, j.status, j.import_id, j.error, j.created_at, j.progress, j.step, j.started_at, j.lease_until,
               j.details->'flags' as flags, j.details->'seconds' as seconds,
               i.title as draft_title, i.status as draft_status, i.series as draft_series,
-              case when i.status = 'draft' then i.details->'lookup'->>'read' end as draft_read
+              case when i.status = 'draft' then i.details->'lookup'->>'read' end as draft_read,
+              case when i.status = 'draft' then i.details->'alreadyListed'->'productIds' end as draft_listed
          from public.listing_jobs j left join public.product_imports i on i.id = j.import_id
         order by j.created_at desc, j.file_name limit 120`,
     );
@@ -229,8 +237,13 @@ export class ListingJobsService {
     const alreadyInShop = new Map(
       waiting.map((r) => [
         r.id,
-        this.imports.matchesFor(r.draft_title!, r.draft_series, r.draft_read, products)[0]?.name ??
-          null,
+        this.imports.matchesFor(
+          r.draft_title!,
+          r.draft_series,
+          r.draft_read,
+          products,
+          r.draft_listed ?? [],
+        )[0]?.name ?? null,
       ]),
     );
     return {
@@ -304,7 +317,14 @@ export class ListingJobsService {
         throw notFound('Photo');
       throw new AppError('Only a photo that has not started can be cancelled.', 409);
     }
-    if (job.source_url) await this.storage.deleteImages([job.source_url]).catch(() => undefined);
+    // a draft being made again shares its photo with the job: the photo stays while the draft has it
+    const shared =
+      job.source_url &&
+      (await this.db.one('select 1 from public.product_imports where original_url = $1', [
+        job.source_url,
+      ]));
+    if (job.source_url && !shared)
+      await this.storage.deleteImages([job.source_url]).catch(() => undefined);
     await this.log.write(adminId, 'listings.job_cancelled', jobId);
   }
 

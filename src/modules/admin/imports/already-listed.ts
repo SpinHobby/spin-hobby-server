@@ -1,0 +1,156 @@
+import { flat, sameName } from './duplicates.js';
+
+/**
+ * Is the box in a photo a product the shop already lists? Asked by the photo computer BEFORE it makes a draft (docs/GLEAMSHELF.md, "Already
+ * listed"), so a yes stops the work: unlike duplicates.ts, whose guesses a person only looks at, this must never take another version, line or
+ * character for the same product. Whatever cannot be told is "no", and the full draft is made as always.
+ */
+
+export type ListedBy = 'barcode' | 'identity';
+export const LISTED_BY: ListedBy[] = ['barcode', 'identity'];
+/** At most this many listings are named: more products than this under one barcode say nothing about which it is. */
+export const MAX_LISTED = 3;
+
+/** The mark a draft carries when the photo computer stopped because the shop lists the product. */
+export interface AlreadyListedMark {
+  by: ListedBy;
+  productIds: string[];
+}
+
+/** What was read off the box, as printed; null for what was not. */
+export interface BoxIdentity {
+  maker: string | null;
+  line: string | null;
+  character: string | null;
+  /** The character in English letters, sent only when the box prints it too. */
+  characterEnglish: string | null;
+  version: string | null;
+  series: string | null;
+  title: string | null;
+}
+const IDENTITY_FIELDS = [
+  'maker',
+  'line',
+  'character',
+  'characterEnglish',
+  'version',
+  'series',
+  'title',
+] as const satisfies readonly (keyof BoxIdentity)[];
+
+/** What the shop knows of a product that tells it from another. */
+export interface ListedProduct {
+  id: string;
+  name: string;
+  series: string | null;
+  character: string | null;
+  maker: string | null;
+  line: string | null;
+  version: string | null;
+}
+
+/** The identity as sent: known fields only, as text of at most 200 characters. Null when there is nothing to go by. */
+export function parseBoxIdentity(raw: unknown): BoxIdentity | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const said = raw as Record<string, unknown>;
+  const identity = Object.fromEntries(
+    IDENTITY_FIELDS.map((k) => {
+      const v = said[k];
+      return [k, typeof v === 'string' ? v.trim().slice(0, 200) || null : null];
+    }),
+  ) as unknown as BoxIdentity;
+  return IDENTITY_FIELDS.some((k) => identity[k]) ? identity : null;
+}
+
+/** The mark as a draft carries it; null when there is none or it is not readable. */
+export function parseAlreadyListed(raw: unknown): AlreadyListedMark | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const { by, productIds } = raw as Record<string, unknown>;
+  const known = LISTED_BY.find((b) => b === by);
+  if (!known || !Array.isArray(productIds)) return null;
+  const ids = productIds.filter(
+    (id): id is string => typeof id === 'string' && !!id && id.length <= 64,
+  );
+  return ids.length ? { by: known, productIds: [...new Set(ids)].slice(0, MAX_LISTED) } : null;
+}
+
+/**
+ * Words that say nothing about WHICH product it is. Far fewer than the generic words of duplicates.ts: "special", "limited" or a number can be
+ * the whole difference between two versions, so they count here.
+ */
+const EMPTY_WORDS = new Set([
+  'figure',
+  'figures',
+  'figurine',
+  'statue',
+  'prize',
+  'anime',
+  'ver',
+  'version',
+  'the',
+  'of',
+  'and',
+  'with',
+  'from',
+  'for',
+  'フィギュア',
+]);
+
+/** Words and numbers, and symbols such as + or ★, which can be all that tells two versions apart. Punctuation and mere decoration are neither. */
+const WORD = /[\p{L}\p{N}]+|(?:(?![~|`^=<>©®])\p{S})+/gu;
+const words = (...texts: (string | null | undefined)[]): Set<string> =>
+  new Set(texts.flatMap((t) => (flat(t).match(WORD) ?? []).filter((w) => !EMPTY_WORDS.has(w))));
+const without = (a: Set<string>, ...others: Set<string>[]) =>
+  new Set([...a].filter((w) => !others.some((o) => o.has(w))));
+const within = (a: Set<string>, b: Set<string>) => [...a].every((w) => b.has(w));
+const equal = (a: Set<string>, b: Set<string>) => a.size === b.size && within(a, b);
+
+const JAPANESE = /[\u3040-\u30ff\u3400-\u9fff]/u;
+/** Both are known, are written the same way (Japanese or not), and are not the same name. */
+const disagree = (a: string | null, b: string | null) =>
+  !!a && !!b && JAPANESE.test(a) === JAPANESE.test(b) && !sameName(a, b);
+
+/** The same character and the same line, whatever the version. */
+function sameCharacterAndLine(box: BoxIdentity, product: ListedProduct): boolean {
+  const name = words(product.name);
+  const character = words(product.character);
+  const sameCharacter = [words(box.character), words(box.characterEnglish)].some(
+    (c) => c.size > 0 && (character.size ? equal(c, character) : within(c, name)),
+  );
+  if (!sameCharacter) return false;
+  const makers = words(box.maker, product.maker);
+  const line = without(words(box.line), makers);
+  const theirs = without(words(product.line), makers);
+  return line.size > 0 && (theirs.size ? equal(line, theirs) : within(line, name));
+}
+
+/**
+ * Whether the box is this product and no other version of it: every word that could tell the two apart is on both sides. A box whose version
+ * was not read is never one: the version may be printed where it was missed, so even a listing that names none may be another product.
+ */
+export function sameListing(box: BoxIdentity, product: ListedProduct): boolean {
+  if (!sameCharacterAndLine(box, product)) return false;
+  if (disagree(box.series, product.series) || disagree(box.maker, product.maker)) return false;
+  const name = words(product.name);
+  const who = words(box.character, box.characterEnglish, product.character, box.line, product.line);
+  const version = without(words(box.version), who);
+  if (!version.size) return false;
+  const theirs = without(words(product.version), who);
+  if (product.version ? !equal(version, theirs) : !within(version, name)) return false;
+  const context = words(box.series, product.series, box.maker, product.maker);
+  // a word of the listing's name the box does not have: another version, another character beside this one, another kind of item
+  if (!within(name, words(...IDENTITY_FIELDS.map((k) => box[k]), ...context, ...who))) return false;
+  // a word of the box's title the listing does not have
+  const known = new Set([...name, ...who, ...context, ...theirs]);
+  const said = [box.character, box.line, box.series, box.maker].map(flat);
+  return [...words(box.title)].every(
+    // Japanese is not split into words: a run of it counts as known when one of the box's own fields has it
+    (w) => known.has(w) || (JAPANESE.test(w) && said.some((s) => s.includes(w))),
+  );
+}
+
+/** The one listing the box is, or null: two that fit do not tell which it is. */
+export function listingOf(box: BoxIdentity, products: ListedProduct[]): ListedProduct | null {
+  const fits = products.filter((p) => sameListing(box, p));
+  return fits.length === 1 ? fits[0] : null;
+}

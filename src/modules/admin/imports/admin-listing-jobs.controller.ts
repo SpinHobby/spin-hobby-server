@@ -1,4 +1,4 @@
-import { WakesWorker } from './wake.interceptors.js';
+import { ChangesDrafts, WakesWorker } from './wake.interceptors.js';
 import {
   Body,
   Controller,
@@ -15,7 +15,7 @@ import { ApiConsumes, ApiTags } from '@nestjs/swagger';
 import { Access, CurrentUser } from '../../auth/access.js';
 import type { AppUser } from '../../auth/auth.service.js';
 import type { Upload } from '../../cashier/cashier.service.js';
-import { UploadListingsDto } from './dto/imports.dto.js';
+import { DraftAgainDto, UploadListingsDto } from './dto/imports.dto.js';
 import { ListingJobsService } from './listing-jobs.service.js';
 
 /** New listings from photos: upload photos of products that are not in the shop yet, and a photo computer makes a draft listing of each for the Imports inbox. */
@@ -39,8 +39,12 @@ export class AdminListingJobsController {
     return { success: true, ...(await this.jobs.createBatch(admin.id, files ?? [], dto.options)) };
   }
 
-  /** Makes a draft again with base photos of the figure (a window box whose maker's photos were not found). Up to 4 photos, 5 MB each. */
+  /**
+   * Makes a draft again: with base photos of the figure (a window box whose maker's photos were not found; up to 4, 5 MB each), or with
+   * `fullDraft: true` and no photos, the whole draft of a product the shop already lists.
+   */
   @Post('drafts/:importId')
+  @UseInterceptors(ChangesDrafts)
   @HttpCode(200)
   @ApiConsumes('multipart/form-data')
   @UseInterceptors(FilesInterceptor('photos', 4, { limits: { fileSize: 5 * 1024 * 1024 } }))
@@ -48,8 +52,12 @@ export class AdminListingJobsController {
     @CurrentUser() admin: AppUser,
     @Param('importId', ParseUUIDPipe) importId: string,
     @UploadedFiles() files: Upload[] | undefined,
+    @Body() dto: DraftAgainDto,
   ) {
-    return { success: true, ...(await this.jobs.tryDraftAgain(admin.id, importId, files ?? [])) };
+    return {
+      success: true,
+      ...(await this.jobs.tryDraftAgain(admin.id, importId, files ?? [], dto.fullDraft)),
+    };
   }
 
   /** Recent photos with how far each has got, and whether a photo computer that can write listings is connected. */
@@ -76,6 +84,7 @@ export class AdminListingJobsController {
 
   /** Takes a photo that has not started out of the queue. */
   @Post(':id/cancel')
+  @UseInterceptors(ChangesDrafts)
   @HttpCode(200)
   async cancel(@CurrentUser() admin: AppUser, @Param('id', ParseUUIDPipe) id: string) {
     await this.jobs.cancel(admin.id, id);
@@ -84,6 +93,7 @@ export class AdminListingJobsController {
 
   /** Puts a failed photo back in the queue. */
   @Post(':id/retry')
+  @UseInterceptors(ChangesDrafts)
   @HttpCode(200)
   async retry(@CurrentUser() admin: AppUser, @Param('id', ParseUUIDPipe) id: string) {
     await this.jobs.retry(admin.id, id);
