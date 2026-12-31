@@ -4,6 +4,7 @@ import { AppError, notFound } from '../../../common/errors.js';
 import { Db } from '../../../database/db.service.js';
 import { IMAGE_TYPES, StorageService } from '../../../integrations/storage/storage.service.js';
 import { AdminLog } from '../admin-log.service.js';
+import { jobChanged } from '../job-news/job-news.js';
 import { ImportsService } from './imports.service.js';
 import {
   parseJobDetails,
@@ -11,6 +12,7 @@ import {
   type PhotoJobDetails,
   type PhotoJobOptions,
 } from './photo-job-options.js';
+import { draftsChanged } from './wake.js';
 
 const LEASE_MINUTES = 60;
 const MAX_ATTEMPTS = 3;
@@ -355,17 +357,19 @@ export class ListingJobsService {
       ],
     );
     if (!features.includes('listing')) return null;
-    return this.db.transaction(async (tx) => {
+    let gaveUp = false;
+    const job = await this.db.transaction(async (tx) => {
       await this.db.exec(
         "update public.listing_jobs set status = 'queued', lease_until = null, worker_id = null, progress = null, step = null, started_at = null where status = 'running' and lease_until < now() and attempts < $1",
         [MAX_ATTEMPTS],
         tx,
       );
-      await this.db.exec(
-        "update public.listing_jobs set status = 'failed', error = 'The photo computer stopped answering three times.', lease_until = null where status = 'running' and lease_until < now() and attempts >= $1",
+      const failed = await this.db.many(
+        "update public.listing_jobs set status = 'failed', error = 'The photo computer stopped answering three times.', lease_until = null where status = 'running' and lease_until < now() and attempts >= $1 returning id",
         [MAX_ATTEMPTS],
         tx,
       );
+      gaveUp = failed.length > 0;
       const next = await this.db.one<JobRow>(
         "select * from public.listing_jobs where status = 'queued' and source_url is not null order by created_at, file_name limit 1 for update skip locked",
         [],
@@ -384,6 +388,12 @@ export class ListingJobsService {
         options: { ...parsePhotoOptions(next.options), ...basePhotos(next.options) },
       };
     });
+    // no request reports this failure, so it is told here, once it is saved: open pages hear of it like any other
+    if (gaveUp) {
+      draftsChanged();
+      jobChanged('listings', true);
+    }
+    return job;
   }
 
   /** How far the worker has got with a job it holds (a percentage and the step it is on). It also keeps the job's lease alive while the work goes on. */

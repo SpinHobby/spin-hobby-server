@@ -781,6 +781,59 @@ describe('a product the shop already lists', () => {
     expect(await now()).toMatchObject({ beingMade: false, details: { alreadyListed: null } });
   });
 
+  it('tells open pages when the full draft fails because the photo computer vanished three times', async () => {
+    const w = await worker('Vanishing PC');
+    await seed('VN_1', 'Ryuzu Relax Time Figure');
+    await upload(['vanish.jpg']).expect(200);
+    const first = await claimNamed(w, 'vanish.jpg');
+    const mark = { by: 'barcode', productIds: ['VN_1'] };
+    const { draftId } = (
+      await w
+        .submit(first.id, draft({ sourceKey: 'listing-source-vanish', alreadyListed: mark }))
+        .expect(200)
+    ).body;
+    const now = async () => (await draftsNow()).find((d) => d.id === draftId)!;
+    const drafts = async () =>
+      (await http.get('/admin/imports/changes').set(asStaff).expect(200)).body.version as number;
+    const jobs = async (query = {}) =>
+      (
+        await http
+          .get('/admin/job-news')
+          .query({ kind: 'listings', ...query })
+          .set(asStaff)
+          .expect(200)
+      ).body.version as number;
+    const vanish = (id: string) =>
+      pglite.query(
+        "update public.listing_jobs set lease_until = now() - interval '1 minute' where id = $1",
+        [id],
+      );
+    await http
+      .post(`/admin/listing-jobs/drafts/${draftId}`)
+      .set(asStaff)
+      .send({ fullDraft: true })
+      .expect(200);
+    for (let i = 0; i < 3; i++) await vanish((await claimNamed(w, 'vanish.jpg')).id);
+    expect((await now()).beingMade).toBe(true);
+
+    const seen = await drafts();
+    const since = await jobs();
+    // held back for longer than the test may take, unless it is told as a finished job
+    const told = jobs({ since, quiet: 200 });
+    expect(await w.claim()).toBeNull();
+    expect(await drafts()).toBeGreaterThan(seen);
+    expect(await told).toBe(since + 1);
+    expect(await now()).toMatchObject({ beingMade: false, waitingJobId: null });
+    expect((await list()).jobs.find((j) => j.fileName === 'vanish.jpg')).toMatchObject({
+      status: 'failed',
+      error: 'The photo computer stopped answering three times.',
+    });
+    // a claim with nothing to give up on is no news
+    const after = [await drafts(), await jobs()];
+    expect(await w.claim()).toBeNull();
+    expect([await drafts(), await jobs()]).toEqual(after);
+  });
+
   it('adds to the stock of a product kept only in our database', async () => {
     const w = await worker('Restock PC');
     const code = '4580590123458';
