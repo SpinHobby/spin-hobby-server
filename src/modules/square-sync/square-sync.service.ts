@@ -292,6 +292,13 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
     // the alt text is the shop's own (Square is not asked for one): a photo Square still has keeps it
     const alts = new Map(before.map((p) => [p.id, p.alt]));
     if (imageRows.size) {
+      // one that was hidden and is shown again gets back the words it was hidden with
+      const back = await this.db.many<{ id: string; alt: string }>(
+        'select image_id as id, alt_text as alt from public.hidden_photos where image_id = any($1::text[]) and alt_text is not null',
+        [[...imageRows.values()].map((r) => r.image_id).filter((id) => !alts.has(id))],
+        tx,
+      );
+      for (const p of back) alts.set(p.id, p.alt);
       await this.db.exec(
         `insert into public.product_images (square_item_id, square_image_id, image_url, sort_order, alt_text)
          select r.item_id, r.image_id, r.url, r.sort, r.alt

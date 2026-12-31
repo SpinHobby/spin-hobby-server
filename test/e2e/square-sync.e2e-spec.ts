@@ -239,6 +239,29 @@ describe('square catalog sync', () => {
     ]);
   });
 
+  it('gives a photo that was hidden and is shown again its alt text back, and never over newer words', async () => {
+    const alt = async () =>
+      (
+        await pglite.query<any>(
+          "select alt_text as alt from public.product_images where square_image_id = 'IMG2'",
+        )
+      ).rows;
+    await run([[{ ...A, images: ['IMG1'] }, B, C]]);
+    expect(await alt()).toEqual([]);
+    await pglite.query(
+      "insert into public.hidden_photos (image_id, square_item_id, alt_text) values ('IMG2', 'ITEM_A', 'The box')",
+    );
+    await run([[A, B, C]]);
+    expect(await alt()).toEqual([{ alt: 'The box' }]);
+    // taken away by staff since: it stays away
+    await pglite.query(
+      "update public.product_images set alt_text = null where square_image_id = 'IMG2'",
+    );
+    await run([[A, B, C]]);
+    expect(await alt()).toEqual([{ alt: null }]);
+    await pglite.query("delete from public.hidden_photos where image_id = 'IMG2'");
+  });
+
   it('retires items deleted in Square but never hand-entered ones', async () => {
     const { result } = await run([[{ ...A, variations: [{ id: 'A1' }] }, B]]); // C is gone: 1 of 3 active
     expect(result.retired).toBe(1);

@@ -1,5 +1,6 @@
 import { ChannelPhotosService } from './products/channel-photos.service.js';
 import { RewardsModule } from '../rewards/rewards.module.js';
+import { PhotoAltsService } from './products/photo-alts.service.js';
 import { PhotoFramesService } from './products/photo-frames.service.js';
 import { PhotoFocusService } from './products/photo-focus.service.js';
 import { CatalogHealthController } from './products/catalog-health.controller.js';
@@ -202,6 +203,7 @@ import { ReceiptReaderGuard, ReceiptReadersService } from './receipts/receipt-re
     PhotoBackgroundsService,
     ProductBackgroundsService,
     ChannelPhotosService,
+    PhotoAltsService,
     PhotoFramesService,
     PhotoFocusService,
     FacePointsService,

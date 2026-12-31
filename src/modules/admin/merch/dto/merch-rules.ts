@@ -31,6 +31,17 @@ export function imageUrls(value: unknown): string[] {
   });
 }
 
+/** For each new photo that takes the place of another: { "<its address>": "<the other's address>" }. */
+export function photoReplaces(value: unknown): Record<string, string> {
+  const pairs =
+    typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? Object.entries(value)
+      : null;
+  if (!pairs || pairs.length > 8 || pairs.some(([, old]) => typeof old !== 'string'))
+    throw new AppError('Send the replaced photos as { "<new address>": "<old address>" }.');
+  return Object.fromEntries(pairs);
+}
+
 /** A date or month as `YYYY-MM` or `YYYY-MM-DD`, or null when blank. */
 export function dateOrMonth(value: unknown, field: string) {
   const text = optionalString(value, 30);

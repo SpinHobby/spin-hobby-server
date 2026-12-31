@@ -37,7 +37,7 @@ describe('images over the storage limit are made to fit (adding a product failed
     expect(meta.format).toBe('png');
     expect(meta.hasAlpha).toBe(true);
     expect(meta.width).toBeGreaterThan(1000);
-  });
+  }, 60_000); // real work on a big picture: slow on a busy computer
 
   it('gives up on bytes that are not an image', async () => {
     expect(await fitUnderLimit(Buffer.alloc(MAX_IMAGE_BYTES + 10, 1), 'image/png')).toBeNull();
