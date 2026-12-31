@@ -105,9 +105,9 @@ downloads the photo, and stops there when the answer is yes. **This section is t
   leading 0). Two or three products with the same barcode are all named, for a person to choose; more than three count as none.
 - **By identity**: exactly one listing with the same character, line and version. Every word of the listing's name must be on the box and every
   word of the box's title in the listing, so another version, another line or a second character is never a match. A symbol such as + or ★ counts
-  like a word. A box whose version was not read (`version` null, or only words like "figure") never matches by identity, even a listing that names
-  no version: the version may be printed where it was missed. The photo computer does not ask by identity then. Nor is a listing whose own
-  barcode differs from the box's a match.
+  like a word. A box whose version was not read (`version` null, only words like "figure", or only the series or the maker again) never
+  matches by identity, even a listing that names no version: the version may be printed where it was missed. The photo computer does not ask by
+  identity when it read none. Nor is a listing whose own barcode differs from the box's a match.
   The rules are in `src/modules/admin/imports/already-listed.ts`: **a miss is better than a false match**.
 - Hidden products count. Archived ones do not, nor ones sold as used, opened or damaged.
 - Any error, and a 404 from an API from before this, means "carry on as always" to the photo computer.

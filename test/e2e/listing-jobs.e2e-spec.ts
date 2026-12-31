@@ -679,6 +679,8 @@ describe('a product the shop already lists', () => {
     await seed('ID_PLAIN', 'Echidna Luminasta Figure (Re:Zero)', { series: 'Re:Zero' });
     const unread = { ...identity, character: 'Echidna', version: null };
     expect(await ask(w, { identity: unread })).toBeNull();
+    // nor when what was read as the version only says the series again
+    expect(await ask(w, { identity: { ...unread, version: 'Re:Zero' } })).toBeNull();
     expect(await ask(w, { identity: 'Emilia' })).toBeNull();
     // the box's barcode is on no listing: it may be one nobody typed in yet
     expect(await ask(w, { barcode: '4902370540734', identity })).toMatchObject({ by: 'identity' });

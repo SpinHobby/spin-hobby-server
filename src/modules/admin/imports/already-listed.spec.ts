@@ -50,6 +50,15 @@ describe('the box is this listing', () => {
     ).toBe(true);
   });
 
+  it('when a real version shares words with the series or the maker', () => {
+    const snow = { version: 'Snow Dress', series: 'Snow Miku', title: null };
+    expect(sameListing(box(snow), bare('Rem Luminasta Snow Dress Figure (Snow Miku)'))).toBe(true);
+    // brackets at the end of a title hold its version when the box says another series
+    expect(sameListing(box({ title: null }), bare('Rem Luminasta Figure (Flower Dress)'))).toBe(
+      true,
+    );
+  });
+
   it('when a Japanese box prints the name in English letters too', () => {
     const japanese = box({
       character: 'レム',
@@ -108,6 +117,41 @@ describe('the box is NOT this listing', () => {
     ],
     ['a symbol only the listing has', {}, { version: 'Flower Dress ★' }],
     ['a symbol only the name of the listing has', {}, { name: 'Rem Luminasta Flower Dress+' }],
+    [
+      'a version that only repeats the series',
+      { version: 'Re:Zero', title: null },
+      { version: null, name: 'Rem Luminasta Figure (Re:Zero)' },
+    ],
+    [
+      'a version that only repeats the series the listing is filed under',
+      { version: 'Re:Zero ver.', series: null, title: null },
+      { version: null, name: 'Rem Luminasta Re:Zero Figure' },
+    ],
+    [
+      'a version that only repeats the series in the name of a listing filed under none',
+      { version: 'Re:Zero', series: null, title: null },
+      bare('Rem Luminasta Figure (Re:Zero)'),
+    ],
+    [
+      'a version that only repeats the series, written as one word',
+      { version: 'ReZero', title: null },
+      { version: null, name: 'Rem Luminasta Figure (ReZero)' },
+    ],
+    [
+      'a version that is a part of the Japanese series',
+      { version: 'ゼロから始める', series: 'Re:ゼロから始める異世界生活', title: null },
+      { version: null, series: null, name: 'Rem Luminasta Figure ゼロから始める' },
+    ],
+    [
+      'a version that only repeats the maker',
+      { version: 'SEGA', title: null },
+      { version: null, name: 'SEGA Rem Luminasta Figure' },
+    ],
+    [
+      'a version that only repeats the maker and the series',
+      { version: 'SEGA Re:Zero', title: null },
+      { version: null, name: 'SEGA Rem Luminasta Figure (Re:Zero)' },
+    ],
     ['a box whose line was not read', { line: null }, {}],
     ['a box whose line is only its maker', { line: 'SEGA' }, {}],
     ['a box whose character was not read', { character: null }, {}],

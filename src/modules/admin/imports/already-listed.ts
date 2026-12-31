@@ -110,6 +110,20 @@ const JAPANESE = /[\u3040-\u30ff\u3400-\u9fff]/u;
 const disagree = (a: string | null, b: string | null) =>
   !!a && !!b && JAPANESE.test(a) === JAPANESE.test(b) && !sameName(a, b);
 
+/** The series a title names at its end: "Rem Luminasta Figure (Re:Zero)". */
+const seriesInName = (name: string) => /\(([^()]*)\)\s*$/.exec(name)?.[1] ?? null;
+
+/** Whether the words read as a version only say one of these names again, so no version was read. */
+function repeats(version: Set<string>, names: (string | null)[]): boolean {
+  if (within(version, words(...names))) return true;
+  // the same name spaced or punctuated in another way, or, as Japanese is not split into words, a part of it
+  const said = [...version].join('');
+  return names.some((n) => {
+    const name = flat(n).replace(/[^\p{L}\p{N}]+/gu, '');
+    return name === said || (JAPANESE.test(said) && name.includes(said));
+  });
+}
+
 /** The same character and the same line, whatever the version. */
 function sameCharacterAndLine(box: BoxIdentity, product: ListedProduct): boolean {
   const name = words(product.name);
@@ -126,7 +140,8 @@ function sameCharacterAndLine(box: BoxIdentity, product: ListedProduct): boolean
 
 /**
  * Whether the box is this product and no other version of it: every word that could tell the two apart is on both sides. A box whose version
- * was not read is never one: the version may be printed where it was missed, so even a listing that names none may be another product.
+ * was not read is never one: the version may be printed where it was missed, so even a listing that names none may be another product. A
+ * "version" that only says the series or the maker again is one that was not read.
  */
 export function sameListing(box: BoxIdentity, product: ListedProduct): boolean {
   if (!sameCharacterAndLine(box, product)) return false;
@@ -134,7 +149,10 @@ export function sameListing(box: BoxIdentity, product: ListedProduct): boolean {
   const name = words(product.name);
   const who = words(box.character, box.characterEnglish, product.character, box.line, product.line);
   const version = without(words(box.version), who);
-  if (!version.size) return false;
+  const series = [box.series, product.series];
+  // neither side says the series: the name in brackets at the end of the title may be it
+  if (!box.series && !product.series) series.push(seriesInName(product.name));
+  if (!version.size || repeats(version, [...series, box.maker, product.maker])) return false;
   const theirs = without(words(product.version), who);
   if (product.version ? !equal(version, theirs) : !within(version, name)) return false;
   const context = words(box.series, product.series, box.maker, product.maker);
