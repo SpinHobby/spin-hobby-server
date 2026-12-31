@@ -2,7 +2,7 @@ import { Logger } from '@nestjs/common';
 import sharp from 'sharp';
 import { AppError } from '../../common/errors.js';
 import { oneAtATime } from '../../common/photo-queue.js';
-import { DEFAULT_PHOTO_SIDE, type PhotoSide } from '../../common/photo-side.js';
+import { DEFAULT_PHOTO_SIDE, PHOTO_SIDES, type PhotoSide } from '../../common/photo-side.js';
 import { forwardJpegPhotos } from '../../config/storage.config.js';
 import { fitUnderLimit } from '../../integrations/storage/storage.service.js';
 import { finishedPhoto, type PhotoFile } from './finished-photo.js';
@@ -127,8 +127,16 @@ export async function photoForAi(photo: {
   }
 }
 
-/** eBay's own copy of a photo: upright, on white (eBay shows no transparency), at its full size. */
+/** The largest size a shop can keep its photos at. eBay's copies are never made smaller, so the shop's own choice does not matter to them. */
+const LARGEST_PHOTO_SIDE = Math.max(...PHOTO_SIDES);
+
+/**
+ * eBay's own copy of a photo: upright, on white (eBay shows no transparency), at its full size. A finished JPEG is all that already, so it
+ * goes as it is, without being unpacked. Anything else is made again, which also takes out what the camera wrote into it.
+ */
 export async function ebayCopy(photo: Buffer): Promise<Buffer> {
+  const finished = await finishedPhoto(photo, LARGEST_PHOTO_SIDE);
+  if (finished?.contentType === 'image/jpeg') return finished.data;
   return oneAtATime(() =>
     sharp(photo).rotate().flatten({ background: '#ffffff' }).jpeg({ quality: 92 }).toBuffer(),
   );
