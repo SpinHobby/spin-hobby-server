@@ -152,12 +152,67 @@ describe('the box is NOT this listing', () => {
       { version: 'SEGA Re:Zero', title: null },
       { version: null, name: 'SEGA Rem Luminasta Figure (Re:Zero)' },
     ],
+    [
+      'a version that repeats the series in the title, when the box says it in Japanese',
+      { version: 'Re:Zero', series: 'Re:ゼロから始める異世界生活', title: null },
+      bare('Rem Luminasta Figure (Re:Zero)'),
+    ],
+    [
+      'a version that repeats the series in the middle of the title',
+      { version: 'Re:Zero', series: null, title: null },
+      bare('Rem Luminasta (Re:Zero) Figure'),
+    ],
+    [
+      'a version that repeats the series in square brackets',
+      { version: 'Re:Zero', series: null, title: null },
+      bare('Rem Luminasta Figure [Re:Zero]'),
+    ],
+    [
+      'a version that is a maker, when no maker was read',
+      { version: 'SEGA', maker: null, title: null },
+      bare('SEGA Rem Luminasta Figure'),
+    ],
+    [
+      'a version that is the maker, when that was read in Japanese',
+      { version: 'SEGA', maker: 'セガ', title: null },
+      bare('SEGA Rem Luminasta Figure'),
+    ],
+    [
+      'a version that is the maker in Japanese',
+      { version: 'セガ', title: null },
+      bare('Rem Luminasta セガ フィギュア'),
+    ],
     ['a box whose line was not read', { line: null }, {}],
     ['a box whose line is only its maker', { line: 'SEGA' }, {}],
     ['a box whose character was not read', { character: null }, {}],
   ];
   it.each(cases)('%s', (_what, onBox, inShop) => {
     expect(sameListing(box(onBox), product(inShop))).toBe(false);
+  });
+});
+
+describe('a version that is a series or a maker the shop knows from elsewhere', () => {
+  const unread = { maker: null, series: null, title: null };
+  const shop = ['Re:ZERO -Starting Life in Another World-', 'Snow Miku', 'Kotobukiya'];
+  it.each([
+    ['Re:Zero', 'Re:Zero Rem Luminasta Figure'],
+    [
+      'Re:Zero Starting Life in Another World',
+      'Rem Luminasta Re:Zero Starting Life in Another World',
+    ],
+    ['KOTOBUKIYA ver.', 'Kotobukiya Rem Luminasta Figure'],
+    ['Kotobukiya Re:Zero', 'Kotobukiya Rem Luminasta Re:Zero'],
+    ['SEGA Re:Zero', 'SEGA Rem Luminasta Re:Zero'],
+  ])('%s counts as not read', (version, name) => {
+    expect(sameListing(box({ ...unread, version }), bare(name), shop)).toBe(false);
+    expect(listingOf(box({ ...unread, version }), [bare(name)], shop)).toBeNull();
+  });
+
+  it('only as a whole name: a version that shares words with several of them is a version', () => {
+    for (const version of ['Snow', 'Snow World', 'Another Life'])
+      expect(
+        listingOf(box({ ...unread, version }), [bare(`Rem Luminasta ${version} Figure`)], shop)?.id,
+      ).toBe('P1');
   });
 });
 

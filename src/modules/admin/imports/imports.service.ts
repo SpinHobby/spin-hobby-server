@@ -552,6 +552,13 @@ export class ImportsService {
         );
     }
     if (!identity) return null;
+    // every series (in each way it is written) and maker the shop knows: none of them is a version
+    const names = await this.db.many<{ name: string }>(
+      `select name from public.series
+       union select unnest(aliases) from public.series
+       union select series from public.product_metadata where series is not null
+       union select manufacturer from public.product_metadata where manufacturer is not null`,
+    );
     // (a listing with a barcode of its own that is not the box's is another product, however alike they read)
     const found = listingOf(
       identity,
@@ -567,6 +574,7 @@ export class ImportsService {
               or regexp_replace(v.upc, '[^0-9]', '', 'g') = any($1::text[]))`,
         [forms],
       ),
+      names.map((n) => n.name),
     );
     return found ? answer('identity', [found.id]) : null;
   }

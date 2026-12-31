@@ -681,6 +681,20 @@ describe('a product the shop already lists', () => {
     expect(await ask(w, { identity: unread })).toBeNull();
     // nor when what was read as the version only says the series again
     expect(await ask(w, { identity: { ...unread, version: 'Re:Zero' } })).toBeNull();
+    // a listing with no details, whose series or maker is only in its title
+    await seed('ID_BARE', 'Felt Luminasta Figure (Re:Zero)');
+    await seed('ID_FRONT', 'Re:Zero Puck Luminasta Figure');
+    await seed('ID_MAKER', 'SEGA Roswaal Luminasta Figure');
+    const bare = { ...identity, maker: null, series: null };
+    for (const box of [
+      { character: 'Felt', version: 'Re:Zero', series: 'Re:ゼロから始める異世界生活' },
+      // the series is known from another product, which has another barcode than the box
+      { character: 'Puck', version: 'Re:Zero' },
+      { character: 'Roswaal', version: 'SEGA' },
+      { character: 'Roswaal', version: 'SEGA', maker: 'セガ' },
+    ])
+      for (const barcode of [null, '4902370540734'])
+        expect(await ask(w, { barcode, identity: { ...bare, ...box } })).toBeNull();
     expect(await ask(w, { identity: 'Emilia' })).toBeNull();
     // the box's barcode is on no listing: it may be one nobody typed in yet
     expect(await ask(w, { barcode: '4902370540734', identity })).toMatchObject({ by: 'identity' });
