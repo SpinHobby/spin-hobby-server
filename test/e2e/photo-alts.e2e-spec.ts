@@ -45,6 +45,39 @@ describe("a product photo's alt text", () => {
     expect(await shopAlts()).toBeUndefined();
   });
 
+  it('goes to the edited photo that takes the place of the one it described (a product of our own)', async () => {
+    const [old, other, edited] = ['old', 'other', 'edited'].map(
+      (n) => `https://img.example/${n}.jpg`,
+    );
+    const made = await http
+      .post('/admin/products')
+      .set(asStaff)
+      .send({ name: 'Keychain', priceCents: 900, imageUrls: [old, other] })
+      .expect(200);
+    const id = made.body.product.id as string;
+    await describePhoto({ url: old, altText: 'A round keychain' }, id).expect(200);
+    const save = (body: object) =>
+      http.patch(`/admin/products/${id}/catalog`).set(asStaff).send(body);
+    const alts = async () =>
+      (await http.get(`/admin/products/${id}/photo-alts`).set(asStaff).expect(200)).body.alts;
+    for (const photoReplaces of [null, 'x', [old], { [edited]: 5 }])
+      await save({ imageUrls: [edited, other], photoReplaces }).expect(400);
+    expect(await alts()).toEqual({ [old]: 'A round keychain' });
+
+    const sent = { imageUrls: [edited, other], photoReplaces: { [edited]: old } };
+    await save(sent).expect(200);
+    expect(await alts()).toEqual({ [edited]: 'A round keychain' });
+    // the same save again (it is sent again when a later step failed) changes nothing, and never undoes newer words
+    await describePhoto({ url: edited, altText: null }, id).expect(200);
+    await save({ ...sent, photoReplaces: { [edited]: other } }).expect(200);
+    expect(await alts()).toEqual({});
+    // words of another product's photo are not taken
+    await describePhoto({ url: FRONT, altText: 'Rem' }).expect(200);
+    await save({ imageUrls: [old], photoReplaces: { [old]: FRONT } }).expect(200);
+    expect(await alts()).toEqual({});
+    await describePhoto({ url: FRONT, altText: null }).expect(200);
+  });
+
   it('is refused for a photo of another product, when it is not text, and from shoppers', async () => {
     await describePhoto({ url: FRONT, altText: 'Rem' }, 'PRZ1').expect(404);
     await describePhoto({ url: FRONT, altText: 5 }).expect(400);

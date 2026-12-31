@@ -25,7 +25,8 @@ The draft's **alt text** (`altText`, what the photo shows in words, made by the 
 line of plain text, never HTML) can be changed on the draft's card. Adding the product saves it on its first website photo (`product_images.alt_text`), and
 the storefront gets it as `alts` (by photo address). It is the shop's own: it is not sent to Square, and the Square sync, a reorder and a photo redone in
 place keep it. A photo without one is described by the product's name. On a product already in the shop, staff change it per photo in the product's
-editor (`GET /admin/products/:id/photo-alts`, `PUT …/photo-alt` with `{ url, altText }`, cleaned the same way).
+editor (`GET /admin/products/:id/photo-alts`, `PUT …/photo-alt` with `{ url, altText }`, cleaned the same way). It is kept too while a Square photo is
+hidden, and when a photo of a product kept only in our database is edited (`photoReplaces` in `PATCH …/catalog`: the new photo's address and the old one's).
 
 ## Routes
 

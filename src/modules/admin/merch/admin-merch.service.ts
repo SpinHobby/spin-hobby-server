@@ -40,18 +40,24 @@ export class AdminMerchService {
     return result;
   }
 
-  private async replaceImages(itemId: string, urls: string[], tx: Queryable) {
+  /** Writes the product's photos anew. `replaces`: for a photo that took the place of another (an edited one), that one's address. */
+  private async replaceImages(
+    itemId: string,
+    urls: string[],
+    tx: Queryable,
+    replaces: Record<string, string> = {},
+  ) {
     const before = await this.db.many<{ image_url: string; alt_text: string | null }>(
       'delete from public.product_images where square_item_id = $1 returning image_url, alt_text',
       [itemId],
       tx,
     );
-    // a photo that stays keeps its alt text
+    // a photo that stays keeps its alt text, and one that takes another's place gets that one's
     const alts = new Map(before.map((p) => [p.image_url, p.alt_text]));
     for (const [position, url] of urls.entries()) {
       await this.db.exec(
         'insert into public.product_images (square_item_id, image_url, sort_order, alt_text) values ($1, $2, $3, $4)',
-        [itemId, url, position, alts.get(url) ?? null],
+        [itemId, url, position, alts.get(alts.has(url) ? url : replaces[url]) ?? null],
         tx,
       );
     }
@@ -141,7 +147,7 @@ export class AdminMerchService {
       [itemId],
     );
     if (!product) throw notFound('Product');
-    const { name, category, description, priceCents, stockCount, imageUrls } = dto;
+    const { name, category, description, priceCents, stockCount, imageUrls, photoReplaces } = dto;
     const changes = sentFields({ name, category, description });
     await this.db.transaction(async (tx) => {
       const columns = Object.keys(changes);
@@ -167,7 +173,7 @@ export class AdminMerchService {
           tx,
         );
       }
-      if (imageUrls) await this.replaceImages(itemId, imageUrls, tx);
+      if (imageUrls) await this.replaceImages(itemId, imageUrls, tx, photoReplaces);
       await this.log.write(
         adminId,
         'product.catalog_updated',

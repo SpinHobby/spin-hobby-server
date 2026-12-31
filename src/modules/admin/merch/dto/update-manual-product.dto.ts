@@ -1,5 +1,5 @@
 import { OptionalText, Provided, Rule, Text } from '../../../../common/validation/decorators.js';
-import { imageUrls, priceCents, stock } from './merch-rules.js';
+import { imageUrls, photoReplaces, priceCents, stock } from './merch-rules.js';
 
 /** Changes to a hand-entered product: any subset. Fields that aren't sent are left alone. */
 export class UpdateManualProductDto {
@@ -29,4 +29,9 @@ export class UpdateManualProductDto {
   @Provided()
   @Rule(imageUrls)
   imageUrls?: string[];
+
+  /** Sent with `imageUrls`: which photo each edited one replaces, so it keeps that photo's alt text. */
+  @Provided()
+  @Rule(photoReplaces)
+  photoReplaces?: Record<string, string>;
 }
