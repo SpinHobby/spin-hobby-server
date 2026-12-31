@@ -21,6 +21,16 @@ shop's own computer. This is how its drafts reach the admin. Nothing it sends is
 a product the same way a hand-typed one does: Square item, series, storefront details, and undone again if any step fails. The draft stays a draft when
 the add fails. The form keeps the product off the website by default.
 
+The app's **condition** and **box condition** (`condition`, `boxCondition`: what a person chose there) come with the draft as the shop's own values where they
+mean the same (New: `new`, Used: `used`, Damaged: `damaged`, No box: `no_box`; the shop's values are taken as they are). A word the shop has no value for (Opened
+for the item; Good and Minor wear for the box) is kept as that word: the card shows it beside an empty choice, and staff choose. Anything else is dropped. They
+are only a start for the card's two fields: a product gets what the add sends.
+
+**Photo size.** Staff can choose a size for the photos they send in "Make drafts from photos": `photoSide` (2048, 3072 or 4096, the longest side) in the upload's
+`options`. The photo computer is handed it in the job's `options` (`POST /gleamshelf/listing-jobs/claim`), it stays on the draft (`details.photoSide`, set from the
+job, never from the app's draft; a draft the app sends again without a job keeps the size it had), and adding the draft keeps the product's photos in Square at
+that size instead of the shop's setting. Left out, the job has no `photoSide` and the shop's setting holds. A photo is never enlarged to reach a size when it is sent to Square, and the upload limits stay as they are.
+
 The draft's **alt text** (`altText`, what the photo shows in words, made by the app from the title and series; `details.altText`, at most 125 characters, one
 line of plain text, never HTML) can be changed on the draft's card. Adding the product saves it on its first website photo (`product_images.alt_text`), and
 the storefront gets it as `alts` (by photo address). It is the shop's own: it is not sent to Square, and the Square sync, a reorder and a photo redone in
@@ -34,8 +44,9 @@ hidden, and when a photo of a product kept only in our database is edited (`phot
 | --- | --- | --- |
 | `POST /gleamshelf/pair` | anyone (10 a minute per address, 20 wrong codes in 10 minutes in all) | trades a code for the app's token |
 | `GET /gleamshelf/ping`, `GET /gleamshelf/config` | the app's token | still connected? the category and series lists |
+| `POST /gleamshelf/already-listed` | the app's token | does the shop already list what is in this photo? See "Already listed" below |
 | `POST /gleamshelf/imports` | the app's token | a draft (JSON in the `draft` field) with its photo (the `photo` file, up to 6 MB) and, optionally, its cut-out (the `cutout` file: a PNG or WebP with a transparent background) |
-| `GET /admin/imports?status=draft\|added\|rejected` | staff | the list, the counts and the category names |
+| `GET /admin/imports?status=draft\|added\|rejected` | staff | the list and the counts. Drafts to review come with what their cards show (not `highlights`, `unverifiedNumbers`, `character`, `version` and `generator`: `GET /admin/imports/:id` has everything); added and rejected ones only with their title, date, product and reason |
 | `GET /admin/imports/:id`, `POST …/:id/add`, `POST …/:id/reject` | staff | look, add, reject |
 | `POST /admin/imports/pairing`, `GET /admin/imports/connections`, `DELETE …/connections/:id` | owner | connect and disconnect apps |
 
@@ -59,10 +70,12 @@ Gleamshelf is also a photo computer: a gaming PC left on overnight that improves
 photo, never drawn. Turned-down photos (also when the old one was brought back) and drawn ones are listed apart and not ticked. Photos with a cut-out and a background of their own, products whose first photo
 in Square is not on the website, and products kept in our own database are only named, with where to change them.
 
-The Photos and Descriptions screens do not ask for their lists on a timer: they wait at `GET /admin/job-news?kind=photos|descriptions&since=<version>` (staff;
+The Photos, Descriptions and Make drafts from photos screens do not ask for their lists on a timer: they wait at `GET /admin/job-news?kind=photos|descriptions|listings&since=<version>` (staff;
 answered when a job changes, or after 200 s) and load the list again only then. A finished or failed job is told at once; with `quiet=<seconds>` progress and
-staff's own changes are held back that long. The versions are in the server's memory (`src/modules/admin/job-news`) and move with the requests that change a
-job; claims are not counted, because the photo computer claims even when there is no work.
+staff's own changes are held back that long. A screen that shows only which photo computers are connected asks `GET /admin/listing-jobs/workers`
+(staff; `{ workers }`, the same as in `GET /admin/listing-jobs`, without the jobs). The versions are in the server's memory (`src/modules/admin/job-news`) and move with the requests that change a
+job; claims are not counted, because the photo computer claims even when there is no work. The exception is a claim that gives up on a draft
+job whose photo computer vanished three times: that failure is told at once, here and to open Imports pages (`GET /admin/imports/changes`).
 
 Tables: `photo_batches`, `photo_jobs` (migration `20261013130000_photo_jobs.sql`). A photo is in the queue once (a partial unique index). Nothing is applied automatically.
 
@@ -72,6 +85,48 @@ Tables: `photo_batches`, `photo_jobs` (migration `20261013130000_photo_jobs.sql`
 and answers `retrySearch: true` once, and the photo computer tests web search at once. From that answer until its next claim, `searchRetryChecking` is true in `GET /admin/listing-jobs`: once both are
 empty again, its note is the answer. Only a request: if search is still down, the note comes back. A photo computer in the middle of a photo
 picks it up when that photo is done; one that is off, when it is next on. An app too old to know `retrySearch` ignores it, and its note stays.
+
+## Already listed (asked before a draft is made)
+
+A photo of something the shop already lists should become stock on that listing, not a second one. The photo computer asks right after it
+downloads the photo, and stops there when the answer is yes. **This section is the contract** between this API, Gleamshelf
+(`connectors/spinhobby.ts`, `worker.ts`) and the admin (`Imports.tsx`): the names below are used as they are in all three.
+
+**The question.** `POST /gleamshelf/already-listed` (the app's token), JSON:
+
+| Field | What |
+| --- | --- |
+| `barcode` | the one barcode read off the photo (EAN-13, UPC-A or EAN-8; digits), or null |
+| `identity` | what the box says, or null: `maker`, `line`, `character`, `characterEnglish`, `version`, `series`, `title`, each text or null. `characterEnglish` is sent only when the box prints it: a model's own spelling could be another character |
+
+**The answer.** `{ success, alreadyListed }`. `alreadyListed` is null (not listed, or it cannot be told), or `{ by, products }`: `by` is
+`barcode` or `identity`, and `products` is 1 to 3 of `{ id, name, stockCount, imageUrl, hidden }`.
+
+- **By barcode**: the product's JAN code, or the barcode of the variation its stock is counted on, however it was typed (a UPC-A is its EAN-13 with a
+  leading 0). Two or three products with the same barcode are all named, for a person to choose; more than three count as none.
+- **By identity**: exactly one listing with the same character, line and version. Every word of the listing's name must be on the box and every
+  word of the box's title in the listing, so another version, another line or a second character is never a match. A symbol such as + or ★ counts
+  like a word. A box whose version was not read (`version` null, only words like "figure", or only the name of a series or a maker) never
+  matches by identity, even a listing that names no version: the version may be printed where it was missed. The names are the box's and the
+  listing's own, what the listing's title has in brackets, every series (with its other spellings) and maker the shop has, and the common prize
+  makers in English and Japanese. The photo computer does not ask by identity when it read none. Nor is a listing whose own barcode differs from the box's a match.
+  The rules are in `src/modules/admin/imports/already-listed.ts`: **a miss is better than a false match**.
+- **Known limit:** a version read only in part can still match. A box that prints "Snow Special Color" but was read as "Snow" matches the
+  listing whose version is "Snow", when nothing else read off the box says more. That is why the card shows the photo beside the listing, and
+  staff compare them before adding stock. So can a "version" that is really a series or a maker the shop has nowhere but in that listing's title,
+  outside brackets, or that writes one in a way the shop does not know.
+- Hidden products count. Archived ones do not, nor ones sold as used, opened or damaged.
+- Any error, and a 404 from an API from before this, means "carry on as always" to the photo computer.
+
+**The mark on a draft.** The short draft (the photo as taken, the listing's name as title) carries `alreadyListed: { by, productIds }`, kept in `details`.
+Ids the shop does not have are dropped on receipt, so `productIds` can be empty. `GET /admin/imports` puts those listings first in `matches`, and says `beingMade: true`
+while the draft's photo is waiting for, or with, the photo computer to be made again. `waitingJobId` is that job's id until the photo computer
+takes it, then null: with it the card offers to cancel (`POST /admin/listing-jobs/:id/cancel`; the draft keeps its photo).
+
+**What staff do.** "Add 1 to its stock" is the existing `POST /admin/imports/:id/restock` (`{ productId, quantity }`; it also works for a product kept only
+in our database). "Make the full draft anyway" is `POST /admin/listing-jobs/drafts/:importId` with `{ fullDraft: true }` and no photos: the photo
+goes back in the queue with `fullDraft: true` in the job's `options`, the photo computer does not ask, and the full draft replaces the short one. A
+draft made again with base photos has `fullDraft` too. Left out of `options` otherwise.
 
 ## Backgrounds (the shop's own, not Square's)
 
@@ -91,6 +146,32 @@ see-through pixels is refused, so a white photo is never taken for one.
   background; it takes the old one's place and the old one (made here from the same cut-out) is deleted, so swaps do not pile up hidden photos.
 
 Tables: `photo_backgrounds`, `product_cutouts`, and `cutout_url` on `photo_jobs` and `product_imports` (migration `20261016120000_photo_backgrounds.sql`).
+
+## The photo cropped to the product (`cropped`, optional)
+
+A draft made from an uploaded photo offers that photo as taken and cropped to the product. The photo computer holds the photo already, so it can
+make the crop itself and send it with `POST /gleamshelf/listing-jobs/:id/result` (multipart, next to `draft`, `details`, `photo`, `cutout` and
+`clean`). The server then keeps that file (`product_imports.cropped_url`, under `imports/` like its own) and does not make one.
+
+- **Field:** a file named `cropped`, at most one, content type `image/jpeg`. Only this route takes it: `/gleamshelf/imports` and
+  `/gleamshelf/jobs/:id/result` refuse it (`400`, "Unexpected file field - cropped").
+- **Size:** up to 6 MB, at least 16 pixels a side. Keep it under 5 MB and at most 4096 pixels on the long side: a bigger one is accepted, but
+  the server has to unpack it and save it again, which is the work this avoids.
+- **The crop:** of the job's own photo (`sourceUrl`), turned upright first (its EXIF orientation), to `details.productRect` with **4% of the
+  product's own width added left and right and 4% of its height added above and below**, stopping at the photo's edges. In pixels, with `W` and
+  `H` the upright photo's size: left `floor((x - 0.04 * width) * W)`, right `ceil((x + 1.04 * width) * W)`, top and bottom the same with `y`,
+  `height` and `H`. Nothing repainted, enlarged or straightened. The server saves its own at JPEG quality 92 (`cropToProduct` in
+  `compose-photo.ts`). It does not check the crop against `productRect`; send `productRect` as before.
+- **In the file:** sRGB, and the picture only: no EXIF, XMP, IPTC or comment. A JPEG that carries any of these is saved again without them, so
+  the place a photo was taken never gets through.
+- **Refused** with `400`, nothing stored and the job still held: another content type, a file that is not a JPEG whatever it is called, one that
+  cannot be read, or one under 16 pixels a side. A file over 6 MB is refused too (`413`). When the crop cannot be made or would be too small, leave the field out.
+- **Not checked:** the picture data itself. The server looks at the file's structure, not its pixels, so a JPEG with part of its picture data
+  missing can be accepted and kept as it is. Send only a file that was written completely.
+- **Left out:** exactly as before. The server makes the crop from `productRect`, and there is none without a `productRect`.
+- **An API from before this field** refuses the whole result (`400`, `error` "Unexpected file field - cropped"; older versions of the upload
+  library said "Unexpected field"): send it again without `cropped`, before leaving out `clean` or `cutout`. The job is still held. Look for
+  both wordings (`/unexpected (file )?field/i`).
 
 ## Descriptions for products already in the shop
 

@@ -256,6 +256,19 @@ describe('storefront catalog', () => {
     expect(home.promos).toEqual({ closingSoon: 1, maxDiscountPct: 19 }); // FIG1 closes in 20 days; CHB1 $64 vs $79
   });
 
+  it('writes a free shipping amount of a thousand dollars or more with a comma', async () => {
+    const setTo = (cents: number) =>
+      pglite.query('update public.store_settings set free_shipping_threshold_cents = $1', [cents]);
+    await setTo(123_450);
+    try {
+      const home = (await http.get('/homepage').expect(200)).body;
+      expect(home.slides[1].headline).toBe('Free shipping on orders $1,234.50+');
+      expect(home.freeShippingThresholdCents).toBe(123_450);
+    } finally {
+      await setTo(7500);
+    }
+  });
+
   it('exposes public checkout config driven by store settings', async () => {
     const res = await http.get('/checkout/config').expect(200);
     expect(res.body).toMatchObject({

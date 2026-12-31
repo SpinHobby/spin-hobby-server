@@ -2,6 +2,7 @@ import { AppError } from '../../../../common/errors.js';
 import { OptionalText, Rule, Text } from '../../../../common/validation/decorators.js';
 import { backgroundChoice } from '../../products/dto/backgrounds.dto.js';
 import { QuickAddDto } from '../../products/dto/quick-add.dto.js';
+import { parseBoxIdentity, type BoxIdentity } from '../already-listed.js';
 import { cleanAltText } from '../draft.js';
 import type { PhotoKey } from '../imports.service.js';
 
@@ -46,6 +47,21 @@ export class ListingResultDto {
 export class UploadListingsDto {
   @Rule((v) => (v == null || v === '' ? null : jsonText('options', 2_000)(v)))
   options: unknown = null;
+}
+
+/** A draft to make again: `fullDraft` makes all of it although the shop already lists the product. */
+export class DraftAgainDto {
+  @Rule((v) => v === true || v === 'true')
+  fullDraft: boolean = false;
+}
+
+/** What the photo computer read off a box, to ask whether the shop already lists it. Anything unreadable counts as not read. */
+export class AlreadyListedDto {
+  @Rule((v) => (typeof v === 'string' && v.length <= 40 ? v : null))
+  barcode: string | null = null;
+
+  @Rule(parseBoxIdentity)
+  identity: BoxIdentity | null = null;
 }
 
 export class RejectImportDto {

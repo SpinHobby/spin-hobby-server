@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import sharp from 'sharp';
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { AppError, notFound } from '../../../common/errors.js';
+import type { PhotoSide } from '../../../common/photo-side.js';
 import { Db } from '../../../database/db.service.js';
 import { IMAGE_TYPES, StorageService } from '../../../integrations/storage/storage.service.js';
 import { port, publicApiUrl } from '../../../config/app.config.js';
@@ -15,16 +16,19 @@ import {
 } from '../categories/category-paths.js';
 import { AdminLog } from '../admin-log.service.js';
 import type { QuickAddDto } from '../products/dto/quick-add.dto.js';
-import { cropToProduct } from '../products/compose-photo.js';
+import { cropToProduct, receivedCrop } from '../products/compose-photo.js';
 import { downloadPhoto } from '../products/download-photo.js';
 import { PhotoBackgroundsService } from '../products/photo-backgrounds.service.js';
 import { QuickAddService } from '../products/quick-add.service.js';
 import { AdminMerchService } from '../merch/admin-merch.service.js';
 import { squareAccessToken, squareLocationId } from '../../../config/square.config.js';
+import { upcForms } from '../product-lists/upc.js';
 import { SquarePhotosService } from '../products/square-photos.service.js';
 import { checkCutout } from './photo-jobs.service.js';
 import { SeriesService } from '../series/series.service.js';
 import { isOfficialUrl, parseDraft, type DraftInput, type OfficialPhoto } from './draft.js';
+import { listingOf, MAX_LISTED, type BoxIdentity, type ListedBy } from './already-listed.js';
+import { cleanBarcode } from './barcode-findings.service.js';
 import { likelySameProducts, type ProductMatch, type ShopProduct } from './duplicates.js';
 import { reviewDraft } from './review.js';
 import { WebsitePhotosService } from '../products/website-photos.service.js';
@@ -59,6 +63,24 @@ interface ImportRow {
   decided_at: string | null;
 }
 
+/** What a draft carries that its card never shows, so the list leaves it in the database (GET /admin/imports/:id has it all). */
+const NOT_ON_THE_CARD = [
+  'highlights',
+  'unverifiedNumbers',
+  'character',
+  'version',
+  'generator',
+] as const;
+/** The columns a draft's card is made from. */
+const CARD_COLUMNS =
+  'id, status, title, description, category, series, image_url, cutout_url, clean_url, original_url, cropped_url, edited_photos, square_item_id, reject_reason, created_at, decided_at';
+type CardRow = Omit<ImportRow, 'source_key'>;
+/** All that is shown of a draft that was added or rejected. */
+type HandledRow = Pick<
+  ImportRow,
+  'id' | 'status' | 'title' | 'square_item_id' | 'reject_reason' | 'created_at'
+>;
+
 /** The draft's photos: the clean product photo, the studio photo, the cut-out on a background, the crop, the photo as taken, and the maker's photos (`official`, `official2`...). */
 export type PhotoKey =
   'clean' | 'studio' | 'background' | 'original' | 'cropped' | 'official' | `official${number}`;
@@ -72,7 +94,7 @@ export interface PhotoChoice {
 }
 
 /** The photos a draft offers, in the order they are shown. `background` is the cut-out, which is placed on a background chosen when it is used. */
-function draftPhotos(r: ImportRow): { key: PhotoKey; url: string; edited: boolean }[] {
+function draftPhotos(r: CardRow): { key: PhotoKey; url: string; edited: boolean }[] {
   const official = (r.details as { official?: OfficialPhoto | null }).official ?? null;
   const edits = editsOf(r);
   // a photo a person edited in the admin's photo editor is offered as edited (the cut-out is placed on a background instead, so it is not edited)
@@ -88,6 +110,10 @@ function draftPhotos(r: ImportRow): { key: PhotoKey; url: string; edited: boolea
     .filter((p): p is { key: PhotoKey; url: string } => !!p)
     .map((p) => ({ ...p, url: edits[p.key] ?? p.url, edited: !!edits[p.key] }));
 }
+
+/** What the web lookup read the product as; null when it did not. */
+const readAs = (details: Record<string, unknown>): string | null =>
+  (details as Partial<DraftInput['details']>).lookup?.read ?? null;
 
 /** The draft's edited photos, by photo. */
 const editsOf = (r: Pick<ImportRow, 'edited_photos'>): Partial<Record<PhotoKey, string>> =>
@@ -108,7 +134,7 @@ function legacyChoices(photo: 'own' | 'official' | 'both', onBackground: boolean
  * The draft's category as one of the shop's (its id), or, when the product fits none of them, the new category to suggest and the existing one to put
  * it under. A category name the shop does not have (a draft from before the shop's own tree was sent, or one it has since deleted) is suggested too.
  */
-function categoryOf(r: ImportRow, categories: LabelledCategory[]) {
+function categoryOf(r: CardRow, categories: LabelledCategory[]) {
   const found = findCategory(categories, r.category);
   if (found) return { categoryId: found.id, suggestedCategory: null };
   const suggested =
@@ -125,7 +151,7 @@ function categoryOf(r: ImportRow, categories: LabelledCategory[]) {
   };
 }
 
-const present = (r: ImportRow, categories: LabelledCategory[]) => ({
+const present = (r: CardRow, categories: LabelledCategory[]) => ({
   id: r.id,
   status: r.status,
   title: r.title,
@@ -306,7 +332,14 @@ export class ImportsService {
     rawDraft: unknown,
     image: { buffer: Buffer; mimetype: string },
     cutout: { buffer: Buffer; mimetype: string } | null = null,
-    source: { originalUrl?: string | null; productRect?: ProductRect | null } = {},
+    source: {
+      originalUrl?: string | null;
+      productRect?: ProductRect | null;
+      /** The size chosen with the photo, given (undefined for none) when the draft comes from a listing job; left out when it does not. */
+      photoSide?: PhotoSide;
+      /** The original cropped to the product, when the app made it: the server makes it otherwise. */
+      cropped?: { buffer: Buffer; mimetype: string } | null;
+    } = {},
     clean: { buffer: Buffer; mimetype: string } | null = null,
   ): Promise<{ id: string; created: boolean; status: ImportStatus; keptOriginal: boolean }> {
     const draft: DraftInput = parseDraft(rawDraft);
@@ -315,6 +348,7 @@ export class ImportsService {
     await checkCutout(cutout);
     if (clean && !IMAGE_TYPES[clean.mimetype])
       throw new AppError('The clean photo must be a WebP, JPEG or PNG image.');
+    const crop = source.cropped ? await receivedCrop(source.cropped) : null;
     const existing = await this.db.one<ImportRow>(
       'select * from public.product_imports where source_key = $1',
       [draft.sourceKey],
@@ -330,12 +364,23 @@ export class ImportsService {
       : null;
     // the photo as taken, and that photo cropped to the product (no AI): offered next to the photo computer's own, for a person to choose
     const originalUrl = source.originalUrl ?? null;
-    const croppedUrl =
-      originalUrl && source.productRect
+    const croppedUrl = crop
+      ? (await this.storage.uploadImage(crop, 'image/jpeg', 'imports')).url
+      : originalUrl && source.productRect
         ? await this.cropped(originalUrl, source.productRect)
         : null;
+    // a listing job says which size was chosen, or that none was; a draft sent again without a job says neither, so its size stays
+    const photoSide =
+      'photoSide' in source
+        ? source.photoSide
+        : (existing?.details as Partial<DraftInput['details']> | undefined)?.photoSide;
     // when the app sent it: a draft sent again for the same photo is a new draft to review, which the admin tells apart by this
-    const details = JSON.stringify({ ...draft.details, receivedAt: new Date().toISOString() });
+    const details = JSON.stringify({
+      ...draft.details,
+      alreadyListed: await this.checkedMark(draft.details.alreadyListed),
+      photoSide,
+      receivedAt: new Date().toISOString(),
+    });
     if (existing) {
       await this.db.exec(
         'update public.product_imports set title = $2, description = $3, category = $4, series = $5, details = $6, image_url = $7, token_id = $8, cutout_url = $9, original_url = $10, cropped_url = $11, clean_url = $12 where id = $1',
@@ -392,6 +437,13 @@ export class ImportsService {
     return { id: row!.id, created: true, status: 'draft' as const, keptOriginal: !!originalUrl };
   }
 
+  /** The draft's mark with only the listings the shop has: the app says which they are, and one may have gone since it asked. */
+  private async checkedMark(mark: DraftInput['details']['alreadyListed']) {
+    if (!mark) return null;
+    const known = new Set((await this.shopProducts(mark.productIds)).map((p) => p.id));
+    return { ...mark, productIds: mark.productIds.filter((id) => known.has(id)) };
+  }
+
   /** The original photo cropped to the product, stored; null when it cannot be made (a crop is a nice extra, never a reason to lose the draft). */
   private async cropped(originalUrl: string, rect: ProductRect): Promise<string | null> {
     try {
@@ -402,30 +454,136 @@ export class ImportsService {
     }
   }
 
+  /**
+   * The Imports page's list. It loads again on every change, so it reads only what the page shows, in the query itself: what leaves the
+   * database is what the shop pays for.
+   */
   async list(status: ImportStatus) {
-    const rows = await this.db.many<ImportRow>(
-      'select * from public.product_imports where status = $1 order by created_at desc limit 200',
-      [status],
-    );
     const counts = await this.db.many<{ status: ImportStatus; n: number }>(
       'select status, count(*)::int as n from public.product_imports group by status',
     );
-    // a draft of a product the shop already has: shown with the listing(s) it most likely is, so the photo can become more stock instead
-    const products = status === 'draft' && rows.length ? await this.shopProducts() : [];
-    const categories = await this.categories();
     return {
-      imports: rows.map((r) => ({
-        ...present(r, categories),
-        matches: status === 'draft' ? this.matchesFor(r, products) : [],
-      })),
+      imports: status === 'draft' ? await this.toReview() : await this.handled(status),
       counts: Object.fromEntries(
         IMPORT_STATUSES.map((s) => [s, counts.find((c) => c.status === s)?.n ?? 0]),
       ),
     };
   }
 
-  /** Every product the shop has (hidden ones too: a hidden listing is still the same product), with what a person needs to tell them apart. */
-  async shopProducts(): Promise<ShopProduct[]> {
+  /** The drafts waiting for a person, with everything their cards show. */
+  private async toReview() {
+    const rows = await this.db.many<CardRow & { remake: { id: string; status: string } | null }>(
+      `select ${CARD_COLUMNS}, details - $1::text[] as details,
+              (select jsonb_build_object('id', j.id, 'status', j.status) from public.listing_jobs j
+                where j.source_url = original_url and j.status in ('queued', 'running') limit 1) as remake
+         from public.product_imports where status = 'draft' order by created_at desc limit 200`,
+      [NOT_ON_THE_CARD],
+    );
+    // a draft of a product the shop already has: shown with the listing(s) it most likely is, so the photo can become more stock instead
+    const products = rows.length ? await this.shopProducts() : [];
+    const categories = await this.categories();
+    return rows.map((r) => ({
+      ...present(r, categories),
+      // sent to the photo computer to be made again, and not back yet
+      beingMade: !!r.remake,
+      // that job while it has not started, so its card can cancel it
+      waitingJobId: r.remake?.status === 'queued' ? r.remake.id : null,
+      matches: this.matchesFor(
+        r.title,
+        r.series,
+        readAs(r.details),
+        products,
+        (r.details as Partial<DraftInput['details']>).alreadyListed?.productIds,
+      ),
+    }));
+  }
+
+  /** The drafts already added or rejected: one line each. */
+  private async handled(status: ImportStatus) {
+    const rows = await this.db.many<HandledRow>(
+      `select id, status, title, square_item_id, reject_reason, created_at
+         from public.product_imports where status = $1 order by created_at desc limit 200`,
+      [status],
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      status: r.status,
+      title: r.title,
+      productId: r.square_item_id,
+      rejectReason: r.reject_reason,
+      createdAt: r.created_at,
+    }));
+  }
+
+  /**
+   * The listings the box in a photo already has, asked by the photo computer before it makes a draft: by its barcode, or else by what the box
+   * says (already-listed.ts, strict). Null when there is none, or it cannot be told. Hidden listings count. One sold as used, opened or damaged
+   * does not: a new box is not more stock of it.
+   */
+  async alreadyListed(
+    barcode: string | null,
+    identity: BoxIdentity | null,
+  ): Promise<{ by: ListedBy; products: ShopProduct[] } | null> {
+    const SAME_AS_NEW = `p.is_active and coalesce(m.condition, 'new') = 'new' and coalesce(m.box_condition, 'sealed') = 'sealed'`;
+    const answer = async (by: ListedBy, ids: string[]) => {
+      const products = await this.shopProducts(ids);
+      products.sort((a, b) => a.name.localeCompare(b.name));
+      return products.length ? { by, products } : null;
+    };
+    const code = cleanBarcode(barcode);
+    // the same number however it was saved
+    const forms = code ? [...upcForms(code), ...(code.length === 13 ? [`0${code}`] : [])] : null;
+    if (forms) {
+      // only the variation "add to its stock" adds to: another one's barcode is another item
+      const rows = await this.db.many<{ id: string }>(
+        `select p.square_item_id as id from public.catalog_products p
+           left join public.product_metadata m on m.square_item_id = p.square_item_id
+           left join public.catalog_variations v on v.square_variation_id = p.default_variation_id
+          where ${SAME_AS_NEW}
+            and (regexp_replace(m.jan_code, '[^0-9]', '', 'g') = any($1::text[])
+              or regexp_replace(v.upc, '[^0-9]', '', 'g') = any($1::text[]))
+          limit ${MAX_LISTED + 1}`,
+        [forms],
+      );
+      if (rows.length && rows.length <= MAX_LISTED)
+        return answer(
+          'barcode',
+          rows.map((r) => r.id),
+        );
+    }
+    if (!identity) return null;
+    // every series (in each way it is written) and maker the shop knows: none of them is a version
+    const names = await this.db.many<{ name: string }>(
+      `select name from public.series
+       union select unnest(aliases) from public.series
+       union select series from public.product_metadata where series is not null
+       union select manufacturer from public.product_metadata where manufacturer is not null`,
+    );
+    // (a listing with a barcode of its own that is not the box's is another product, however alike they read)
+    const found = listingOf(
+      identity,
+      await this.db.many(
+        `select p.square_item_id as id, p.name, m.series, m.character, m.manufacturer as maker, m.product_line as line, m.product_version as version
+           from public.catalog_products p
+           left join public.product_metadata m on m.square_item_id = p.square_item_id
+           left join public.catalog_variations v on v.square_variation_id = p.default_variation_id
+          where ${SAME_AS_NEW}
+            and ($1::text[] is null
+              or coalesce(nullif(btrim(m.jan_code), ''), nullif(btrim(v.upc), '')) is null
+              or regexp_replace(m.jan_code, '[^0-9]', '', 'g') = any($1::text[])
+              or regexp_replace(v.upc, '[^0-9]', '', 'g') = any($1::text[]))`,
+        [forms],
+      ),
+      names.map((n) => n.name),
+    );
+    return found ? answer('identity', [found.id]) : null;
+  }
+
+  /**
+   * Every product the shop has, or those of `ids` (hidden ones too: a hidden listing is still the same product), with what a person needs to
+   * tell them apart.
+   */
+  async shopProducts(ids: string[] | null = null): Promise<ShopProduct[]> {
     const rows = await this.db.many<{
       id: string;
       name: string;
@@ -442,7 +600,8 @@ export class ImportsService {
          left join public.product_metadata m on m.square_item_id = p.square_item_id
          left join public.catalog_variations v on v.square_variation_id = p.default_variation_id
          left join public.inventory_snapshots i on i.square_variation_id = v.square_variation_id
-        where p.is_active`,
+        where p.is_active and ($1::text[] is null or p.square_item_id = any($1::text[]))`,
+      [ids],
     );
     return rows.map((r) => ({
       id: r.id,
@@ -455,15 +614,20 @@ export class ImportsService {
     }));
   }
 
+  /** The shop's products a draft most likely is: the listings it is marked with first, then by its title, its series and what the web lookup read it as. */
   matchesFor(
-    row: Pick<ImportRow, 'title' | 'series' | 'details'>,
+    title: string,
+    series: string | null,
+    read: string | null,
     products: ShopProduct[],
+    listedIds: string[] = [],
   ): ProductMatch[] {
-    const lookup = (row.details as { lookup?: { read?: string | null } | null }).lookup;
-    return likelySameProducts(
-      { title: row.title, series: row.series, read: lookup?.read ?? null },
-      products,
-    );
+    const listed = listedIds
+      .map((id) => products.find((p) => p.id === id))
+      .filter((p): p is ShopProduct => !!p)
+      .map((p) => ({ ...p, score: 1 }));
+    const likely = likelySameProducts({ title, series, read }, products);
+    return [...listed, ...likely.filter((m) => !listedIds.includes(m.id))].slice(0, MAX_LISTED);
   }
 
   /**
@@ -518,6 +682,7 @@ export class ImportsService {
    * photos a person chose and whatever the staff member typed. Each photo the draft offers (the photo computer's studio photo, the product on one of
    * the shop's backgrounds, the photo as taken, that photo cropped to the product, the maker's official photo) can go to Square (the website and the
    * till), to eBay (kept for when it is connected), to both or to neither, in the order given. The draft stays a draft if anything fails.
+   * Square gets the photos at the size chosen when the draft's photo was sent, or at the shop's.
    * The first photo on the website gets the alt text: the person's (`altText`; null for none), or the draft's own when it is left out.
    */
   async add(
@@ -628,7 +793,11 @@ export class ImportsService {
       // without Square (a local copy of the shop with no keys) the product is kept by the shop alone, like one added by hand
       const inSquare = !!(squareAccessToken() && squareLocationId());
       const product = inSquare
-        ? await this.quickAdd.add(adminId, dto)
+        ? await this.quickAdd.add(
+            adminId,
+            dto,
+            (row.details as Partial<DraftInput['details']>).photoSide,
+          )
         : await this.merch.create(adminId, dto);
       await this.db.exec(
         "update public.product_imports set square_item_id = $2, image_url = null, cutout_url = null, original_url = null, cropped_url = null, clean_url = null, edited_photos = '{}'::jsonb where id = $1",

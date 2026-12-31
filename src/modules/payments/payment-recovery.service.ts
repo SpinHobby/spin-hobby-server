@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { AppError, errorText } from '../../common/errors.js';
 import type { ExternalJson } from '../../common/external-json.js';
+import { moneyText } from '../../common/money.js';
 import { Db } from '../../database/db.service.js';
 import type { OrderRow } from '../../database/rows.js';
 import { PayPalClient } from '../../integrations/paypal/paypal.client.js';
@@ -122,7 +123,6 @@ const startedAt = (order: Order) => {
   return typeof at === 'string' ? Date.parse(at) : NaN;
 };
 const cents = (value: unknown) => Math.round(Number(value) * 100);
-const dollars = (value: unknown) => `$${(Number(value) / 100).toFixed(2)}`;
 /** The provider said the order's payment is one only a person can settle (the check's MARK_ASKED). */
 const leftToPerson = (order: Order) => order.provider_metadata?.payment_needs_person === true;
 /** Why, in the provider's last real answer. */
@@ -378,7 +378,7 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
     if (Number(amount?.amount) !== Number(order.total_cents) || amount?.currency !== 'CAD')
       return {
         kind: 'unknown',
-        reason: `Square took ${dollars(amount?.amount)} ${amount?.currency} for a ${dollars(order.total_cents)} CAD order`,
+        reason: `Square took ${moneyText(amount?.amount)} ${amount?.currency} for a ${moneyText(order.total_cents)} CAD order`,
         needsPerson: true,
         holdsMoney: true,
       };
@@ -442,7 +442,7 @@ export class PaymentRecoveryService implements OnModuleInit, OnModuleDestroy {
     if (cents(amount?.value) !== Number(order.total_cents) || amount?.currency_code !== 'CAD')
       return {
         kind: 'unknown',
-        reason: `PayPal captured ${dollars(cents(amount?.value))} ${amount?.currency_code} for a ${dollars(order.total_cents)} CAD order`,
+        reason: `PayPal captured ${moneyText(cents(amount?.value))} ${amount?.currency_code} for a ${moneyText(order.total_cents)} CAD order`,
         needsPerson: true,
         holdsMoney: true,
       };

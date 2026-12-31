@@ -14,12 +14,13 @@ import {
 import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
 import { AppError } from '../../../common/errors.js';
-import { waitFor } from './wake.js';
+import { draftsChanged, waitFor } from './wake.js';
 import { ChangesDrafts } from './wake.interceptors.js';
 import { RateLimit } from '../../../common/guards/rate-limit.guard.js';
 import { Access } from '../../auth/access.js';
 import type { Upload } from '../../cashier/cashier.service.js';
 import {
+  AlreadyListedDto,
   ClaimJobDto,
   JobFailDto,
   JobProgressDto,
@@ -54,7 +55,12 @@ const PHOTO_AND_CUTOUT = FileFieldsInterceptor(
   ],
   { limits: { fileSize: 6 * 1024 * 1024 } },
 );
-type PhotoFiles = { photo?: Upload[]; cutout?: Upload[]; clean?: Upload[] };
+/** A listing result can also carry `cropped`: the uploaded photo cropped to the product (docs/GLEAMSHELF.md). Left out, the server makes it. */
+const LISTING_PHOTOS = FileFieldsInterceptor(
+  ['photo', 'cutout', 'clean', 'cropped'].map((name) => ({ name, maxCount: 1 })),
+  { limits: { fileSize: 6 * 1024 * 1024 } },
+);
+type PhotoFiles = Partial<Record<'photo' | 'cutout' | 'clean' | 'cropped', Upload[]>>;
 const photoFiles = (files: PhotoFiles | undefined) => {
   const file = files?.photo?.[0];
   if (!file) throw new AppError('photo is required');
@@ -215,7 +221,25 @@ export class GleamshelfController {
   @UseGuards(GleamshelfTokenGuard)
   @ApiBearerAuth()
   async claimListing(@AppToken() tokenId: string, @Body() dto: ClaimJobDto) {
-    return { success: true, job: await this.listings.claim(tokenId, dto.features, dto.note) };
+    const job = await this.listings.claim(tokenId, dto.features, dto.note);
+    // a draft being made again has started: its card says so, and can no longer cancel it
+    if (job?.options.fullDraft) draftsChanged();
+    return { success: true, job };
+  }
+
+  /**
+   * Whether the shop already lists the product in a photo, by the box's barcode or by what the box says; asked before a draft is made, so
+   * staff can add stock to the listing instead. `alreadyListed` is null when it does not, or when it cannot be told.
+   */
+  @Post('already-listed')
+  @HttpCode(200)
+  @UseGuards(GleamshelfTokenGuard)
+  @ApiBearerAuth()
+  async alreadyListed(@Body() dto: AlreadyListedDto) {
+    return {
+      success: true,
+      alreadyListed: await this.imports.alreadyListed(dto.barcode, dto.identity),
+    };
   }
 
   /** The draft and finished photo of a listing job the app holds: the draft goes into the Imports inbox. */
@@ -225,7 +249,7 @@ export class GleamshelfController {
   @UseGuards(GleamshelfTokenGuard)
   @ApiBearerAuth()
   @ApiConsumes('multipart/form-data')
-  @UseInterceptors(PHOTO_AND_CUTOUT)
+  @UseInterceptors(LISTING_PHOTOS)
   async listingResult(
     @AppToken() tokenId: string,
     @Param('id', ParseUUIDPipe) id: string,
@@ -233,9 +257,19 @@ export class GleamshelfController {
     @Body() dto: ListingResultDto,
   ) {
     const { file, cutout, clean } = photoFiles(files);
+    const cropped = files?.cropped?.[0] ?? null;
     return {
       success: true,
-      ...(await this.listings.submit(tokenId, id, dto.draft, dto.details, file, cutout, clean)),
+      ...(await this.listings.submit(
+        tokenId,
+        id,
+        dto.draft,
+        dto.details,
+        file,
+        cutout,
+        clean,
+        cropped,
+      )),
     };
   }
 

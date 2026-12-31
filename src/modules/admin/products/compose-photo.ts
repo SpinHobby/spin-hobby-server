@@ -2,6 +2,7 @@ import sharp, { type OutputInfo, type Sharp } from 'sharp';
 import { AppError } from '../../../common/errors.js';
 import { oneAtATime } from '../../../common/photo-queue.js';
 import { photoBlendOn } from '../../../config/storage.config.js';
+import { plainJpeg } from '../../cashier/image-processing.js';
 import { blendOnBackground } from './blend-photo.js';
 
 /** The finished photo is a square this many pixels wide (it was 1600: spin-hobby#110), whatever photo size the shop chose: the product is
@@ -173,6 +174,31 @@ export async function hasTransparency(bytes: Buffer): Promise<boolean> {
   }
 }
 
+/** A crop smaller than this on either side, in pixels, shows nothing. */
+const MIN_CROP_SIDE = 16;
+
+/**
+ * The same crop, already made by the photo computer (`cropped` with a listing result): a JPEG, kept as it was sent when it holds the picture
+ * and nothing else, so it is not unpacked here. Any other JPEG is made again, which takes out what the camera wrote into it (its place too).
+ */
+export async function receivedCrop(file: { buffer: Buffer; mimetype: string }): Promise<Buffer> {
+  // (sharp throws at once on an empty file, before there is a promise to catch)
+  const meta =
+    file.mimetype === 'image/jpeg' && file.buffer.length > 0
+      ? await sharp(file.buffer)
+          .metadata()
+          .catch(() => null)
+      : null;
+  if (meta?.format !== 'jpeg') throw new AppError('The cropped photo must be a JPEG image.');
+  if (Math.min(meta.width, meta.height) < MIN_CROP_SIDE)
+    throw new AppError(`The cropped photo must be at least ${MIN_CROP_SIDE} pixels a side.`);
+  try {
+    return await plainJpeg(file.buffer);
+  } catch {
+    throw new AppError('The cropped photo cannot be read.');
+  }
+}
+
 /**
  * The photo as it was taken, cropped to the product with a little room around it: no AI, no repainting, nothing taken off. `rect` is where the
  * product is, as fractions of the (upright) photo; `margin` is added on each side as a fraction of the product's own size.
@@ -196,7 +222,7 @@ async function cropped(
   const top = Math.max(0, Math.floor((rect.y - rect.height * margin) * H));
   const right = Math.min(W, Math.ceil((rect.x + rect.width * (1 + margin)) * W));
   const bottom = Math.min(H, Math.ceil((rect.y + rect.height * (1 + margin)) * H));
-  if (right - left < 16 || bottom - top < 16)
+  if (right - left < MIN_CROP_SIDE || bottom - top < MIN_CROP_SIDE)
     throw new AppError('The product is too small in this photo to crop.', 422);
   return sharp(upright.data)
     .extract({ left, top, width: right - left, height: bottom - top })

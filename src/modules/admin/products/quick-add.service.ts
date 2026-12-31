@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { AppError, errorText, notFound } from '../../../common/errors.js';
+import type { PhotoSide } from '../../../common/photo-side.js';
 import { Db } from '../../../database/db.service.js';
 import { squareAccessToken, squareLocationId } from '../../../config/square.config.js';
 import { SquareCatalogClient } from '../../../integrations/square/square-catalog.client.js';
@@ -72,17 +73,28 @@ export class QuickAddService {
       : null;
   }
 
-  /** Adds units to the stock of a Square product (a restock of something already listed). Returns the new count. */
+  /** Adds units to the stock of something already listed: in Square, or in our database for a product kept only there. Returns the new count. */
   async addStock(adminId: string, itemId: string, quantity: number): Promise<number> {
     const product = await this.db.one<{ source: string; variation_id: string | null }>(
       'select source, default_variation_id as variation_id from public.catalog_products where square_item_id = $1',
       [itemId],
     );
     if (!product) throw notFound('Product');
-    if (product.source !== 'square' || !product.variation_id)
-      throw new AppError(
-        'Only Square products can be restocked here. Edit this one in its drawer.',
+    if (product.source === 'manual' && product.variation_id) {
+      const row = await this.db.one<{ quantity: number }>(
+        `insert into public.inventory_snapshots (square_variation_id, quantity, synced_at) values ($1, $2, now())
+         on conflict (square_variation_id) do update set quantity = coalesce(inventory_snapshots.quantity, 0) + excluded.quantity, synced_at = now()
+         returning quantity`,
+        [product.variation_id, quantity],
       );
+      await this.log.write(adminId, 'product.stock_added', itemId, {
+        quantity,
+        next: row!.quantity,
+      });
+      return row!.quantity;
+    }
+    if (product.source !== 'square' || !product.variation_id)
+      throw new AppError('This product cannot be restocked here. Edit it in its drawer.');
     const current =
       (await this.square.getInventoryCounts([product.variation_id]).catch(fromSquare))[
         product.variation_id
@@ -95,7 +107,8 @@ export class QuickAddService {
     return next;
   }
 
-  async add(adminId: string, dto: QuickAddDto) {
+  /** `chosenSide`: the size to keep this product's photos at; left out, the shop's own setting. */
+  async add(adminId: string, dto: QuickAddDto, chosenSide?: PhotoSide) {
     if (!squareAccessToken() || !squareLocationId())
       throw new AppError('Square is not connected, so products cannot be added there yet.', 503);
     if (dto.availability === 'preorder' && !dto.orderByDate)
@@ -111,7 +124,7 @@ export class QuickAddService {
     if (dto.artworkCrop && buffers.length)
       buffers[0] = await cropToArtworkRegion(buffers[0], dto.artworkCrop);
 
-    const photoSide = await this.store.photoSide();
+    const photoSide = chosenSide ?? (await this.store.photoSide());
 
     const squareCategoryId = dto.category?.trim()
       ? await this.square.getOrCreateCategoryId(dto.category.trim()).catch(() => undefined)

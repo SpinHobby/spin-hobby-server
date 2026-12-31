@@ -5,7 +5,8 @@ import { jobChanged, type JobKind } from './job-news.js';
 /**
  * The requests that change each kind of job. Claiming is left out on purpose: the photo computer claims even when there is no work, so it
  * would be news around the clock. What a claim changes (a job started, or taken back from a computer that vanished) shows with the job's
- * first progress report, or with the slow look a screen takes when a wait ends without news.
+ * first progress report, or with the slow look a screen takes when a wait ends without news. A listing job a claim gives up on (its photo
+ * computer vanished three times) is told by the claim itself (../imports/listing-jobs.service.ts).
  */
 const CHANGES: { kind: JobKind; finished: boolean; paths: string[] }[] = [
   {
@@ -30,6 +31,24 @@ const CHANGES: { kind: JobKind; finished: boolean; paths: string[] }[] = [
       'gleamshelf/describe-jobs/:id/progress',
       'admin/describe-jobs',
       'admin/describe-jobs/*path',
+    ],
+  },
+  {
+    kind: 'listings',
+    finished: true,
+    paths: ['gleamshelf/listing-jobs/:id/result', 'gleamshelf/listing-jobs/:id/fail'],
+  },
+  {
+    kind: 'listings',
+    finished: false,
+    paths: [
+      'gleamshelf/listing-jobs/:id/progress',
+      'admin/listing-jobs',
+      'admin/listing-jobs/*path',
+      // a finished photo's row also says what became of its draft
+      'admin/imports/:id/add',
+      'admin/imports/:id/restock',
+      'admin/imports/:id/reject',
     ],
   },
 ];

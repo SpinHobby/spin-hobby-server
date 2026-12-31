@@ -1,5 +1,7 @@
-import { afterAll, describe, expect, it } from 'vitest';
-import { mockFetch } from '../support/harness.js';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { Db } from '../../src/database/db.service.js';
+import { QuickAddService } from '../../src/modules/admin/products/quick-add.service.js';
+import { mockFetch, seedProduct } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
 
 const shop = await startShop();
@@ -229,6 +231,50 @@ describe('a photo computer', () => {
     await w.submit(job!.id).expect(409);
   });
 
+  it('flags a finished photo of a product the shop already has, reading only what the list shows of its draft', async () => {
+    await seedProduct(shop.pglite, {
+      id: 'REM_LJ',
+      name: 'Rem Animal Parade Figure',
+      category: 'Bishoujo Figures',
+      priceCents: 4500,
+      stock: 2,
+    });
+    await pglite.query(
+      "update public.product_metadata set character = 'レム' where square_item_id = 'REM_LJ'",
+    );
+    const w = await worker('Twice in the shop PC');
+    await upload(['again.jpg']).expect(200);
+    let job = await w.claim();
+    while (job && job.fileName !== 'again.jpg') job = await w.claim();
+    const sent = draft({
+      sourceKey: 'listing-source-again',
+      // the name alone is not close enough: what the web lookup read settles it
+      title: 'Rem Boxed Figure',
+      series: null,
+      highlights: ['about 20 cm'],
+      lookup: { state: 'found', read: 'レム / Re:ゼロ', detail: '' },
+    });
+    await w.submit(job!.id, sent, { flags: ['check the box'], notes: ['n'], seconds: 31 });
+    const read = vi.spyOn(shop.app.get(Db), 'many');
+    try {
+      const row = async () => (await list()).jobs.find((j) => j.id === job!.id);
+      expect(await row()).toMatchObject({
+        status: 'done',
+        draftStatus: 'draft',
+        draftTitle: 'Rem Boxed Figure',
+        alreadyInShop: 'Rem Animal Parade Figure',
+        flags: ['check the box'],
+        seconds: 31,
+      });
+      const [jobs] = (await Promise.all(read.mock.results.map((r) => r.value))) as object[][];
+      expect(jobs.length).toBeGreaterThan(0);
+      for (const unread of ['details', 'draft_details', 'options', 'source_url'])
+        expect(jobs[0]).not.toHaveProperty(unread);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it('cannot answer a job it does not hold', async () => {
     const mine = await worker('Mine');
     const other = await worker('Other');
@@ -256,6 +302,104 @@ describe('a photo computer', () => {
     await http.post(`/admin/listing-jobs/${failed.id}/retry`).set(asStaff).expect(200);
     expect((await list()).jobs.find((j) => j.id === failed.id)!.status).toBe('queued');
     await http.post(`/admin/listing-jobs/${failed.id}/retry`).set(asStaff).expect(409);
+  });
+});
+
+describe('the photo size', () => {
+  /** Uploads one photo with these options and hands the job to the photo computer. */
+  const claimed = async (w: Awaited<ReturnType<typeof worker>>, name: string, options: unknown) => {
+    await upload([name], options).expect(200);
+    let job = await w.claim();
+    while (job && job.fileName !== name) job = await w.claim();
+    return job!;
+  };
+  /** Sends the job's draft back, and gives the draft as the admin lists it. */
+  const drafted = async (w: Awaited<ReturnType<typeof worker>>, id: string, d: unknown) => {
+    const { draftId } = (await w.submit(id, d).expect(200)).body;
+    const inbox = (await http.get('/admin/imports').set(asStaff).expect(200)).body.imports as {
+      id: string;
+      details: { photoSide?: number };
+    }[];
+    return inbox.find((x) => x.id === draftId)!;
+  };
+  const add = vi.spyOn(shop.app.get(QuickAddService), 'add');
+  /** The size the product's photos are sent to Square at, as asked by adding the draft. */
+  const addedAt = async (draftId: string) => {
+    add.mockClear().mockResolvedValue({ id: 'SQ_SIZE', name: 'x', photos: 1 });
+    await http
+      .post(`/admin/imports/${draftId}/add`)
+      .set(asStaff)
+      .send({ name: 'Rem Figure', priceCents: 4500, stockCount: 1 })
+      .expect(200);
+    return add.mock.calls[0][2];
+  };
+
+  it('chosen for the photos goes to the photo computer, and to Square when the draft is added', async () => {
+    const w = await worker('Size PC');
+    const job = await claimed(w, 'big.jpg', { photoSide: 4096 });
+    expect(job.options).toMatchObject({ mode: 'product', photoSide: 4096 });
+    const made = await drafted(w, job.id, draft({ sourceKey: 'listing-size-0001' }));
+    expect(made.details.photoSide).toBe(4096);
+    expect(await addedAt(made.id)).toBe(4096);
+  });
+
+  it('is left out everywhere when none was chosen, whatever the app says: the shop’s setting holds', async () => {
+    const w = await worker('Plain size PC');
+    const job = await claimed(w, 'usual.jpg', { enlarge: true });
+    expect(job.options).not.toHaveProperty('photoSide');
+    const made = await drafted(
+      w,
+      job.id,
+      draft({ sourceKey: 'listing-size-0002', photoSide: 4096 }),
+    );
+    expect(made.details).not.toHaveProperty('photoSide');
+    expect(await addedAt(made.id)).toBeUndefined();
+  });
+
+  it('stays with a draft that is made again with base photos', async () => {
+    const w = await worker('Again size PC');
+    const job = await claimed(w, 'window-box.jpg', { photoSide: 2048 });
+    const sent = draft({ sourceKey: 'listing-size-0003' });
+    const made = await drafted(w, job.id, sent);
+    await http
+      .post(`/admin/listing-jobs/drafts/${made.id}`)
+      .set(asStaff)
+      .attach('photos', PHOTO, { filename: 'base.jpg', contentType: 'image/jpeg' })
+      .expect(200);
+    const again = (await w.claim())!;
+    expect(again.options).toMatchObject({ photoSide: 2048, references: [expect.any(String)] });
+    expect((await drafted(w, again.id, sent)).details.photoSide).toBe(2048);
+  });
+
+  it('stays with a draft the app sends again by itself, until its photo is sent with another choice', async () => {
+    const w = await worker('Resend size PC');
+    const sent = draft({ sourceKey: 'listing-size-0004' });
+    const job = await claimed(w, 'resent.jpg', { photoSide: 4096 });
+    const made = await drafted(w, job.id, sent);
+    const resent = await http
+      .post('/gleamshelf/imports')
+      .set(w.as)
+      .field('draft', JSON.stringify({ ...sent, title: 'Sent again' }))
+      .attach('photo', PHOTO, { filename: 'p.jpg', contentType: 'image/jpeg' })
+      .expect(200);
+    expect(resent.body).toMatchObject({ id: made.id, created: false });
+    const inbox = (await http.get('/admin/imports').set(asStaff).expect(200)).body.imports;
+    expect(inbox.find((x: { id: string }) => x.id === made.id)).toMatchObject({
+      title: 'Sent again',
+      details: { photoSide: 4096 },
+    });
+    // the same photo uploaded again with no size chosen: the shop's setting, not the size chosen before
+    const plain = await claimed(w, 'resent-plain.jpg', {});
+    const last = await drafted(w, plain.id, sent);
+    expect(last.id).toBe(made.id);
+    expect(last.details).not.toHaveProperty('photoSide');
+  });
+
+  it('must be one of the three there are', async () => {
+    const before = (await list()).jobs.length;
+    const res = await upload(['odd.jpg'], { photoSide: 9000 }).expect(400);
+    expect(res.body.error).toBe('photoSide must be 2048, 3072 or 4096.');
+    expect((await list()).jobs.length).toBe(before);
   });
 });
 
@@ -297,6 +441,24 @@ describe('why photos wait', () => {
     await w.claim();
     me = (await list()).workers.find((x) => x.label === 'Note PC')!;
     expect(me).toMatchObject({ canCreateListings: true, note: null });
+  });
+});
+
+describe('which photo computers are connected', () => {
+  it('can be asked without the jobs, for staff only, and says the same as the list', async () => {
+    const w = await worker('Asked PC');
+    await w.claim(['photo', 'listing', 'clean'], 'resting');
+    await http.get('/admin/listing-jobs/workers').expect(401);
+    await http.get('/admin/listing-jobs/workers').set({ Authorization: shopper.auth }).expect(403);
+    const { body } = await http.get('/admin/listing-jobs/workers').set(asStaff).expect(200);
+    expect(Object.keys(body).sort()).toEqual(['success', 'workers']);
+    expect(body.workers.find((x: { label: string }) => x.label === 'Asked PC')).toMatchObject({
+      online: true,
+      canCreateListings: true,
+      canCleanPhotos: true,
+      note: 'resting',
+    });
+    expect(body.workers).toEqual((await list()).workers);
   });
 });
 
@@ -390,8 +552,12 @@ describe('cancelling', () => {
     const w = await worker('Cancel PC');
     await upload(['cancel-me.jpg']).expect(200);
     const queued = (await list()).jobs.find((j) => j.fileName === 'cancel-me.jpg')!;
+    const deleted = () => storage.calls.filter((c) => c.body?.prefixes?.length).length;
+    const before = deleted();
     await http.post(`/admin/listing-jobs/${queued.id}/cancel`).set(asStaff).expect(200);
     expect((await list()).jobs.find((j) => j.id === queued.id)!.status).toBe('cancelled');
+    // no draft has its photo, so that goes too
+    expect(deleted()).toBe(before + 1);
     await http.post(`/admin/listing-jobs/${queued.id}/cancel`).set(asStaff).expect(409);
     // nothing the worker can claim is the cancelled photo
     let job = await w.claim();
@@ -403,5 +569,306 @@ describe('cancelling', () => {
       .post('/admin/listing-jobs/00000000-0000-4000-8000-000000000000/cancel')
       .set(asStaff)
       .expect(404);
+  });
+});
+
+describe('a product the shop already lists', () => {
+  const JAN = '4573102675828';
+  const UPC = '036000291452'; // 12 digits: the EAN-13 0036000291452
+  const ask = async (w: Awaited<ReturnType<typeof worker>>, body: object) =>
+    (await http.post('/gleamshelf/already-listed').set(w.as).send(body).expect(200)).body
+      .alreadyListed as { by: string; products: Record<string, unknown>[] } | null;
+  const identity = {
+    maker: 'SEGA',
+    line: 'Luminasta',
+    character: 'Emilia',
+    version: 'Snow Dress',
+    series: 'Re:Zero',
+    title: null,
+  };
+  const seed = async (id: string, name: string, over: object = {}) =>
+    seedProduct(pglite, { id, name, category: 'Figures', priceCents: 3500, stock: 2, ...over });
+  const draftsNow = async () =>
+    (await http.get('/admin/imports').set(asStaff).expect(200)).body.imports as {
+      id: string;
+      title: string;
+      beingMade: boolean;
+      waitingJobId: string | null;
+      matches: { id: string }[];
+      details: { alreadyListed: { by: string; productIds: string[] } | null };
+    }[];
+  const claimNamed = async (w: Awaited<ReturnType<typeof worker>>, name: string) => {
+    let job = await w.claim();
+    while (job && job.fileName !== name) job = await w.claim();
+    return job!;
+  };
+
+  it('is found by its barcode however that was saved, hidden or not, and only by the app', async () => {
+    await http.post('/gleamshelf/already-listed').send({ barcode: JAN }).expect(401);
+    const w = await worker('Barcode PC');
+    await seed('BC_JAN', 'Emilia Coreful Figure', { jan: JAN });
+    expect(await ask(w, { barcode: JAN })).toEqual({
+      by: 'barcode',
+      products: [
+        {
+          id: 'BC_JAN',
+          name: 'Emilia Coreful Figure',
+          series: null,
+          character: null,
+          stockCount: 2,
+          imageUrl: null,
+          hidden: false,
+        },
+      ],
+    });
+    await pglite.query(
+      "update public.catalog_products set is_visible = false where square_item_id = 'BC_JAN'",
+    );
+    expect((await ask(w, { barcode: JAN }))!.products[0]).toMatchObject({ hidden: true });
+    // Square's barcode, as 12 digits with a space, asked for as 13
+    await seed('BC_UPC', 'Upc Figure');
+    await pglite.query(
+      "update public.catalog_variations set upc = '0360002 91452' where square_item_id = 'BC_UPC'",
+    );
+    for (const barcode of [UPC, `0${UPC}`])
+      expect((await ask(w, { barcode }))!.products.map((p) => p.id)).toEqual(['BC_UPC']);
+    // a wrong check digit, another code, nothing readable
+    for (const barcode of ['4573102675829', '4902370540734', '', null, 7])
+      expect(await ask(w, { barcode })).toBeNull();
+  });
+
+  it('names both products that share a barcode, and none that is archived, used, or has it on another variation', async () => {
+    const w = await worker('Shared PC');
+    const code = '4983164189001';
+    await seed('SH_A', 'Shared A Figure', { jan: code });
+    await seed('SH_B', 'Shared B Figure');
+    const upc = (id: string) =>
+      pglite.query('update public.catalog_variations set upc = $2 where square_item_id = $1', [
+        id,
+        code,
+      ]);
+    await upc('SH_B');
+    await seed('SH_USED', 'Shared Used Figure');
+    await upc('SH_USED');
+    await pglite.query(
+      "update public.product_metadata set condition = 'used' where square_item_id = 'SH_USED'",
+    );
+    await seed('SH_GONE', 'Shared Gone Figure');
+    await upc('SH_GONE');
+    await pglite.query(
+      "update public.catalog_products set is_active = false where square_item_id = 'SH_GONE'",
+    );
+    await seed('SH_VAR', 'Shared Variation Figure');
+    await pglite.query(
+      "insert into public.catalog_variations (square_variation_id, square_item_id, name, price_cents, upc) values ('SH_VAR_2', 'SH_VAR', 'Large', 100, $1)",
+      [code],
+    );
+    expect((await ask(w, { barcode: code }))!.products.map((p) => p.id)).toEqual(['SH_A', 'SH_B']);
+  });
+
+  it('is found by what the box says, but never as another version, nor against its own barcode', async () => {
+    const w = await worker('Identity PC');
+    await seed('ID_SNOW', 'Emilia Luminasta Snow Dress Figure (Re:Zero)', { series: 'Re:Zero' });
+    expect(await ask(w, { identity })).toMatchObject({
+      by: 'identity',
+      products: [{ id: 'ID_SNOW' }],
+    });
+    expect(await ask(w, { identity: { ...identity, version: 'Swimsuit' } })).toBeNull();
+    expect(await ask(w, { identity: { ...identity, character: 'Ram' } })).toBeNull();
+    // no version read off the box: not even the shop's plain listing
+    await seed('ID_PLAIN', 'Echidna Luminasta Figure (Re:Zero)', { series: 'Re:Zero' });
+    const unread = { ...identity, character: 'Echidna', version: null };
+    expect(await ask(w, { identity: unread })).toBeNull();
+    // nor when what was read as the version only says the series again
+    expect(await ask(w, { identity: { ...unread, version: 'Re:Zero' } })).toBeNull();
+    // a listing with no details, whose series or maker is only in its title
+    await seed('ID_BARE', 'Felt Luminasta Figure (Re:Zero)');
+    await seed('ID_FRONT', 'Re:Zero Puck Luminasta Figure');
+    await seed('ID_MAKER', 'SEGA Roswaal Luminasta Figure');
+    const bare = { ...identity, maker: null, series: null };
+    for (const box of [
+      { character: 'Felt', version: 'Re:Zero', series: 'Re:ゼロから始める異世界生活' },
+      // the series is known from another product, which has another barcode than the box
+      { character: 'Puck', version: 'Re:Zero' },
+      { character: 'Roswaal', version: 'SEGA' },
+      { character: 'Roswaal', version: 'SEGA', maker: 'セガ' },
+    ])
+      for (const barcode of [null, '4902370540734'])
+        expect(await ask(w, { barcode, identity: { ...bare, ...box } })).toBeNull();
+    expect(await ask(w, { identity: 'Emilia' })).toBeNull();
+    // the box's barcode is on no listing: it may be one nobody typed in yet
+    expect(await ask(w, { barcode: '4902370540734', identity })).toMatchObject({ by: 'identity' });
+    await pglite.query(
+      "update public.product_metadata set jan_code = '4901234567894' where square_item_id = 'ID_SNOW'",
+    );
+    expect(await ask(w, { barcode: '4902370540734', identity })).toBeNull();
+    expect(await ask(w, { identity })).toMatchObject({ by: 'identity' });
+  });
+
+  it('comes back as a marked draft with that listing first, and as the full draft when staff ask for it', async () => {
+    const w = await worker('Marked PC');
+    await seed('MK_1', 'Beatrice Relax Time Figure');
+    await upload(['listed.jpg'], { photoSide: 3072, clean: false }).expect(200);
+    const job = await claimNamed(w, 'listed.jpg');
+    expect(job.options).not.toHaveProperty('fullDraft');
+    const marked = draft({
+      sourceKey: 'listing-source-marked',
+      title: 'Something else entirely',
+      alreadyListed: { by: 'barcode', productIds: ['NOT_OURS', 'MK_1'] },
+    });
+    const { draftId } = (await w.submit(job.id, marked).expect(200)).body;
+    const now = async () => (await draftsNow()).find((d) => d.id === draftId)!;
+    expect(await now()).toMatchObject({
+      beingMade: false,
+      details: { alreadyListed: { by: 'barcode', productIds: ['MK_1'] } },
+    });
+    expect((await now()).matches[0].id).toBe('MK_1');
+    expect((await list()).jobs.find((j) => j.id === job.id)).toMatchObject({
+      alreadyInShop: 'Beatrice Relax Time Figure',
+    });
+
+    const again = (body: object) =>
+      http.post(`/admin/listing-jobs/drafts/${draftId}`).set(asStaff).send(body);
+    await again({}).expect(400);
+    await http
+      .post(`/admin/listing-jobs/drafts/${draftId}`)
+      .set({ Authorization: shopper.auth })
+      .send({ fullDraft: true })
+      .expect(403);
+    await again({ fullDraft: true }).expect(200);
+    await again({ fullDraft: true }).expect(409);
+    expect((await now()).beingMade).toBe(true);
+    const full = await claimNamed(w, 'listed.jpg');
+    // the choices of the upload, and nothing it did not ask for
+    expect(full.options).toMatchObject({ fullDraft: true, photoSide: 3072, clean: false });
+    expect(full.options).not.toHaveProperty('references');
+    await w.submit(full.id, draft({ sourceKey: 'listing-source-marked' })).expect(200);
+    expect(await now()).toMatchObject({
+      title: 'Murasame Kai Ni Figure (Kantai Collection)',
+      beingMade: false,
+      details: { alreadyListed: null },
+    });
+  });
+
+  it('keeps its photo when the full draft is cancelled, so it can be asked for again', async () => {
+    const w = await worker('Keep PC');
+    await seed('KP_1', 'Petra Relax Time Figure');
+    await upload(['keep.jpg']).expect(200);
+    const job = await claimNamed(w, 'keep.jpg');
+    const mark = { by: 'barcode', productIds: ['KP_1'] };
+    const { draftId } = (
+      await w
+        .submit(job.id, draft({ sourceKey: 'listing-source-keep', alreadyListed: mark }))
+        .expect(200)
+    ).body;
+    const now = async () => (await draftsNow()).find((d) => d.id === draftId)!;
+    const version = async () =>
+      (await http.get('/admin/imports/changes').set(asStaff).expect(200)).body.version as number;
+    const again = () =>
+      http
+        .post(`/admin/listing-jobs/drafts/${draftId}`)
+        .set(asStaff)
+        .send({ fullDraft: true })
+        .expect(200);
+    const photo = job.sourceUrl.split('/').at(-1)!;
+    const deletes = () =>
+      storage.calls.filter((c) => JSON.stringify(c.body?.prefixes ?? []).includes(photo));
+
+    await again();
+    const { waitingJobId } = await now();
+    let before = await version();
+    await http.post(`/admin/listing-jobs/${waitingJobId}/cancel`).set(asStaff).expect(200);
+    // an open Imports page hears of it
+    expect(await version()).toBeGreaterThan(before);
+    expect(deletes()).toEqual([]);
+    expect(await now()).toMatchObject({ beingMade: false, waitingJobId: null });
+
+    await again();
+    before = await version();
+    const full = await claimNamed(w, 'keep.jpg');
+    expect(full.sourceUrl).toBe(job.sourceUrl);
+    // taken: the page hears of that too, and it can no longer be cancelled
+    expect(await version()).toBeGreaterThan(before);
+    expect(await now()).toMatchObject({ beingMade: true, waitingJobId: null });
+    await http.post(`/admin/listing-jobs/${full.id}/cancel`).set(asStaff).expect(409);
+    await w.submit(full.id, draft({ sourceKey: 'listing-source-keep' })).expect(200);
+    expect(await now()).toMatchObject({ beingMade: false, details: { alreadyListed: null } });
+  });
+
+  it('tells open pages when the full draft fails because the photo computer vanished three times', async () => {
+    const w = await worker('Vanishing PC');
+    await seed('VN_1', 'Ryuzu Relax Time Figure');
+    await upload(['vanish.jpg']).expect(200);
+    const first = await claimNamed(w, 'vanish.jpg');
+    const mark = { by: 'barcode', productIds: ['VN_1'] };
+    const { draftId } = (
+      await w
+        .submit(first.id, draft({ sourceKey: 'listing-source-vanish', alreadyListed: mark }))
+        .expect(200)
+    ).body;
+    const now = async () => (await draftsNow()).find((d) => d.id === draftId)!;
+    const drafts = async () =>
+      (await http.get('/admin/imports/changes').set(asStaff).expect(200)).body.version as number;
+    const jobs = async (query = {}) =>
+      (
+        await http
+          .get('/admin/job-news')
+          .query({ kind: 'listings', ...query })
+          .set(asStaff)
+          .expect(200)
+      ).body.version as number;
+    const vanish = (id: string) =>
+      pglite.query(
+        "update public.listing_jobs set lease_until = now() - interval '1 minute' where id = $1",
+        [id],
+      );
+    await http
+      .post(`/admin/listing-jobs/drafts/${draftId}`)
+      .set(asStaff)
+      .send({ fullDraft: true })
+      .expect(200);
+    for (let i = 0; i < 3; i++) await vanish((await claimNamed(w, 'vanish.jpg')).id);
+    expect((await now()).beingMade).toBe(true);
+
+    const seen = await drafts();
+    const since = await jobs();
+    // held back for longer than the test may take, unless it is told as a finished job
+    const told = jobs({ since, quiet: 200 });
+    expect(await w.claim()).toBeNull();
+    expect(await drafts()).toBeGreaterThan(seen);
+    expect(await told).toBe(since + 1);
+    expect(await now()).toMatchObject({ beingMade: false, waitingJobId: null });
+    expect((await list()).jobs.find((j) => j.fileName === 'vanish.jpg')).toMatchObject({
+      status: 'failed',
+      error: 'The photo computer stopped answering three times.',
+    });
+    // a claim with nothing to give up on is no news
+    const after = [await drafts(), await jobs()];
+    expect(await w.claim()).toBeNull();
+    expect([await drafts(), await jobs()]).toEqual(after);
+  });
+
+  it('adds to the stock of a product kept only in our database', async () => {
+    const w = await worker('Restock PC');
+    const code = '4580590123458';
+    await seed('OWN_1', 'Our Own Figure', { jan: code });
+    await pglite.query(
+      "update public.catalog_products set source = 'manual' where square_item_id = 'OWN_1'",
+    );
+    await upload(['own-stock.jpg']).expect(200);
+    const job = await claimNamed(w, 'own-stock.jpg');
+    const mark = { by: 'barcode', productIds: ['OWN_1'] };
+    const { draftId } = (
+      await w
+        .submit(job.id, draft({ sourceKey: 'listing-source-own', alreadyListed: mark }))
+        .expect(200)
+    ).body;
+    const done = await http
+      .post(`/admin/imports/${draftId}/restock`)
+      .set(asStaff)
+      .send({ productId: 'OWN_1', quantity: 1 })
+      .expect(200);
+    expect(done.body).toMatchObject({ productId: 'OWN_1', stockCount: 3 });
+    expect((await ask(w, { barcode: code }))?.products[0] ?? null).toMatchObject({ stockCount: 3 });
   });
 });

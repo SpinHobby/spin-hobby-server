@@ -1,4 +1,5 @@
 import { AppError } from '../../../common/errors.js';
+import { isPhotoSide, type PhotoSide } from '../../../common/photo-side.js';
 
 /** What is done to every photo of a batch. Each step is on unless the admin turned it off; the cut-out onto white is the point of a batch and is always done. */
 export interface PhotoJobOptions {
@@ -19,6 +20,16 @@ export interface PhotoJobOptions {
   official: boolean;
   /** How the clean product photo is made (with `clean`). The photo computer decides for each photo whether it is a printed box or a window box. */
   polish: PolishOptions;
+  /**
+   * The size to aim for and to keep the product's photos at in Square, by the longest side (2048, 3072 or 4096): this batch's own choice
+   * instead of the shop's setting. Left out when nobody chose one, and then everything is as the shop's setting says.
+   */
+  photoSide?: PhotoSide;
+  /**
+   * Drafts: make the whole draft even when the shop already lists the product (docs/GLEAMSHELF.md, "Already listed"). Set by "make this draft
+   * again"; left out otherwise.
+   */
+  fullDraft?: true;
 }
 
 /**
@@ -114,7 +125,16 @@ export function parsePhotoOptions(raw: unknown): PhotoJobOptions {
     clean: flag(o.clean, false, 'clean'),
     official: flag(o.official, true, 'official'),
     polish: parsePolish(o.polish),
+    ...photoSideOf(o.photoSide),
+    ...(flag(o.fullDraft, false, 'fullDraft') ? { fullDraft: true as const } : {}),
   };
+}
+
+/** The chosen size, or nothing at all when none was: a job without one looks exactly as it did before there was a choice. */
+function photoSideOf(value: unknown): { photoSide?: PhotoSide } {
+  if (value === undefined || value === null) return {};
+  if (!isPhotoSide(value)) throw new AppError('photoSide must be 2048, 3072 or 4096.');
+  return { photoSide: value };
 }
 
 /** What a worker says about a finished photo: only these, cut to size. */

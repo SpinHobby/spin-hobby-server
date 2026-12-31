@@ -1,4 +1,5 @@
 /** The rewards arithmetic, kept free of the database so it can be tested on its own. Everything is whole points and whole cents. */
+import { moneyText } from '../../common/money.js';
 
 export interface RewardRates {
   /** Points for each whole dollar of goods paid. */
@@ -83,8 +84,6 @@ export interface Requirement {
   minOtherCents: number | null;
 }
 
-const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
-
 /**
  * Why this buyer can't have `name` in this cart, or null when they can. `earned` is their points from past orders (null when signed
  * out); `otherCents` is what the rest of the cart comes to.
@@ -106,6 +105,6 @@ export function requirementProblem(
       return `${name} is for customers with ${need} points from past orders. You have ${earned.toLocaleString('en-CA')}.`;
   }
   if (req.minOtherCents && otherCents < req.minOtherCents)
-    return `${name} needs at least ${dollars(req.minOtherCents)} of other items in the same order.`;
+    return `${name} needs at least ${moneyText(req.minOtherCents)} of other items in the same order.`;
   return null;
 }

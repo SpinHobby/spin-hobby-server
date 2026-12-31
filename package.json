@@ -72,6 +72,9 @@
   },
   "overrides": {
     "multer": "$multer",
+    "@nestjs/cli": {
+      "minimatch": "^11.0.25"
+    },
     "exceljs": {
       "unzipper": "^0.12.5",
       "uuid": "^11.1.1"

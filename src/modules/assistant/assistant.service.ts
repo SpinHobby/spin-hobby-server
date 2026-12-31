@@ -1,9 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { AppError, notFound } from '../../common/errors.js';
+import { shortMoneyText } from '../../common/money.js';
 import { shopAssistantEnabled } from '../../config/app.config.js';
 import { CatalogService } from '../catalog/catalog.service.js';
-import { awayAnswer, matchProducts, priceText } from './match.js';
+import { awayAnswer, matchProducts } from './match.js';
 import { shownPrice } from '../sales/live-sales.js';
 
 /**
@@ -147,7 +148,7 @@ export class AssistantService {
       products: found.map((p) => ({
         id: p.id,
         name: p.name,
-        price: priceText(p.priceCents),
+        price: shortMoneyText(p.priceCents),
         status: p.status,
       })),
       audio: null,

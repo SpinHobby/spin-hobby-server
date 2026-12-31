@@ -4,6 +4,7 @@ import { AppError, notFound } from '../../../common/errors.js';
 import { Db } from '../../../database/db.service.js';
 import { IMAGE_TYPES, StorageService } from '../../../integrations/storage/storage.service.js';
 import { AdminLog } from '../admin-log.service.js';
+import { jobChanged } from '../job-news/job-news.js';
 import { ImportsService } from './imports.service.js';
 import {
   parseJobDetails,
@@ -11,6 +12,7 @@ import {
   type PhotoJobDetails,
   type PhotoJobOptions,
 } from './photo-job-options.js';
+import { draftsChanged } from './wake.js';
 
 const LEASE_MINUTES = 60;
 const MAX_ATTEMPTS = 3;
@@ -40,13 +42,24 @@ interface JobRow {
   step: string | null;
   started_at: string | null;
   lease_until: string | null;
+}
+/** A job in the admin's list, with what it shows of the draft made from it. The list is loaded again and again: only what it uses is read. */
+interface ListedJob extends Omit<
+  JobRow,
+  'options' | 'source_url' | 'attempts' | 'worker_id' | 'details'
+> {
+  flags: string[] | null;
+  seconds: number | null;
   draft_title: string | null;
   draft_status: string | null;
   draft_series: string | null;
-  draft_details: Record<string, unknown> | null;
+  /** What the web lookup read the product as, of a draft still to be reviewed. */
+  draft_read: string | null;
+  /** The listings a draft is marked with (AlreadyListedMark); null when it is not. */
+  draft_listed: string[] | null;
 }
 
-const present = (r: JobRow) => ({
+const present = (r: ListedJob) => ({
   id: r.id,
   batchId: r.batch_id,
   fileName: r.file_name,
@@ -54,8 +67,8 @@ const present = (r: JobRow) => ({
   draftId: r.import_id,
   draftTitle: r.draft_title,
   draftStatus: r.draft_status,
-  flags: r.details.flags ?? [],
-  seconds: r.details.seconds ?? null,
+  flags: r.flags ?? [],
+  seconds: r.seconds,
   error: r.error,
   progress: r.status === 'running' ? (r.progress ?? 0) : null,
   step: r.status === 'running' ? r.step : null,
@@ -131,16 +144,20 @@ export class ListingJobsService {
   }
 
   /**
-   * A draft whose window box had no maker's photos, made again from the same photo with base photos of the figure a person added (out of
-   * its box, from anywhere): the photo computer cuts the figure out of the first and redraws it sharper when it is small, instead of the
-   * cleaned box front. The draft is replaced when it comes back (same photo), while nobody has handled it.
+   * A draft made again from the same photo; it is replaced when it comes back, while nobody has handled it. Two reasons:
+   * - its window box had no maker's photos: with base photos of the figure a person added (out of its box, from anywhere), the photo computer
+   *   cuts the figure out of the first and redraws it sharper when it is small, instead of the cleaned box front;
+   * - it was stopped because the shop already lists the product, and a person wants the full draft (`fullDraft`, no photos needed).
+   * Either way the shop's listings are not checked again: a person has asked for a whole draft.
    */
   async tryDraftAgain(
     adminId: string,
     importId: string,
     files: { buffer: Buffer; mimetype: string; originalname?: string }[],
+    fullDraft = false,
   ) {
-    if (!files.length) throw new AppError('Add at least one base photo of the figure.');
+    if (!files.length && !fullDraft)
+      throw new AppError('Add at least one base photo of the figure.');
     if (files.length > MAX_BASE_PHOTOS)
       throw new AppError(`Add at most ${MAX_BASE_PHOTOS} base photos.`);
     const bad = files.find((f) => !IMAGE_TYPES[f.mimetype]);
@@ -175,8 +192,8 @@ export class ListingJobsService {
         stored.push((await this.storage.uploadImage(f.buffer, f.mimetype, 'uploads')).url);
       const options = {
         ...parsePhotoOptions(earlier?.options ?? {}),
-        clean: true,
-        references: stored,
+        fullDraft: true,
+        ...(stored.length ? { clean: true, references: stored } : {}),
       };
       await this.db.exec(
         'insert into public.listing_jobs (batch_id, created_by, file_name, options, source_url) values ($1, $2, $3, $4, $5)',
@@ -194,6 +211,7 @@ export class ListingJobsService {
     }
     await this.log.write(adminId, 'listings.draft_tried_again', importId, {
       basePhotos: files.length,
+      fullDraft,
     });
     return { queued: 1 };
   }
@@ -201,8 +219,12 @@ export class ListingJobsService {
   // ---- what the admin sees ----------------------------------------------------------------------------------------------------------
 
   async list() {
-    const rows = await this.db.many<JobRow>(
-      `select j.*, i.title as draft_title, i.status as draft_status, i.series as draft_series, i.details as draft_details
+    const rows = await this.db.many<ListedJob>(
+      `select j.id, j.batch_id, j.file_name, j.status, j.import_id, j.error, j.created_at, j.progress, j.step, j.started_at, j.lease_until,
+              j.details->'flags' as flags, j.details->'seconds' as seconds,
+              i.title as draft_title, i.status as draft_status, i.series as draft_series,
+              case when i.status = 'draft' then i.details->'lookup'->>'read' end as draft_read,
+              case when i.status = 'draft' then i.details->'alreadyListed'->'productIds' end as draft_listed
          from public.listing_jobs j left join public.product_imports i on i.id = j.import_id
         order by j.created_at desc, j.file_name limit 120`,
     );
@@ -218,8 +240,11 @@ export class ListingJobsService {
       waiting.map((r) => [
         r.id,
         this.imports.matchesFor(
-          { title: r.draft_title!, series: r.draft_series, details: r.draft_details ?? {} },
+          r.draft_title!,
+          r.draft_series,
+          r.draft_read,
           products,
+          r.draft_listed ?? [],
         )[0]?.name ?? null,
       ]),
     );
@@ -294,7 +319,14 @@ export class ListingJobsService {
         throw notFound('Photo');
       throw new AppError('Only a photo that has not started can be cancelled.', 409);
     }
-    if (job.source_url) await this.storage.deleteImages([job.source_url]).catch(() => undefined);
+    // a draft being made again shares its photo with the job: the photo stays while the draft has it
+    const shared =
+      job.source_url &&
+      (await this.db.one('select 1 from public.product_imports where original_url = $1', [
+        job.source_url,
+      ]));
+    if (job.source_url && !shared)
+      await this.storage.deleteImages([job.source_url]).catch(() => undefined);
     await this.log.write(adminId, 'listings.job_cancelled', jobId);
   }
 
@@ -325,17 +357,19 @@ export class ListingJobsService {
       ],
     );
     if (!features.includes('listing')) return null;
-    return this.db.transaction(async (tx) => {
+    let gaveUp = false;
+    const job = await this.db.transaction(async (tx) => {
       await this.db.exec(
         "update public.listing_jobs set status = 'queued', lease_until = null, worker_id = null, progress = null, step = null, started_at = null where status = 'running' and lease_until < now() and attempts < $1",
         [MAX_ATTEMPTS],
         tx,
       );
-      await this.db.exec(
-        "update public.listing_jobs set status = 'failed', error = 'The photo computer stopped answering three times.', lease_until = null where status = 'running' and lease_until < now() and attempts >= $1",
+      const failed = await this.db.many(
+        "update public.listing_jobs set status = 'failed', error = 'The photo computer stopped answering three times.', lease_until = null where status = 'running' and lease_until < now() and attempts >= $1 returning id",
         [MAX_ATTEMPTS],
         tx,
       );
+      gaveUp = failed.length > 0;
       const next = await this.db.one<JobRow>(
         "select * from public.listing_jobs where status = 'queued' and source_url is not null order by created_at, file_name limit 1 for update skip locked",
         [],
@@ -354,6 +388,12 @@ export class ListingJobsService {
         options: { ...parsePhotoOptions(next.options), ...basePhotos(next.options) },
       };
     });
+    // no request reports this failure, so it is told here, once it is saved: open pages hear of it like any other
+    if (gaveUp) {
+      draftsChanged();
+      jobChanged('listings', true);
+    }
+    return job;
   }
 
   /** How far the worker has got with a job it holds (a percentage and the step it is on). It also keeps the job's lease alive while the work goes on. */
@@ -376,6 +416,7 @@ export class ListingJobsService {
     image: { buffer: Buffer; mimetype: string },
     cutout: { buffer: Buffer; mimetype: string } | null = null,
     clean: { buffer: Buffer; mimetype: string } | null = null,
+    cropped: { buffer: Buffer; mimetype: string } | null = null,
   ) {
     const job = await this.db.one<JobRow>('select * from public.listing_jobs where id = $1', [
       jobId,
@@ -393,7 +434,12 @@ export class ListingJobsService {
       rawDraft,
       image,
       cutout,
-      { originalUrl: job.source_url, productRect: details.productRect },
+      {
+        originalUrl: job.source_url,
+        productRect: details.productRect,
+        photoSide: parsePhotoOptions(job.options).photoSide,
+        cropped,
+      },
       clean,
     );
     const done = await this.db.one<{ source_url: string | null }>(
