@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { inventoryEvents } from '../../../common/inventory-events.js';
 import { AppError, errorText, notFound } from '../../../common/errors.js';
+import { moneyText } from '../../../common/money.js';
 import { Db, type Queryable } from '../../../database/db.service.js';
 import type { OrderRow } from '../../../database/rows.js';
 import { EmailService, type RefundEmailKind } from '../../../integrations/email/email.service.js';
@@ -167,7 +168,6 @@ const progressOf = (refund: ExternalJson): RefundProgress =>
       ? 'failed'
       : 'waiting';
 
-const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const hasShipped = (order: Pick<OrderRow, 'status' | 'shipped_at'>) =>
   order.status === 'shipped' || !!order.shipped_at;
 /** Money that is not refused for certain: pending and completed refunds. */
@@ -204,7 +204,7 @@ const providerOf = (order: Pick<OrderRow, 'provider'>) =>
 const unconfirmed = (order: Pick<OrderRow, 'provider'>, refund: RefundRow, error?: unknown) => {
   const provider = providerOf(order);
   return new AppError(
-    `${provider} has not confirmed the ${money(refund.amount_cents)} refund on this order, so it is not known yet whether the money went back. Don't start another refund, here or in ${provider}. Leave this window open and press its button again in a few minutes: that asks ${provider} about this same refund. If it still isn't confirmed, look the order up in ${provider}.`,
+    `${provider} has not confirmed the ${moneyText(refund.amount_cents)} refund on this order, so it is not known yet whether the money went back. Don't start another refund, here or in ${provider}. Leave this window open and press its button again in a few minutes: that asks ${provider} about this same refund. If it still isn't confirmed, look the order up in ${provider}.`,
     error instanceof AppError ? error.status : 502,
     'REFUND_UNCONFIRMED',
   );
@@ -217,7 +217,7 @@ const stillOnItsWay = (order: Pick<OrderRow, 'provider'>, refund: RefundRow) => 
     ? `The shop keeps asking ${provider} and finishes this refund by itself, so you can close this window. If it does not go through, the owner and staff are emailed.`
     : `Leave this window open and press its button again in a few minutes: that asks ${provider} about this same refund.`;
   return new AppError(
-    `${provider} has accepted the ${money(refund.amount_cents)} refund on this order but has not finished it yet. Until it has, the buyer is not emailed and no items go back on sale. Don't start another refund, here or in ${provider}. ${next}`,
+    `${provider} has accepted the ${moneyText(refund.amount_cents)} refund on this order but has not finished it yet. Until it has, the buyer is not emailed and no items go back on sale. Don't start another refund, here or in ${provider}. ${next}`,
     409,
     'REFUND_PENDING',
   );
@@ -225,7 +225,7 @@ const stillOnItsWay = (order: Pick<OrderRow, 'provider'>, refund: RefundRow) => 
 /** What staff are told when the provider ended a refund it had accepted: it no longer counts, so they can start a new one. */
 const notRefunded = (order: Pick<OrderRow, 'provider'>, refund: RefundRow) =>
   new AppError(
-    `${providerOf(order)} did not complete the ${money(refund.amount_cents)} refund on this order. Nothing was refunded by it, and the buyer was not emailed. Close this window and start the refund again.`,
+    `${providerOf(order)} did not complete the ${moneyText(refund.amount_cents)} refund on this order. Nothing was refunded by it, and the buyer was not emailed. Close this window and start the refund again.`,
     409,
     'REFUND_FAILED',
   );
@@ -357,7 +357,7 @@ export class OrderRefundsService {
     );
     if (earlier)
       throw new AppError(
-        `An earlier refund of ${money(refund.amount_cents)} on this order had not been confirmed; it has now gone through. Check what is left before refunding again.`,
+        `An earlier refund of ${moneyText(refund.amount_cents)} on this order had not been confirmed; it has now gone through. Check what is left before refunding again.`,
         409,
         'EARLIER_REFUND_COMPLETED',
       );
@@ -464,7 +464,7 @@ export class OrderRefundsService {
         throw new AppError('amountCents must be a whole number of cents, 1 or more.');
       if (amount > remaining)
         throw new AppError(
-          `Only ${money(remaining)} is left to refund on this order.`,
+          `Only ${moneyText(remaining)} is left to refund on this order.`,
           400,
           'MORE_THAN_LEFT',
           { remainingCents: remaining },
@@ -862,9 +862,9 @@ export class OrderRefundsService {
         : 'part';
     const cents = kind === 'part' ? refund.amount_cents : refundedCents;
     const subject = {
-      cancelled: `Your Spin Hobby order #${order.id} has been cancelled and refunded (${money(cents)})`,
-      full: `Your Spin Hobby order #${order.id} has been refunded (${money(cents)})`,
-      part: `A refund of ${money(cents)} on your Spin Hobby order #${order.id}`,
+      cancelled: `Your Spin Hobby order #${order.id} has been cancelled and refunded (${moneyText(cents)})`,
+      full: `Your Spin Hobby order #${order.id} has been refunded (${moneyText(cents)})`,
+      part: `A refund of ${moneyText(cents)} on your Spin Hobby order #${order.id}`,
     }[kind];
     return this.email
       .send(order.billing_email, subject, this.email.refundedHtml(order.id, cents, kind))

@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { errorText } from '../../common/errors.js';
+import { moneyText } from '../../common/money.js';
 import { Db } from '../../database/db.service.js';
 import type { OrderItemRow, OrderRow } from '../../database/rows.js';
 import { EmailService } from '../../integrations/email/email.service.js';
@@ -589,7 +590,7 @@ export class OrderAlertsService implements OnModuleDestroy {
       : isStaging()
         ? 'staging'
         : undefined;
-    const total = `$${(Number(order.total_cents) / 100).toFixed(2)}`;
+    const total = moneyText(order.total_cents);
     const subject =
       (test === 'payment' ? '[Test] ' : test === 'staging' ? '[Staging] ' : '') +
       (oversoldLater

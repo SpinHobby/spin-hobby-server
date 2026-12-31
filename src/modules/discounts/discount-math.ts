@@ -1,3 +1,5 @@
+import { moneyText } from '../../common/money.js';
+
 /** A discount code as the pricing rules need it. */
 export interface DiscountRule {
   code: string;
@@ -16,8 +18,6 @@ export interface DiscountRule {
 
 /** Codes are typed any way and stored upper-case, without spaces. */
 export const normalizeCode = (raw: string) => raw.trim().toUpperCase().replace(/\s+/g, '');
-
-const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
 /**
  * What a code takes off a cart with this goods subtotal (cents), or why it can't be used. Never more than the goods: shipping and
@@ -39,7 +39,7 @@ export function applyDiscount(
   if (subtotalCents < rule.min_subtotal_cents)
     return {
       cents: 0,
-      message: `That code needs an order of ${money(rule.min_subtotal_cents)} or more.`,
+      message: `That code needs an order of ${moneyText(rule.min_subtotal_cents)} or more.`,
     };
   const cents =
     rule.kind === 'percent'
@@ -50,4 +50,4 @@ export function applyDiscount(
 
 /** "10% off" or "$5.00 off", for the checkout and receipts. */
 export const discountLabel = (rule: Pick<DiscountRule, 'kind' | 'value'>) =>
-  rule.kind === 'percent' ? `${rule.value}% off` : `${money(rule.value)} off`;
+  rule.kind === 'percent' ? `${rule.value}% off` : `${moneyText(rule.value)} off`;
