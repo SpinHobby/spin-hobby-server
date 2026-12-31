@@ -59,7 +59,7 @@ Gleamshelf is also a photo computer: a gaming PC left on overnight that improves
 photo, never drawn. Turned-down photos (also when the old one was brought back) and drawn ones are listed apart and not ticked. Photos with a cut-out and a background of their own, products whose first photo
 in Square is not on the website, and products kept in our own database are only named, with where to change them.
 
-The Photos and Descriptions screens do not ask for their lists on a timer: they wait at `GET /admin/job-news?kind=photos|descriptions&since=<version>` (staff;
+The Photos, Descriptions and Make drafts from photos screens do not ask for their lists on a timer: they wait at `GET /admin/job-news?kind=photos|descriptions|listings&since=<version>` (staff;
 answered when a job changes, or after 200 s) and load the list again only then. A finished or failed job is told at once; with `quiet=<seconds>` progress and
 staff's own changes are held back that long. The versions are in the server's memory (`src/modules/admin/job-news`) and move with the requests that change a
 job; claims are not counted, because the photo computer claims even when there is no work.

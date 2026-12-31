@@ -39,7 +39,7 @@ const code = (await http.post('/admin/imports/pairing').set({ Authorization: own
   .code as string;
 const { token } = (await http.post('/gleamshelf/pair').send({ code, label: 'Gaming PC' })).body;
 /** The photo computer's calls about one kind of job ("jobs" are photos). */
-const computer = (jobs: 'jobs' | 'describe-jobs', feature: string) => {
+const computer = (jobs: 'jobs' | 'describe-jobs' | 'listing-jobs', feature: string) => {
   const as = { Authorization: `Bearer ${token}` };
   const post = (path: string) => http.post(`/gleamshelf/${jobs}/${path}`).set(as);
   return {
@@ -56,13 +56,14 @@ const computer = (jobs: 'jobs' | 'describe-jobs', feature: string) => {
 };
 const photos = computer('jobs', 'photo');
 const descriptions = computer('describe-jobs', 'describe');
+const listings = computer('listing-jobs', 'listing');
 
 describe('news of the photo computer’s jobs', () => {
   it('is for staff only, and only for the lists there are', async () => {
     await http.get('/admin/job-news?kind=photos').expect(401);
     await http.get('/admin/job-news?kind=photos').set({ Authorization: shopper.auth }).expect(403);
     const res = await http.get('/admin/job-news?kind=orders').set(asStaff).expect(400);
-    expect(res.body.error).toBe('kind must be one of: photos, descriptions.');
+    expect(res.body.error).toBe('kind must be one of: photos, descriptions, listings.');
     await http.get('/admin/job-news?kind=photos&seconds=900').set(asStaff).expect(400);
   });
 
@@ -125,6 +126,58 @@ describe('news of the photo computer’s jobs', () => {
     await descriptions.fail(job.id).expect(200);
     await waiting;
     expect(answer).toBe(since + 2);
+  });
+
+  it('moves for photos sent to become drafts, tells a finished one at once, and hears what became of its draft', async () => {
+    const upload = () =>
+      http
+        .post('/admin/listing-jobs')
+        .set(asStaff)
+        .attach('photos', Buffer.from('jpegbytes'), {
+          filename: 'box.jpg',
+          contentType: 'image/jpeg',
+        })
+        .expect(200);
+    expect(await moved('listings', upload)).toBe(1);
+    // looking and claiming are not news
+    const claim = async () => {
+      await http.get('/admin/listing-jobs').set(asStaff).expect(200);
+      return listings.claim();
+    };
+    const before = await news('listings');
+    const job = await claim();
+    expect(await news('listings')).toBe(before);
+    expect(await moved('photos', () => listings.progress(job.id).expect(200))).toBe(0);
+    expect(await news('listings')).toBe(before + 1);
+
+    const since = await news('listings');
+    const told = news('listings', { since, quiet: 200 });
+    const sent = await listings
+      .result(job.id)
+      .field('draft', JSON.stringify({ sourceKey: 'job-news-0001', title: 'Rem Figure' }))
+      .attach('photo', Buffer.from('jpegbytes'), { filename: 'p.jpg', contentType: 'image/jpeg' })
+      .expect(200);
+    expect(await told).toBe(since + 1);
+
+    const reject = () =>
+      http
+        .post(`/admin/imports/${sent.body.draftId}/reject`)
+        .set(asStaff)
+        .send({ reason: null })
+        .expect(200);
+    expect(await moved('listings', reject)).toBe(1);
+
+    // one the photo computer could not do is told at once too
+    await upload();
+    const second = await listings.claim();
+    const from = await news('listings');
+    const failed = news('listings', { since: from, quiet: 200 });
+    await listings.fail(second.id).expect(200);
+    expect(await failed).toBe(from + 1);
+    // staff's own buttons: cancelling the photo that went back in line
+    const cancel = () =>
+      http.post(`/admin/listing-jobs/${second.id}/cancel`).set(asStaff).expect(200);
+    expect(await moved('listings', cancel)).toBe(1);
   });
 
   it('sees the same requests when the API runs under a path prefix', async () => {
