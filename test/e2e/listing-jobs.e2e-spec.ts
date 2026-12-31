@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { Db } from '../../src/database/db.service.js';
+import { QuickAddService } from '../../src/modules/admin/products/quick-add.service.js';
 import { mockFetch, seedProduct } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
 
@@ -301,6 +302,80 @@ describe('a photo computer', () => {
     await http.post(`/admin/listing-jobs/${failed.id}/retry`).set(asStaff).expect(200);
     expect((await list()).jobs.find((j) => j.id === failed.id)!.status).toBe('queued');
     await http.post(`/admin/listing-jobs/${failed.id}/retry`).set(asStaff).expect(409);
+  });
+});
+
+describe('the photo size', () => {
+  /** Uploads one photo with these options and hands the job to the photo computer. */
+  const claimed = async (w: Awaited<ReturnType<typeof worker>>, name: string, options: unknown) => {
+    await upload([name], options).expect(200);
+    let job = await w.claim();
+    while (job && job.fileName !== name) job = await w.claim();
+    return job!;
+  };
+  /** Sends the job's draft back, and gives the draft as the admin lists it. */
+  const drafted = async (w: Awaited<ReturnType<typeof worker>>, id: string, d: unknown) => {
+    const { draftId } = (await w.submit(id, d).expect(200)).body;
+    const inbox = (await http.get('/admin/imports').set(asStaff).expect(200)).body.imports as {
+      id: string;
+      details: { photoSide?: number };
+    }[];
+    return inbox.find((x) => x.id === draftId)!;
+  };
+  const add = vi.spyOn(shop.app.get(QuickAddService), 'add');
+  /** The size the product's photos are sent to Square at, as asked by adding the draft. */
+  const addedAt = async (draftId: string) => {
+    add.mockClear().mockResolvedValue({ id: 'SQ_SIZE', name: 'x', photos: 1 });
+    await http
+      .post(`/admin/imports/${draftId}/add`)
+      .set(asStaff)
+      .send({ name: 'Rem Figure', priceCents: 4500, stockCount: 1 })
+      .expect(200);
+    return add.mock.calls[0][2];
+  };
+
+  it('chosen for the photos goes to the photo computer, and to Square when the draft is added', async () => {
+    const w = await worker('Size PC');
+    const job = await claimed(w, 'big.jpg', { photoSide: 4096 });
+    expect(job.options).toMatchObject({ mode: 'product', photoSide: 4096 });
+    const made = await drafted(w, job.id, draft({ sourceKey: 'listing-size-0001' }));
+    expect(made.details.photoSide).toBe(4096);
+    expect(await addedAt(made.id)).toBe(4096);
+  });
+
+  it('is left out everywhere when none was chosen, whatever the app says: the shop’s setting holds', async () => {
+    const w = await worker('Plain size PC');
+    const job = await claimed(w, 'usual.jpg', { enlarge: true });
+    expect(job.options).not.toHaveProperty('photoSide');
+    const made = await drafted(
+      w,
+      job.id,
+      draft({ sourceKey: 'listing-size-0002', photoSide: 4096 }),
+    );
+    expect(made.details).not.toHaveProperty('photoSide');
+    expect(await addedAt(made.id)).toBeUndefined();
+  });
+
+  it('stays with a draft that is made again with base photos', async () => {
+    const w = await worker('Again size PC');
+    const job = await claimed(w, 'window-box.jpg', { photoSide: 2048 });
+    const sent = draft({ sourceKey: 'listing-size-0003' });
+    const made = await drafted(w, job.id, sent);
+    await http
+      .post(`/admin/listing-jobs/drafts/${made.id}`)
+      .set(asStaff)
+      .attach('photos', PHOTO, { filename: 'base.jpg', contentType: 'image/jpeg' })
+      .expect(200);
+    const again = (await w.claim())!;
+    expect(again.options).toMatchObject({ photoSide: 2048, references: [expect.any(String)] });
+    expect((await drafted(w, again.id, sent)).details.photoSide).toBe(2048);
+  });
+
+  it('must be one of the three there are', async () => {
+    const before = (await list()).jobs.length;
+    const res = await upload(['odd.jpg'], { photoSide: 9000 }).expect(400);
+    expect(res.body.error).toBe('photoSide must be 2048, 3072 or 4096.');
+    expect((await list()).jobs.length).toBe(before);
   });
 });
 

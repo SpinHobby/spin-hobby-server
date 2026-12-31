@@ -403,7 +403,11 @@ export class ListingJobsService {
       rawDraft,
       image,
       cutout,
-      { originalUrl: job.source_url, productRect: details.productRect },
+      {
+        originalUrl: job.source_url,
+        productRect: details.productRect,
+        photoSide: parsePhotoOptions(job.options).photoSide,
+      },
       clean,
     );
     const done = await this.db.one<{ source_url: string | null }>(

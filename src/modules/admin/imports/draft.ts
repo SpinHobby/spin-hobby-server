@@ -1,4 +1,5 @@
 import { AppError } from '../../../common/errors.js';
+import type { PhotoSide } from '../../../common/photo-side.js';
 import { BOX_CONDITIONS, PRODUCT_CONDITIONS } from '../../catalog/product-condition.js';
 
 /** What the sender says about a draft that is not a column of its own: kept as one JSON document, cut down to known fields and sizes. */
@@ -44,6 +45,8 @@ export interface DraftDetails {
    */
   cleanFrom: CleanFrom | null;
   generator: string | null;
+  /** The photo size chosen when its photo was sent (photo-job-options.ts). Set by the shop from the job, never read from the app's draft. */
+  photoSide?: PhotoSide;
 }
 
 export const CLEAN_FROM = ['redraw', 'maker', 'shop', 'own', 'base'] as const;

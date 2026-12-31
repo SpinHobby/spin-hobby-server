@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import sharp from 'sharp';
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { AppError, notFound } from '../../../common/errors.js';
+import type { PhotoSide } from '../../../common/photo-side.js';
 import { Db } from '../../../database/db.service.js';
 import { IMAGE_TYPES, StorageService } from '../../../integrations/storage/storage.service.js';
 import { port, publicApiUrl } from '../../../config/app.config.js';
@@ -328,7 +329,11 @@ export class ImportsService {
     rawDraft: unknown,
     image: { buffer: Buffer; mimetype: string },
     cutout: { buffer: Buffer; mimetype: string } | null = null,
-    source: { originalUrl?: string | null; productRect?: ProductRect | null } = {},
+    source: {
+      originalUrl?: string | null;
+      productRect?: ProductRect | null;
+      photoSide?: PhotoSide;
+    } = {},
     clean: { buffer: Buffer; mimetype: string } | null = null,
   ): Promise<{ id: string; created: boolean; status: ImportStatus; keptOriginal: boolean }> {
     const draft: DraftInput = parseDraft(rawDraft);
@@ -357,7 +362,11 @@ export class ImportsService {
         ? await this.cropped(originalUrl, source.productRect)
         : null;
     // when the app sent it: a draft sent again for the same photo is a new draft to review, which the admin tells apart by this
-    const details = JSON.stringify({ ...draft.details, receivedAt: new Date().toISOString() });
+    const details = JSON.stringify({
+      ...draft.details,
+      photoSide: source.photoSide,
+      receivedAt: new Date().toISOString(),
+    });
     if (existing) {
       await this.db.exec(
         'update public.product_imports set title = $2, description = $3, category = $4, series = $5, details = $6, image_url = $7, token_id = $8, cutout_url = $9, original_url = $10, cropped_url = $11, clean_url = $12 where id = $1',
@@ -566,6 +575,7 @@ export class ImportsService {
    * photos a person chose and whatever the staff member typed. Each photo the draft offers (the photo computer's studio photo, the product on one of
    * the shop's backgrounds, the photo as taken, that photo cropped to the product, the maker's official photo) can go to Square (the website and the
    * till), to eBay (kept for when it is connected), to both or to neither, in the order given. The draft stays a draft if anything fails.
+   * Square gets the photos at the size chosen when the draft's photo was sent, or at the shop's.
    * The first photo on the website gets the alt text: the person's (`altText`; null for none), or the draft's own when it is left out.
    */
   async add(
@@ -676,7 +686,11 @@ export class ImportsService {
       // without Square (a local copy of the shop with no keys) the product is kept by the shop alone, like one added by hand
       const inSquare = !!(squareAccessToken() && squareLocationId());
       const product = inSquare
-        ? await this.quickAdd.add(adminId, dto)
+        ? await this.quickAdd.add(
+            adminId,
+            dto,
+            (row.details as Partial<DraftInput['details']>).photoSide,
+          )
         : await this.merch.create(adminId, dto);
       await this.db.exec(
         "update public.product_imports set square_item_id = $2, image_url = null, cutout_url = null, original_url = null, cropped_url = null, clean_url = null, edited_photos = '{}'::jsonb where id = $1",

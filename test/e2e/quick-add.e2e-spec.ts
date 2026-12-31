@@ -1,5 +1,7 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { SquareCatalogClient } from '../../src/integrations/square/square-catalog.client.js';
+import { QuickAddDto } from '../../src/modules/admin/products/dto/quick-add.dto.js';
+import { QuickAddService } from '../../src/modules/admin/products/quick-add.service.js';
 import { mockFetch } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
 
@@ -225,6 +227,22 @@ describe('add a product straight into Square', () => {
         .send(body({ hidden: true }))
         .expect(200);
       expect(s.create).toHaveBeenCalledWith(expect.objectContaining({ hidden: true }));
+    } finally {
+      restore(s, net);
+    }
+  });
+
+  it('sends the photos at the size chosen for this product, or at the shop’s when none was', async () => {
+    const s = spies();
+    const net = fakes();
+    // Square keeping no photo ends the add there, and undoes it
+    s.photos.mockResolvedValue(0);
+    const dto = Object.assign(new QuickAddDto(), body());
+    const add = shop.app.get(QuickAddService);
+    try {
+      await expect(add.add(staff.id, dto, 4096)).rejects.toThrow(/0 of 2 photos/);
+      await expect(add.add(staff.id, dto)).rejects.toThrow(/0 of 2 photos/);
+      expect(s.photos.mock.calls.map((call) => call[3])).toEqual([4096, 3072]);
     } finally {
       restore(s, net);
     }
