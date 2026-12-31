@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { Db } from '../../src/database/db.service.js';
 import { SquareCatalogClient } from '../../src/integrations/square/square-catalog.client.js';
 import { QuickAddService } from '../../src/modules/admin/products/quick-add.service.js';
 import { mockFetch, seedProduct } from '../support/harness.js';
@@ -458,6 +459,133 @@ describe('drafts', () => {
       .get(`/admin/imports/${sent.body.id}`)
       .set({ Authorization: shopper.auth })
       .expect(403);
+  });
+
+  it('lists a draft with all its card shows, a handled one with its line only, and reads no more than that from the database', async () => {
+    const { token } = await connectedApp();
+    const official = {
+      imageUrl: 'https://assets.1kuji.com/up/a.jpg',
+      pageUrl: 'https://1kuji.com/products/a',
+      more: ['https://assets.1kuji.com/up/b.jpg'],
+    };
+    const market = {
+      low: 38,
+      median: 40,
+      high: 42,
+      count: 3,
+      canadian: 1,
+      rate: 1.4,
+      listings: [
+        { title: 'Lamy', url: 'https://a.example/1', site: 'a.example', price: 40, cad: 40 },
+      ],
+    };
+    const shown = {
+      flags: ['the product match is weak'],
+      unsupported: ['size'],
+      sources: ['https://shop.example/p/1'],
+      lookup: { state: 'found', read: 'Yukihana Lamy', detail: 'Price tag on the box: $40.00.' },
+      quality: { cutout: { score: 0.9, reasons: ['soft edge'] }, original: 0.8 },
+      health: { score: 80, level: 'fair', fixes: ['Add the size.'] },
+      maker: 'Banpresto',
+      line: 'Relax Time',
+      productType: 'Prize Figure',
+      altText: 'Yukihana Lamy figure',
+      cleanFrom: 'maker',
+    };
+    const unread = {
+      highlights: ['about 20 cm'],
+      unverifiedNumbers: ['20'],
+      character: 'Yukihana Lamy',
+      version: 'Relax Time',
+      generator: 'gleamshelf 0.8.0',
+    };
+    const id = (
+      await send(
+        token,
+        draft({
+          sourceKey: 'every-field-0001',
+          category: null,
+          newCategory: { name: 'Prize things', under: null },
+          official,
+          market,
+          ...shown,
+          ...unread,
+        }),
+      ).expect(200)
+    ).body.id as string;
+
+    const read = vi.spyOn(shop.app.get(Db), 'many');
+    const rowsOf = async (path: string) => {
+      read.mockClear();
+      const body = (await http.get(path).set({ Authorization: staff.auth }).expect(200)).body;
+      const rows = (await Promise.all(read.mock.results.map((r) => r.value))).flat() as {
+        id?: string;
+      }[];
+      return { body, row: rows.find((r) => r.id === id) as Record<string, unknown> };
+    };
+    try {
+      const { body, row } = await rowsOf('/admin/imports');
+      const card = body.imports.find((d: { id: string }) => d.id === id);
+      expect(card).toMatchObject({
+        id,
+        status: 'draft',
+        title: 'Yukihana Lamy Figure (hololive)',
+        description: 'A prize figure of Yukihana Lamy.',
+        category: null,
+        categoryId: null,
+        suggestedCategory: { name: 'Prize things', parentId: null },
+        series: 'hololive',
+        imageUrl: expect.stringMatching(/^https:/),
+        createdAt: expect.any(String),
+        receivedAt: expect.any(String),
+        matches: [],
+        details: {
+          ...shown,
+          quality: { cutout: 0.9, cutoutReasons: ['soft edge'], original: 0.8 },
+          official: { ...official, site: '1kuji.com' },
+          market: { low: 38, median: 40, high: 42, count: 3, canadian: 1, rate: 1.4 },
+        },
+      });
+      expect(card.photos.map((p: { key: string }) => p.key)).toEqual([
+        'studio',
+        'official',
+        'official2',
+      ]);
+      for (const field of Object.keys(unread)) {
+        expect(card.details).not.toHaveProperty(field);
+        expect(row.details).not.toHaveProperty(field);
+      }
+      // the draft on its own has everything
+      const whole = (
+        await http.get(`/admin/imports/${id}`).set({ Authorization: staff.auth }).expect(200)
+      ).body.draft;
+      expect(whole.details).toMatchObject({ ...unread, maker: 'Banpresto' });
+
+      await http
+        .post(`/admin/imports/${id}/reject`)
+        .set({ Authorization: staff.auth })
+        .send({ reason: 'blurry' })
+        .expect(200);
+      const handled = await rowsOf('/admin/imports?status=rejected');
+      expect(handled.body.imports.find((d: { id: string }) => d.id === id)).toEqual({
+        id,
+        status: 'rejected',
+        title: 'Yukihana Lamy Figure (hololive)',
+        productId: null,
+        rejectReason: 'blurry',
+        createdAt: expect.any(String),
+      });
+      expect(Object.keys(handled.row).sort()).toEqual([
+        'created_at',
+        'id',
+        'reject_reason',
+        'square_item_id',
+        'status',
+        'title',
+      ]);
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it('replaces a draft sent again for the same photo instead of piling up copies', async () => {

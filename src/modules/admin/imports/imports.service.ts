@@ -59,6 +59,24 @@ interface ImportRow {
   decided_at: string | null;
 }
 
+/** What a draft carries that its card never shows, so the list leaves it in the database (GET /admin/imports/:id has it all). */
+const NOT_ON_THE_CARD = [
+  'highlights',
+  'unverifiedNumbers',
+  'character',
+  'version',
+  'generator',
+] as const;
+/** The columns a draft's card is made from. */
+const CARD_COLUMNS =
+  'id, status, title, description, category, series, image_url, cutout_url, clean_url, original_url, cropped_url, edited_photos, square_item_id, reject_reason, created_at, decided_at';
+type CardRow = Omit<ImportRow, 'source_key'>;
+/** All that is shown of a draft that was added or rejected. */
+type HandledRow = Pick<
+  ImportRow,
+  'id' | 'status' | 'title' | 'square_item_id' | 'reject_reason' | 'created_at'
+>;
+
 /** The draft's photos: the clean product photo, the studio photo, the cut-out on a background, the crop, the photo as taken, and the maker's photos (`official`, `official2`...). */
 export type PhotoKey =
   'clean' | 'studio' | 'background' | 'original' | 'cropped' | 'official' | `official${number}`;
@@ -72,7 +90,7 @@ export interface PhotoChoice {
 }
 
 /** The photos a draft offers, in the order they are shown. `background` is the cut-out, which is placed on a background chosen when it is used. */
-function draftPhotos(r: ImportRow): { key: PhotoKey; url: string; edited: boolean }[] {
+function draftPhotos(r: CardRow): { key: PhotoKey; url: string; edited: boolean }[] {
   const official = (r.details as { official?: OfficialPhoto | null }).official ?? null;
   const edits = editsOf(r);
   // a photo a person edited in the admin's photo editor is offered as edited (the cut-out is placed on a background instead, so it is not edited)
@@ -88,6 +106,10 @@ function draftPhotos(r: ImportRow): { key: PhotoKey; url: string; edited: boolea
     .filter((p): p is { key: PhotoKey; url: string } => !!p)
     .map((p) => ({ ...p, url: edits[p.key] ?? p.url, edited: !!edits[p.key] }));
 }
+
+/** What the web lookup read the product as; null when it did not. */
+const readAs = (details: Record<string, unknown>): string | null =>
+  (details as Partial<DraftInput['details']>).lookup?.read ?? null;
 
 /** The draft's edited photos, by photo. */
 const editsOf = (r: Pick<ImportRow, 'edited_photos'>): Partial<Record<PhotoKey, string>> =>
@@ -108,7 +130,7 @@ function legacyChoices(photo: 'own' | 'official' | 'both', onBackground: boolean
  * The draft's category as one of the shop's (its id), or, when the product fits none of them, the new category to suggest and the existing one to put
  * it under. A category name the shop does not have (a draft from before the shop's own tree was sent, or one it has since deleted) is suggested too.
  */
-function categoryOf(r: ImportRow, categories: LabelledCategory[]) {
+function categoryOf(r: CardRow, categories: LabelledCategory[]) {
   const found = findCategory(categories, r.category);
   if (found) return { categoryId: found.id, suggestedCategory: null };
   const suggested =
@@ -125,7 +147,7 @@ function categoryOf(r: ImportRow, categories: LabelledCategory[]) {
   };
 }
 
-const present = (r: ImportRow, categories: LabelledCategory[]) => ({
+const present = (r: CardRow, categories: LabelledCategory[]) => ({
   id: r.id,
   status: r.status,
   title: r.title,
@@ -402,26 +424,53 @@ export class ImportsService {
     }
   }
 
+  /**
+   * The Imports page's list. It loads again on every change, so it reads only what the page shows, in the query itself: what leaves the
+   * database is what the shop pays for.
+   */
   async list(status: ImportStatus) {
-    const rows = await this.db.many<ImportRow>(
-      'select * from public.product_imports where status = $1 order by created_at desc limit 200',
-      [status],
-    );
     const counts = await this.db.many<{ status: ImportStatus; n: number }>(
       'select status, count(*)::int as n from public.product_imports group by status',
     );
-    // a draft of a product the shop already has: shown with the listing(s) it most likely is, so the photo can become more stock instead
-    const products = status === 'draft' && rows.length ? await this.shopProducts() : [];
-    const categories = await this.categories();
     return {
-      imports: rows.map((r) => ({
-        ...present(r, categories),
-        matches: status === 'draft' ? this.matchesFor(r, products) : [],
-      })),
+      imports: status === 'draft' ? await this.toReview() : await this.handled(status),
       counts: Object.fromEntries(
         IMPORT_STATUSES.map((s) => [s, counts.find((c) => c.status === s)?.n ?? 0]),
       ),
     };
+  }
+
+  /** The drafts waiting for a person, with everything their cards show. */
+  private async toReview() {
+    const rows = await this.db.many<CardRow>(
+      `select ${CARD_COLUMNS}, details - $1::text[] as details
+         from public.product_imports where status = 'draft' order by created_at desc limit 200`,
+      [NOT_ON_THE_CARD],
+    );
+    // a draft of a product the shop already has: shown with the listing(s) it most likely is, so the photo can become more stock instead
+    const products = rows.length ? await this.shopProducts() : [];
+    const categories = await this.categories();
+    return rows.map((r) => ({
+      ...present(r, categories),
+      matches: this.matchesFor(r.title, r.series, readAs(r.details), products),
+    }));
+  }
+
+  /** The drafts already added or rejected: one line each. */
+  private async handled(status: ImportStatus) {
+    const rows = await this.db.many<HandledRow>(
+      `select id, status, title, square_item_id, reject_reason, created_at
+         from public.product_imports where status = $1 order by created_at desc limit 200`,
+      [status],
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      status: r.status,
+      title: r.title,
+      productId: r.square_item_id,
+      rejectReason: r.reject_reason,
+      createdAt: r.created_at,
+    }));
   }
 
   /** Every product the shop has (hidden ones too: a hidden listing is still the same product), with what a person needs to tell them apart. */
@@ -455,15 +504,14 @@ export class ImportsService {
     }));
   }
 
+  /** The shop's products a draft most likely is, by its title, its series and what the web lookup read it as. */
   matchesFor(
-    row: Pick<ImportRow, 'title' | 'series' | 'details'>,
+    title: string,
+    series: string | null,
+    read: string | null,
     products: ShopProduct[],
   ): ProductMatch[] {
-    const lookup = (row.details as { lookup?: { read?: string | null } | null }).lookup;
-    return likelySameProducts(
-      { title: row.title, series: row.series, read: lookup?.read ?? null },
-      products,
-    );
+    return likelySameProducts({ title, series, read }, products);
   }
 
   /**

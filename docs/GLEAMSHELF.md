@@ -35,7 +35,7 @@ hidden, and when a photo of a product kept only in our database is edited (`phot
 | `POST /gleamshelf/pair` | anyone (10 a minute per address, 20 wrong codes in 10 minutes in all) | trades a code for the app's token |
 | `GET /gleamshelf/ping`, `GET /gleamshelf/config` | the app's token | still connected? the category and series lists |
 | `POST /gleamshelf/imports` | the app's token | a draft (JSON in the `draft` field) with its photo (the `photo` file, up to 6 MB) and, optionally, its cut-out (the `cutout` file: a PNG or WebP with a transparent background) |
-| `GET /admin/imports?status=draft\|added\|rejected` | staff | the list, the counts and the category names |
+| `GET /admin/imports?status=draft\|added\|rejected` | staff | the list and the counts. Drafts to review come with what their cards show (not `highlights`, `unverifiedNumbers`, `character`, `version` and `generator`: `GET /admin/imports/:id` has everything); added and rejected ones only with their title, date, product and reason |
 | `GET /admin/imports/:id`, `POST …/:id/add`, `POST …/:id/reject` | staff | look, add, reject |
 | `POST /admin/imports/pairing`, `GET /admin/imports/connections`, `DELETE …/connections/:id` | owner | connect and disconnect apps |
 

@@ -1,5 +1,6 @@
-import { afterAll, describe, expect, it } from 'vitest';
-import { mockFetch } from '../support/harness.js';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { Db } from '../../src/database/db.service.js';
+import { mockFetch, seedProduct } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
 
 const shop = await startShop();
@@ -227,6 +228,50 @@ describe('a photo computer', () => {
     );
     // it cannot be answered twice
     await w.submit(job!.id).expect(409);
+  });
+
+  it('flags a finished photo of a product the shop already has, reading only what the list shows of its draft', async () => {
+    await seedProduct(shop.pglite, {
+      id: 'REM_LJ',
+      name: 'Rem Animal Parade Figure',
+      category: 'Bishoujo Figures',
+      priceCents: 4500,
+      stock: 2,
+    });
+    await pglite.query(
+      "update public.product_metadata set character = 'レム' where square_item_id = 'REM_LJ'",
+    );
+    const w = await worker('Twice in the shop PC');
+    await upload(['again.jpg']).expect(200);
+    let job = await w.claim();
+    while (job && job.fileName !== 'again.jpg') job = await w.claim();
+    const sent = draft({
+      sourceKey: 'listing-source-again',
+      // the name alone is not close enough: what the web lookup read settles it
+      title: 'Rem Boxed Figure',
+      series: null,
+      highlights: ['about 20 cm'],
+      lookup: { state: 'found', read: 'レム / Re:ゼロ', detail: '' },
+    });
+    await w.submit(job!.id, sent, { flags: ['check the box'], notes: ['n'], seconds: 31 });
+    const read = vi.spyOn(shop.app.get(Db), 'many');
+    try {
+      const row = async () => (await list()).jobs.find((j) => j.id === job!.id);
+      expect(await row()).toMatchObject({
+        status: 'done',
+        draftStatus: 'draft',
+        draftTitle: 'Rem Boxed Figure',
+        alreadyInShop: 'Rem Animal Parade Figure',
+        flags: ['check the box'],
+        seconds: 31,
+      });
+      const [jobs] = (await Promise.all(read.mock.results.map((r) => r.value))) as object[][];
+      expect(jobs.length).toBeGreaterThan(0);
+      for (const unread of ['details', 'draft_details', 'options', 'source_url'])
+        expect(jobs[0]).not.toHaveProperty(unread);
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it('cannot answer a job it does not hold', async () => {
