@@ -25,6 +25,11 @@ export interface PhotoJobOptions {
    * instead of the shop's setting. Left out when nobody chose one, and then everything is as the shop's setting says.
    */
   photoSide?: PhotoSide;
+  /**
+   * Drafts: make the whole draft even when the shop already lists the product (docs/GLEAMSHELF.md, "Already listed"). Set by "make this draft
+   * again"; left out otherwise.
+   */
+  fullDraft?: true;
 }
 
 /**
@@ -121,6 +126,7 @@ export function parsePhotoOptions(raw: unknown): PhotoJobOptions {
     official: flag(o.official, true, 'official'),
     polish: parsePolish(o.polish),
     ...photoSideOf(o.photoSide),
+    ...(flag(o.fullDraft, false, 'fullDraft') ? { fullDraft: true as const } : {}),
   };
 }
 

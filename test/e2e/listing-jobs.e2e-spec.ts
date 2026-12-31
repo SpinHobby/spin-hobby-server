@@ -549,3 +549,185 @@ describe('cancelling', () => {
       .expect(404);
   });
 });
+
+describe('a product the shop already lists', () => {
+  const JAN = '4573102675828';
+  const UPC = '036000291452'; // 12 digits: the EAN-13 0036000291452
+  const ask = async (w: Awaited<ReturnType<typeof worker>>, body: object) =>
+    (await http.post('/gleamshelf/already-listed').set(w.as).send(body).expect(200)).body
+      .alreadyListed as { by: string; products: Record<string, unknown>[] } | null;
+  const identity = {
+    maker: 'SEGA',
+    line: 'Luminasta',
+    character: 'Emilia',
+    version: 'Snow Dress',
+    series: 'Re:Zero',
+    title: null,
+  };
+  const seed = async (id: string, name: string, over: object = {}) =>
+    seedProduct(pglite, { id, name, category: 'Figures', priceCents: 3500, stock: 2, ...over });
+  const draftsNow = async () =>
+    (await http.get('/admin/imports').set(asStaff).expect(200)).body.imports as {
+      id: string;
+      title: string;
+      beingMade: boolean;
+      matches: { id: string }[];
+      details: { alreadyListed: { by: string; productIds: string[] } | null };
+    }[];
+  const claimNamed = async (w: Awaited<ReturnType<typeof worker>>, name: string) => {
+    let job = await w.claim();
+    while (job && job.fileName !== name) job = await w.claim();
+    return job!;
+  };
+
+  it('is found by its barcode however that was saved, hidden or not, and only by the app', async () => {
+    await http.post('/gleamshelf/already-listed').send({ barcode: JAN }).expect(401);
+    const w = await worker('Barcode PC');
+    await seed('BC_JAN', 'Emilia Coreful Figure', { jan: JAN });
+    expect(await ask(w, { barcode: JAN })).toEqual({
+      by: 'barcode',
+      products: [
+        {
+          id: 'BC_JAN',
+          name: 'Emilia Coreful Figure',
+          series: null,
+          character: null,
+          stockCount: 2,
+          imageUrl: null,
+          hidden: false,
+        },
+      ],
+    });
+    await pglite.query(
+      "update public.catalog_products set is_visible = false where square_item_id = 'BC_JAN'",
+    );
+    expect((await ask(w, { barcode: JAN }))!.products[0]).toMatchObject({ hidden: true });
+    // Square's barcode, as 12 digits with a space, asked for as 13
+    await seed('BC_UPC', 'Upc Figure');
+    await pglite.query(
+      "update public.catalog_variations set upc = '0360002 91452' where square_item_id = 'BC_UPC'",
+    );
+    for (const barcode of [UPC, `0${UPC}`])
+      expect((await ask(w, { barcode }))!.products.map((p) => p.id)).toEqual(['BC_UPC']);
+    // a wrong check digit, another code, nothing readable
+    for (const barcode of ['4573102675829', '4902370540734', '', null, 7])
+      expect(await ask(w, { barcode })).toBeNull();
+  });
+
+  it('names both products that share a barcode, and none that is archived, used, or has it on another variation', async () => {
+    const w = await worker('Shared PC');
+    const code = '4983164189001';
+    await seed('SH_A', 'Shared A Figure', { jan: code });
+    await seed('SH_B', 'Shared B Figure');
+    const upc = (id: string) =>
+      pglite.query('update public.catalog_variations set upc = $2 where square_item_id = $1', [
+        id,
+        code,
+      ]);
+    await upc('SH_B');
+    await seed('SH_USED', 'Shared Used Figure');
+    await upc('SH_USED');
+    await pglite.query(
+      "update public.product_metadata set condition = 'used' where square_item_id = 'SH_USED'",
+    );
+    await seed('SH_GONE', 'Shared Gone Figure');
+    await upc('SH_GONE');
+    await pglite.query(
+      "update public.catalog_products set is_active = false where square_item_id = 'SH_GONE'",
+    );
+    await seed('SH_VAR', 'Shared Variation Figure');
+    await pglite.query(
+      "insert into public.catalog_variations (square_variation_id, square_item_id, name, price_cents, upc) values ('SH_VAR_2', 'SH_VAR', 'Large', 100, $1)",
+      [code],
+    );
+    expect((await ask(w, { barcode: code }))!.products.map((p) => p.id)).toEqual(['SH_A', 'SH_B']);
+  });
+
+  it('is found by what the box says, but never as another version, nor against its own barcode', async () => {
+    const w = await worker('Identity PC');
+    await seed('ID_SNOW', 'Emilia Luminasta Snow Dress Figure (Re:Zero)', { series: 'Re:Zero' });
+    expect(await ask(w, { identity })).toMatchObject({
+      by: 'identity',
+      products: [{ id: 'ID_SNOW' }],
+    });
+    expect(await ask(w, { identity: { ...identity, version: 'Swimsuit' } })).toBeNull();
+    expect(await ask(w, { identity: { ...identity, character: 'Ram' } })).toBeNull();
+    expect(await ask(w, { identity: 'Emilia' })).toBeNull();
+    // the box's barcode is on no listing: it may be one nobody typed in yet
+    expect(await ask(w, { barcode: '4902370540734', identity })).toMatchObject({ by: 'identity' });
+    await pglite.query(
+      "update public.product_metadata set jan_code = '4901234567894' where square_item_id = 'ID_SNOW'",
+    );
+    expect(await ask(w, { barcode: '4902370540734', identity })).toBeNull();
+    expect(await ask(w, { identity })).toMatchObject({ by: 'identity' });
+  });
+
+  it('comes back as a marked draft with that listing first, and as the full draft when staff ask for it', async () => {
+    const w = await worker('Marked PC');
+    await seed('MK_1', 'Beatrice Relax Time Figure');
+    await upload(['listed.jpg'], { photoSide: 3072, clean: false }).expect(200);
+    const job = await claimNamed(w, 'listed.jpg');
+    expect(job.options).not.toHaveProperty('fullDraft');
+    const marked = draft({
+      sourceKey: 'listing-source-marked',
+      title: 'Something else entirely',
+      alreadyListed: { by: 'barcode', productIds: ['NOT_OURS', 'MK_1'] },
+    });
+    const { draftId } = (await w.submit(job.id, marked).expect(200)).body;
+    const now = async () => (await draftsNow()).find((d) => d.id === draftId)!;
+    expect(await now()).toMatchObject({
+      beingMade: false,
+      details: { alreadyListed: { by: 'barcode', productIds: ['MK_1'] } },
+    });
+    expect((await now()).matches[0].id).toBe('MK_1');
+    expect((await list()).jobs.find((j) => j.id === job.id)).toMatchObject({
+      alreadyInShop: 'Beatrice Relax Time Figure',
+    });
+
+    const again = (body: object) =>
+      http.post(`/admin/listing-jobs/drafts/${draftId}`).set(asStaff).send(body);
+    await again({}).expect(400);
+    await http
+      .post(`/admin/listing-jobs/drafts/${draftId}`)
+      .set({ Authorization: shopper.auth })
+      .send({ fullDraft: true })
+      .expect(403);
+    await again({ fullDraft: true }).expect(200);
+    await again({ fullDraft: true }).expect(409);
+    expect((await now()).beingMade).toBe(true);
+    const full = await claimNamed(w, 'listed.jpg');
+    // the choices of the upload, and nothing it did not ask for
+    expect(full.options).toMatchObject({ fullDraft: true, photoSide: 3072, clean: false });
+    expect(full.options).not.toHaveProperty('references');
+    await w.submit(full.id, draft({ sourceKey: 'listing-source-marked' })).expect(200);
+    expect(await now()).toMatchObject({
+      title: 'Murasame Kai Ni Figure (Kantai Collection)',
+      beingMade: false,
+      details: { alreadyListed: null },
+    });
+  });
+
+  it('adds to the stock of a product kept only in our database', async () => {
+    const w = await worker('Restock PC');
+    const code = '4580590123458';
+    await seed('OWN_1', 'Our Own Figure', { jan: code });
+    await pglite.query(
+      "update public.catalog_products set source = 'manual' where square_item_id = 'OWN_1'",
+    );
+    await upload(['own-stock.jpg']).expect(200);
+    const job = await claimNamed(w, 'own-stock.jpg');
+    const mark = { by: 'barcode', productIds: ['OWN_1'] };
+    const { draftId } = (
+      await w
+        .submit(job.id, draft({ sourceKey: 'listing-source-own', alreadyListed: mark }))
+        .expect(200)
+    ).body;
+    const done = await http
+      .post(`/admin/imports/${draftId}/restock`)
+      .set(asStaff)
+      .send({ productId: 'OWN_1', quantity: 1 })
+      .expect(200);
+    expect(done.body).toMatchObject({ productId: 'OWN_1', stockCount: 3 });
+    expect((await ask(w, { barcode: code }))?.products[0] ?? null).toMatchObject({ stockCount: 3 });
+  });
+});

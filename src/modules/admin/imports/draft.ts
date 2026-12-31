@@ -1,5 +1,6 @@
 import { AppError } from '../../../common/errors.js';
 import type { PhotoSide } from '../../../common/photo-side.js';
+import { parseAlreadyListed, type AlreadyListedMark } from './already-listed.js';
 import { BOX_CONDITIONS, PRODUCT_CONDITIONS } from '../../catalog/product-condition.js';
 
 /** What the sender says about a draft that is not a column of its own: kept as one JSON document, cut down to known fields and sizes. */
@@ -45,6 +46,8 @@ export interface DraftDetails {
    */
   cleanFrom: CleanFrom | null;
   generator: string | null;
+  /** The shop already lists this product, so the app stopped before making a full draft: which listings, and how it knew. */
+  alreadyListed: AlreadyListedMark | null;
   /** The photo size chosen when its photo was sent (photo-job-options.ts). Set by the shop from the job, never read from the app's draft. */
   photoSide?: PhotoSide;
 }
@@ -367,6 +370,7 @@ export function parseDraft(raw: unknown): DraftInput {
       health: parseHealth(d.health),
       cleanFrom: CLEAN_FROM.find((c) => c === d.cleanFrom) ?? null,
       generator: text(d.generator, 'generator', 60),
+      alreadyListed: parseAlreadyListed(d.alreadyListed),
     },
   };
 }

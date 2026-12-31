@@ -54,3 +54,12 @@ describe('parsePhotoOptions: the photo size', () => {
       );
   });
 });
+
+describe('parsePhotoOptions: the full draft', () => {
+  it('is there only when it was asked for', () => {
+    for (const none of [undefined, {}, { fullDraft: null }, { fullDraft: false }])
+      expect(parsePhotoOptions(none)).not.toHaveProperty('fullDraft');
+    expect(parsePhotoOptions({ fullDraft: true }).fullDraft).toBe(true);
+    expect(() => parsePhotoOptions({ fullDraft: 'yes' })).toThrow(/fullDraft must be on or off/);
+  });
+});

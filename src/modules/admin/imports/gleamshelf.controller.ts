@@ -20,6 +20,7 @@ import { RateLimit } from '../../../common/guards/rate-limit.guard.js';
 import { Access } from '../../auth/access.js';
 import type { Upload } from '../../cashier/cashier.service.js';
 import {
+  AlreadyListedDto,
   ClaimJobDto,
   JobFailDto,
   JobProgressDto,
@@ -216,6 +217,21 @@ export class GleamshelfController {
   @ApiBearerAuth()
   async claimListing(@AppToken() tokenId: string, @Body() dto: ClaimJobDto) {
     return { success: true, job: await this.listings.claim(tokenId, dto.features, dto.note) };
+  }
+
+  /**
+   * Whether the shop already lists the product in a photo, by the box's barcode or by what the box says; asked before a draft is made, so
+   * staff can add stock to the listing instead. `alreadyListed` is null when it does not, or when it cannot be told.
+   */
+  @Post('already-listed')
+  @HttpCode(200)
+  @UseGuards(GleamshelfTokenGuard)
+  @ApiBearerAuth()
+  async alreadyListed(@Body() dto: AlreadyListedDto) {
+    return {
+      success: true,
+      alreadyListed: await this.imports.alreadyListed(dto.barcode, dto.identity),
+    };
   }
 
   /** The draft and finished photo of a listing job the app holds: the draft goes into the Imports inbox. */

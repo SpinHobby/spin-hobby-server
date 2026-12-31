@@ -22,10 +22,13 @@ import { PhotoBackgroundsService } from '../products/photo-backgrounds.service.j
 import { QuickAddService } from '../products/quick-add.service.js';
 import { AdminMerchService } from '../merch/admin-merch.service.js';
 import { squareAccessToken, squareLocationId } from '../../../config/square.config.js';
+import { upcForms } from '../product-lists/upc.js';
 import { SquarePhotosService } from '../products/square-photos.service.js';
 import { checkCutout } from './photo-jobs.service.js';
 import { SeriesService } from '../series/series.service.js';
 import { isOfficialUrl, parseDraft, type DraftInput, type OfficialPhoto } from './draft.js';
+import { listingOf, MAX_LISTED, type BoxIdentity, type ListedBy } from './already-listed.js';
+import { cleanBarcode } from './barcode-findings.service.js';
 import { likelySameProducts, type ProductMatch, type ShopProduct } from './duplicates.js';
 import { reviewDraft } from './review.js';
 import { WebsitePhotosService } from '../products/website-photos.service.js';
@@ -370,6 +373,7 @@ export class ImportsService {
     // when the app sent it: a draft sent again for the same photo is a new draft to review, which the admin tells apart by this
     const details = JSON.stringify({
       ...draft.details,
+      alreadyListed: await this.checkedMark(draft.details.alreadyListed),
       photoSide,
       receivedAt: new Date().toISOString(),
     });
@@ -429,6 +433,13 @@ export class ImportsService {
     return { id: row!.id, created: true, status: 'draft' as const, keptOriginal: !!originalUrl };
   }
 
+  /** The draft's mark with only the listings the shop has: the app says which they are, and one may have gone since it asked. */
+  private async checkedMark(mark: DraftInput['details']['alreadyListed']) {
+    if (!mark) return null;
+    const known = new Set((await this.shopProducts(mark.productIds)).map((p) => p.id));
+    return { ...mark, productIds: mark.productIds.filter((id) => known.has(id)) };
+  }
+
   /** The original photo cropped to the product, stored; null when it cannot be made (a crop is a nice extra, never a reason to lose the draft). */
   private async cropped(originalUrl: string, rect: ProductRect): Promise<string | null> {
     try {
@@ -457,8 +468,10 @@ export class ImportsService {
 
   /** The drafts waiting for a person, with everything their cards show. */
   private async toReview() {
-    const rows = await this.db.many<CardRow>(
-      `select ${CARD_COLUMNS}, details - $1::text[] as details
+    const rows = await this.db.many<CardRow & { being_made: boolean }>(
+      `select ${CARD_COLUMNS}, details - $1::text[] as details,
+              exists (select 1 from public.listing_jobs j
+                       where j.source_url = original_url and j.status in ('queued', 'running')) as being_made
          from public.product_imports where status = 'draft' order by created_at desc limit 200`,
       [NOT_ON_THE_CARD],
     );
@@ -467,7 +480,15 @@ export class ImportsService {
     const categories = await this.categories();
     return rows.map((r) => ({
       ...present(r, categories),
-      matches: this.matchesFor(r.title, r.series, readAs(r.details), products),
+      // sent to the photo computer to be made again, and not back yet
+      beingMade: r.being_made,
+      matches: this.matchesFor(
+        r.title,
+        r.series,
+        readAs(r.details),
+        products,
+        (r.details as Partial<DraftInput['details']>).alreadyListed?.productIds,
+      ),
     }));
   }
 
@@ -488,8 +509,67 @@ export class ImportsService {
     }));
   }
 
-  /** Every product the shop has (hidden ones too: a hidden listing is still the same product), with what a person needs to tell them apart. */
-  async shopProducts(): Promise<ShopProduct[]> {
+  /**
+   * The listings the box in a photo already has, asked by the photo computer before it makes a draft: by its barcode, or else by what the box
+   * says (already-listed.ts, strict). Null when there is none, or it cannot be told. Hidden listings count. One sold as used, opened or damaged
+   * does not: a new box is not more stock of it.
+   */
+  async alreadyListed(
+    barcode: string | null,
+    identity: BoxIdentity | null,
+  ): Promise<{ by: ListedBy; products: ShopProduct[] } | null> {
+    const SAME_AS_NEW = `p.is_active and coalesce(m.condition, 'new') = 'new' and coalesce(m.box_condition, 'sealed') = 'sealed'`;
+    const answer = async (by: ListedBy, ids: string[]) => {
+      const products = await this.shopProducts(ids);
+      products.sort((a, b) => a.name.localeCompare(b.name));
+      return products.length ? { by, products } : null;
+    };
+    const code = cleanBarcode(barcode);
+    // the same number however it was saved
+    const forms = code ? [...upcForms(code), ...(code.length === 13 ? [`0${code}`] : [])] : null;
+    if (forms) {
+      // only the variation "add to its stock" adds to: another one's barcode is another item
+      const rows = await this.db.many<{ id: string }>(
+        `select p.square_item_id as id from public.catalog_products p
+           left join public.product_metadata m on m.square_item_id = p.square_item_id
+           left join public.catalog_variations v on v.square_variation_id = p.default_variation_id
+          where ${SAME_AS_NEW}
+            and (regexp_replace(m.jan_code, '[^0-9]', '', 'g') = any($1::text[])
+              or regexp_replace(v.upc, '[^0-9]', '', 'g') = any($1::text[]))
+          limit ${MAX_LISTED + 1}`,
+        [forms],
+      );
+      if (rows.length && rows.length <= MAX_LISTED)
+        return answer(
+          'barcode',
+          rows.map((r) => r.id),
+        );
+    }
+    if (!identity) return null;
+    // (a listing with a barcode of its own that is not the box's is another product, however alike they read)
+    const found = listingOf(
+      identity,
+      await this.db.many(
+        `select p.square_item_id as id, p.name, m.series, m.character, m.manufacturer as maker, m.product_line as line, m.product_version as version
+           from public.catalog_products p
+           left join public.product_metadata m on m.square_item_id = p.square_item_id
+           left join public.catalog_variations v on v.square_variation_id = p.default_variation_id
+          where ${SAME_AS_NEW}
+            and ($1::text[] is null
+              or coalesce(nullif(btrim(m.jan_code), ''), nullif(btrim(v.upc), '')) is null
+              or regexp_replace(m.jan_code, '[^0-9]', '', 'g') = any($1::text[])
+              or regexp_replace(v.upc, '[^0-9]', '', 'g') = any($1::text[]))`,
+        [forms],
+      ),
+    );
+    return found ? answer('identity', [found.id]) : null;
+  }
+
+  /**
+   * Every product the shop has, or those of `ids` (hidden ones too: a hidden listing is still the same product), with what a person needs to
+   * tell them apart.
+   */
+  async shopProducts(ids: string[] | null = null): Promise<ShopProduct[]> {
     const rows = await this.db.many<{
       id: string;
       name: string;
@@ -506,7 +586,8 @@ export class ImportsService {
          left join public.product_metadata m on m.square_item_id = p.square_item_id
          left join public.catalog_variations v on v.square_variation_id = p.default_variation_id
          left join public.inventory_snapshots i on i.square_variation_id = v.square_variation_id
-        where p.is_active`,
+        where p.is_active and ($1::text[] is null or p.square_item_id = any($1::text[]))`,
+      [ids],
     );
     return rows.map((r) => ({
       id: r.id,
@@ -519,14 +600,20 @@ export class ImportsService {
     }));
   }
 
-  /** The shop's products a draft most likely is, by its title, its series and what the web lookup read it as. */
+  /** The shop's products a draft most likely is: the listings it is marked with first, then by its title, its series and what the web lookup read it as. */
   matchesFor(
     title: string,
     series: string | null,
     read: string | null,
     products: ShopProduct[],
+    listedIds: string[] = [],
   ): ProductMatch[] {
-    return likelySameProducts({ title, series, read }, products);
+    const listed = listedIds
+      .map((id) => products.find((p) => p.id === id))
+      .filter((p): p is ShopProduct => !!p)
+      .map((p) => ({ ...p, score: 1 }));
+    const likely = likelySameProducts({ title, series, read }, products);
+    return [...listed, ...likely.filter((m) => !listedIds.includes(m.id))].slice(0, MAX_LISTED);
   }
 
   /**
