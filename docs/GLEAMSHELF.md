@@ -71,7 +71,8 @@ in Square is not on the website, and products kept in our own database are only 
 
 The Photos, Descriptions and Make drafts from photos screens do not ask for their lists on a timer: they wait at `GET /admin/job-news?kind=photos|descriptions|listings&since=<version>` (staff;
 answered when a job changes, or after 200 s) and load the list again only then. A finished or failed job is told at once; with `quiet=<seconds>` progress and
-staff's own changes are held back that long. The versions are in the server's memory (`src/modules/admin/job-news`) and move with the requests that change a
+staff's own changes are held back that long. A screen that shows only which photo computers are connected asks `GET /admin/listing-jobs/workers`
+(staff; `{ workers }`, the same as in `GET /admin/listing-jobs`, without the jobs). The versions are in the server's memory (`src/modules/admin/job-news`) and move with the requests that change a
 job; claims are not counted, because the photo computer claims even when there is no work.
 
 Tables: `photo_batches`, `photo_jobs` (migration `20261013130000_photo_jobs.sql`). A photo is in the queue once (a partial unique index). Nothing is applied automatically.
