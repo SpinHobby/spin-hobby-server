@@ -16,7 +16,7 @@ import {
 } from '../categories/category-paths.js';
 import { AdminLog } from '../admin-log.service.js';
 import type { QuickAddDto } from '../products/dto/quick-add.dto.js';
-import { cropToProduct } from '../products/compose-photo.js';
+import { cropToProduct, receivedCrop } from '../products/compose-photo.js';
 import { downloadPhoto } from '../products/download-photo.js';
 import { PhotoBackgroundsService } from '../products/photo-backgrounds.service.js';
 import { QuickAddService } from '../products/quick-add.service.js';
@@ -337,6 +337,8 @@ export class ImportsService {
       productRect?: ProductRect | null;
       /** The size chosen with the photo, given (undefined for none) when the draft comes from a listing job; left out when it does not. */
       photoSide?: PhotoSide;
+      /** The original cropped to the product, when the app made it: the server makes it otherwise. */
+      cropped?: { buffer: Buffer; mimetype: string } | null;
     } = {},
     clean: { buffer: Buffer; mimetype: string } | null = null,
   ): Promise<{ id: string; created: boolean; status: ImportStatus; keptOriginal: boolean }> {
@@ -346,6 +348,7 @@ export class ImportsService {
     await checkCutout(cutout);
     if (clean && !IMAGE_TYPES[clean.mimetype])
       throw new AppError('The clean photo must be a WebP, JPEG or PNG image.');
+    const crop = source.cropped ? await receivedCrop(source.cropped) : null;
     const existing = await this.db.one<ImportRow>(
       'select * from public.product_imports where source_key = $1',
       [draft.sourceKey],
@@ -361,8 +364,9 @@ export class ImportsService {
       : null;
     // the photo as taken, and that photo cropped to the product (no AI): offered next to the photo computer's own, for a person to choose
     const originalUrl = source.originalUrl ?? null;
-    const croppedUrl =
-      originalUrl && source.productRect
+    const croppedUrl = crop
+      ? (await this.storage.uploadImage(crop, 'image/jpeg', 'imports')).url
+      : originalUrl && source.productRect
         ? await this.cropped(originalUrl, source.productRect)
         : null;
     // a listing job says which size was chosen, or that none was; a draft sent again without a job says neither, so its size stays

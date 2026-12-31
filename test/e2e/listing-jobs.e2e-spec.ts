@@ -444,6 +444,24 @@ describe('why photos wait', () => {
   });
 });
 
+describe('which photo computers are connected', () => {
+  it('can be asked without the jobs, for staff only, and says the same as the list', async () => {
+    const w = await worker('Asked PC');
+    await w.claim(['photo', 'listing', 'clean'], 'resting');
+    await http.get('/admin/listing-jobs/workers').expect(401);
+    await http.get('/admin/listing-jobs/workers').set({ Authorization: shopper.auth }).expect(403);
+    const { body } = await http.get('/admin/listing-jobs/workers').set(asStaff).expect(200);
+    expect(Object.keys(body).sort()).toEqual(['success', 'workers']);
+    expect(body.workers.find((x: { label: string }) => x.label === 'Asked PC')).toMatchObject({
+      online: true,
+      canCreateListings: true,
+      canCleanPhotos: true,
+      note: 'resting',
+    });
+    expect(body.workers).toEqual((await list()).workers);
+  });
+});
+
 describe('Try search now', () => {
   const SEARCH_NOTE = 'web search is not answering, so it cannot look products up';
 

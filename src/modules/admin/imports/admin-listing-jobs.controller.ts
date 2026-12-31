@@ -66,6 +66,12 @@ export class AdminListingJobsController {
     return { success: true, ...(await this.jobs.list()) };
   }
 
+  /** The photo computers alone, as in the list: for a screen that shows which are connected and none of the jobs. */
+  @Get('workers')
+  async workers() {
+    return { success: true, workers: await this.jobs.workers() };
+  }
+
   /**
    * "Try search now": asks the photo computers resting because web search stopped answering to test it at once. A waiting photo computer is
    * woken (WakesWorker) so it asks within seconds; `asked` is how many photo computers were asked. If search is still down, they say so again.

@@ -23,6 +23,10 @@ describe('refund email', () => {
     expect(html).toContain('refunded <strong>$10.00</strong>');
     expect(html).not.toContain('cancelled');
   });
+
+  it('writes an amount of a thousand dollars or more with a comma', () => {
+    expect(email.refundedHtml(42, 123_450, 'full')).toContain('<strong>$1,234.50</strong>');
+  });
 });
 
 describe('what an opted-in email says about itself', () => {

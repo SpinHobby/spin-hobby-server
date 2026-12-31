@@ -55,6 +55,9 @@ describe('the away answer', () => {
     expect(awayAnswer(matchProducts('chiikawa plushies', SHOP))).toBe(
       'Here is what I found: Chiikawa Plush ($29, only 2 left). The talking assistant is away right now, so for anything else, message the shop.',
     );
+    expect(awayAnswer([p('Life Size Rem', { priceCents: 123_450 })])).toContain(
+      'Life Size Rem ($1,234.50, in stock)',
+    );
     expect(awayAnswer([])).toMatch(
       /^I couldn't find that in the shop\. The talking assistant is away/,
     );

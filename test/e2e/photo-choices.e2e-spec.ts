@@ -79,11 +79,11 @@ async function worker() {
   return { Authorization: `Bearer ${token}` };
 }
 
-/** Uploads a photo in the admin, lets the photo computer finish it, and returns the draft. */
-async function draftFromUpload(
-  name: string,
-  productRect: unknown = { x: 0.375, y: 1 / 6, width: 0.25, height: 2 / 3 },
-) {
+const BOX = { x: 0.375, y: 1 / 6, width: 0.25, height: 2 / 3 };
+type SentFile = { bytes: Buffer; type?: string };
+
+/** Uploads a photo in the admin, lets the photo computer take it, and returns how it answers. */
+async function takeUpload(name: string) {
   const as = await worker();
   await http
     .post('/admin/listing-jobs')
@@ -115,14 +115,27 @@ async function draftFromUpload(
     lookup: null,
     generator: 'gleamshelf 0.2.0',
   };
-  const r = await http
-    .post(`/gleamshelf/listing-jobs/${job.id}/result`)
-    .set(as)
-    .field('draft', JSON.stringify(draft))
-    .field('details', JSON.stringify({ flags: [], seconds: 9, productRect }))
-    .attach('photo', await studio(), { filename: 'p.jpg', contentType: 'image/jpeg' })
-    .attach('cutout', await cutout(), { filename: 'c.png', contentType: 'image/png' })
-    .expect(200);
+  return async (productRect: unknown, cropped?: SentFile) => {
+    const r = http
+      .post(`/gleamshelf/listing-jobs/${job.id}/result`)
+      .set(as)
+      .field('draft', JSON.stringify(draft))
+      .field('details', JSON.stringify({ flags: [], seconds: 9, productRect }))
+      .attach('photo', await studio(), { filename: 'p.jpg', contentType: 'image/jpeg' })
+      .attach('cutout', await cutout(), { filename: 'c.png', contentType: 'image/png' });
+    if (cropped)
+      r.attach('cropped', cropped.bytes, {
+        filename: 'crop.jpg',
+        contentType: cropped.type ?? 'image/jpeg',
+      });
+    return await r;
+  };
+}
+
+/** Uploads a photo in the admin, lets the photo computer finish it, and returns the draft. */
+async function draftFromUpload(name: string, productRect: unknown = BOX, cropped?: SentFile) {
+  const r = await (await takeUpload(name))(productRect, cropped);
+  expect(r.status).toBe(200);
   return (await http.get(`/admin/imports/${r.body.draftId}`).set(asStaff).expect(200)).body
     .draft as {
     id: string;
@@ -147,6 +160,73 @@ describe('the photos a draft offers', () => {
   it('offers no crop when the photo computer did not say where the product is', async () => {
     const d = await draftFromUpload('choices-2.jpg', null);
     expect(d.photos.map((p) => p.key)).toEqual(['studio', 'background', 'original']);
+  });
+});
+
+describe('the photo cropped by the photo computer', () => {
+  const crop = (width = 216, height = 432) =>
+    sharp({ create: { width, height, channels: 3, background: { r: 40, g: 60, b: 200 } } }).jpeg();
+  const urlOf = (d: { photos: { key: string; url: string }[] }, key: string) =>
+    d.photos.find((p) => p.key === key)!.url;
+
+  it('is kept byte for byte, and the server neither reads the photo as taken nor makes a crop', async () => {
+    const bytes = await crop().toBuffer();
+    const reads = storage.calls.length;
+    const d = await draftFromUpload('sent-crop-1.jpg', BOX, { bytes });
+    expect(d.photos.map((p) => p.key)).toEqual(['studio', 'background', 'cropped', 'original']);
+    expect(urlOf(d, 'cropped')).toContain('/imports/');
+    expect(read(urlOf(d, 'cropped')).equals(bytes)).toBe(true);
+    const readBack = storage.calls.slice(reads).filter((c) => c.url.includes('/object/public/'));
+    expect(readBack).toEqual([]);
+  });
+
+  it('is kept when the photo computer did not say where the product is', async () => {
+    const bytes = await crop().toBuffer();
+    const d = await draftFromUpload('sent-crop-2.jpg', null, { bytes });
+    expect(read(urlOf(d, 'cropped')).equals(bytes)).toBe(true);
+  });
+
+  it('never carries the place a photo was taken, and is turned upright', async () => {
+    const bytes = await crop(432, 216)
+      .withExif({ IFD3: { GPSLatitudeRef: 'N', GPSLatitude: '51/1 2/1 0/1' } })
+      .withMetadata({ orientation: 6 })
+      .toBuffer();
+    expect((await sharp(bytes).metadata()).exif).toBeDefined();
+    const d = await draftFromUpload('sent-crop-3.jpg', BOX, { bytes });
+    const kept = await sharp(read(urlOf(d, 'cropped'))).metadata();
+    expect([kept.format, kept.width, kept.height]).toEqual(['jpeg', 216, 432]);
+    expect([kept.exif, kept.xmp, kept.iptc, kept.orientation]).toEqual(Array(4).fill(undefined));
+  });
+
+  it('is refused when it is not a usable JPEG, storing nothing and keeping the job', async () => {
+    const send = await takeUpload('sent-crop-4.jpg');
+    const jpeg = await crop().toBuffer();
+    const before = stored.size;
+    const refused: [SentFile, number, RegExp][] = [
+      [{ bytes: jpeg, type: 'image/heic' }, 400, /must be a JPEG/],
+      [{ bytes: await crop().png().toBuffer() }, 400, /must be a JPEG/],
+      [{ bytes: Buffer.from('not a photo') }, 400, /must be a JPEG/],
+      [{ bytes: Buffer.alloc(0) }, 400, /must be a JPEG/],
+      [{ bytes: await crop(300, 15).toBuffer() }, 400, /at least 16 pixels/],
+      [{ bytes: Buffer.alloc(6 * 1024 * 1024 + 1, jpeg) }, 413, /large/i],
+    ];
+    for (const [file, status, error] of refused) {
+      const r = await send(BOX, file);
+      expect([r.status, r.body.error]).toEqual([status, expect.stringMatching(error)]);
+    }
+    expect(stored.size).toBe(before);
+    expect((await send(BOX, { bytes: jpeg })).status).toBe(200);
+  });
+
+  it('is taken with a listing only: the other routes refuse it as before', async () => {
+    const r = await http
+      .post('/gleamshelf/imports')
+      .set(await worker())
+      .field('draft', '{}')
+      .attach('photo', await studio(), { filename: 'p.jpg', contentType: 'image/jpeg' })
+      .attach('cropped', await studio(), { filename: 'c.jpg', contentType: 'image/jpeg' });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('Unexpected file field - cropped');
   });
 });
 
@@ -240,6 +320,9 @@ describe('choosing which photos go where', () => {
 
   it('makes the eBay copy only when no other photo is being worked on', async () => {
     const d = await draftFromUpload('choices-queue.jpg');
+    // a photo that is not finished yet (a PNG): a finished JPEG goes to eBay as it is, and has nothing to wait for
+    const { url } = d.photos.find((p) => p.key === 'studio')!;
+    stored.set(url.split('/public/product-images/')[1], await sharp(read(url)).png().toBuffer());
     vi.spyOn(quickAdd, 'add').mockImplementation(async (_a, dto) => ({
       id: 'SQ_QUEUE',
       name: dto.name,
@@ -271,6 +354,34 @@ describe('choosing which photos go where', () => {
     }
     await Promise.all([working, added]);
     expect(copies()).toBe(before + 1);
+  });
+
+  it('gives eBay a finished photo as it is, byte for byte', async () => {
+    const d = await draftFromUpload('choices-finished.jpg');
+    vi.spyOn(quickAdd, 'add').mockImplementation(async (_a, dto) => ({
+      id: 'SQ_FINISHED',
+      name: dto.name,
+      photos: dto.imageUrls.length,
+    }));
+    vi.spyOn(photos, 'list').mockResolvedValue({ shown: [], hidden: [] });
+    const finished = read(d.photos.find((p) => p.key === 'studio')!.url);
+    await http
+      .post(`/admin/imports/${d.id}/add`)
+      .set(asStaff)
+      .send({
+        name: 'Finished',
+        priceCents: 4000,
+        stockCount: 1,
+        hidden: true,
+        photos: [{ key: 'studio', square: true, ebay: true }],
+      })
+      .expect(200);
+    const [copy] = (
+      await pglite.query<{ image_url: string }>(
+        "select image_url from public.channel_photos where square_item_id = 'SQ_FINISHED'",
+      )
+    ).rows;
+    expect(read(copy.image_url).equals(finished)).toBe(true);
   });
 
   it('refuses a photo the draft does not have, and a choice of nothing', async () => {

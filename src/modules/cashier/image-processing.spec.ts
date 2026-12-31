@@ -258,6 +258,56 @@ describe('photos that are already finished reach Square as they are', () => {
   });
 });
 
+describe("eBay's copy of a photo", () => {
+  const corner = async (photo: Buffer) => [
+    ...(await sharp(photo).extract({ left: 0, top: 0, width: 1, height: 1 }).raw().toBuffer()),
+  ];
+
+  it('is a finished JPEG as it is, byte for byte', async () => {
+    const jpeg = await tallPhoto(1500, 2000);
+    expect(await ebayCopy(jpeg)).toBe(jpeg);
+  });
+
+  it('is made again, on white, for a PNG, see-through or not', async () => {
+    const clear = await sharp({
+      create: { width: 40, height: 60, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+    })
+      .png()
+      .toBuffer();
+    const opaque = await sharp(await tallPhoto(600, 800))
+      .png()
+      .toBuffer();
+    for (const png of [clear, opaque])
+      expect((await sharp(await ebayCopy(png)).metadata()).format).toBe('jpeg');
+    expect(await corner(await ebayCopy(clear))).toEqual([255, 255, 255]);
+  });
+
+  it('is turned upright', async () => {
+    const lying = await sharp(await tallPhoto(800, 600))
+      .withMetadata({ orientation: 6 })
+      .toBuffer();
+    const { width, height, orientation } = await sharp(await ebayCopy(lying)).metadata();
+    expect([width, height, orientation]).toEqual([600, 800, undefined]);
+  });
+
+  it('never carries the place a photo was taken', async () => {
+    const withPlace = await sharp(await tallPhoto(600, 800))
+      .withExif({ IFD3: { GPSLatitudeRef: 'N', GPSLatitude: '51/1 2/1 0/1' } })
+      .toBuffer();
+    expect((await sharp(withPlace).metadata()).exif).toBeDefined();
+    const copy = await ebayCopy(withPlace);
+    expect(copy).not.toEqual(withPlace);
+    expect((await sharp(copy).metadata()).exif).toBeUndefined();
+  });
+
+  it('is made again, at its full size, for a photo bigger than any the shop keeps', async () => {
+    const big = await tallPhoto(200, 5000);
+    const copy = await ebayCopy(big);
+    expect(copy).not.toEqual(big);
+    expect((await sharp(copy).metadata()).height).toBe(5000);
+  });
+});
+
 describe('photoForAi', () => {
   const size = async (photo: Buffer) => {
     const { width, height } = await sharp(photo).metadata();
@@ -295,7 +345,10 @@ describe('the photo queue', () => {
     ['the copy for the AI', (photo: Buffer) => photoForAi({ buffer: photo, mimetype: '' })],
     ['the copy for eBay', ebayCopy],
   ])('%s waits for the photo being worked on', async (_name, make) => {
-    const photo = await tallPhoto(1500, 2000);
+    // a PNG: a finished JPEG goes to eBay as it is, without waiting
+    const photo = await sharp(await tallPhoto(1500, 2000))
+      .png()
+      .toBuffer();
     const order: string[] = [];
     let finish = () => {};
     const working = oneAtATime(() => new Promise<void>((done) => (finish = done))).then(() =>
