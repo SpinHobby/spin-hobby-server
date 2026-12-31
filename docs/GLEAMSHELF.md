@@ -21,6 +21,16 @@ shop's own computer. This is how its drafts reach the admin. Nothing it sends is
 a product the same way a hand-typed one does: Square item, series, storefront details, and undone again if any step fails. The draft stays a draft when
 the add fails. The form keeps the product off the website by default.
 
+The app's **condition** and **box condition** (`condition`, `boxCondition`: what a person chose there) come with the draft as the shop's own values where they
+mean the same (New: `new`, Used: `used`, Damaged: `damaged`, No box: `no_box`; the shop's values are taken as they are). A word the shop has no value for (Opened
+for the item; Good and Minor wear for the box) is kept as that word: the card shows it beside an empty choice, and staff choose. Anything else is dropped. They
+are only a start for the card's two fields: a product gets what the add sends.
+
+**Photo size.** Staff can choose a size for the photos they send in "Make drafts from photos": `photoSide` (2048, 3072 or 4096, the longest side) in the upload's
+`options`. The photo computer is handed it in the job's `options` (`POST /gleamshelf/listing-jobs/claim`), it stays on the draft (`details.photoSide`, set from the
+job, never from the app's draft; a draft the app sends again without a job keeps the size it had), and adding the draft keeps the product's photos in Square at
+that size instead of the shop's setting. Left out, the job has no `photoSide` and the shop's setting holds. A photo is never enlarged to reach a size when it is sent to Square, and the upload limits stay as they are.
+
 The draft's **alt text** (`altText`, what the photo shows in words, made by the app from the title and series; `details.altText`, at most 125 characters, one
 line of plain text, never HTML) can be changed on the draft's card. Adding the product saves it on its first website photo (`product_images.alt_text`), and
 the storefront gets it as `alts` (by photo address). It is the shop's own: it is not sent to Square, and the Square sync, a reorder and a photo redone in
@@ -35,7 +45,7 @@ hidden, and when a photo of a product kept only in our database is edited (`phot
 | `POST /gleamshelf/pair` | anyone (10 a minute per address, 20 wrong codes in 10 minutes in all) | trades a code for the app's token |
 | `GET /gleamshelf/ping`, `GET /gleamshelf/config` | the app's token | still connected? the category and series lists |
 | `POST /gleamshelf/imports` | the app's token | a draft (JSON in the `draft` field) with its photo (the `photo` file, up to 6 MB) and, optionally, its cut-out (the `cutout` file: a PNG or WebP with a transparent background) |
-| `GET /admin/imports?status=draft\|added\|rejected` | staff | the list, the counts and the category names |
+| `GET /admin/imports?status=draft\|added\|rejected` | staff | the list and the counts. Drafts to review come with what their cards show (not `highlights`, `unverifiedNumbers`, `character`, `version` and `generator`: `GET /admin/imports/:id` has everything); added and rejected ones only with their title, date, product and reason |
 | `GET /admin/imports/:id`, `POST …/:id/add`, `POST …/:id/reject` | staff | look, add, reject |
 | `POST /admin/imports/pairing`, `GET /admin/imports/connections`, `DELETE …/connections/:id` | owner | connect and disconnect apps |
 
@@ -59,7 +69,7 @@ Gleamshelf is also a photo computer: a gaming PC left on overnight that improves
 photo, never drawn. Turned-down photos (also when the old one was brought back) and drawn ones are listed apart and not ticked. Photos with a cut-out and a background of their own, products whose first photo
 in Square is not on the website, and products kept in our own database are only named, with where to change them.
 
-The Photos and Descriptions screens do not ask for their lists on a timer: they wait at `GET /admin/job-news?kind=photos|descriptions&since=<version>` (staff;
+The Photos, Descriptions and Make drafts from photos screens do not ask for their lists on a timer: they wait at `GET /admin/job-news?kind=photos|descriptions|listings&since=<version>` (staff;
 answered when a job changes, or after 200 s) and load the list again only then. A finished or failed job is told at once; with `quiet=<seconds>` progress and
 staff's own changes are held back that long. The versions are in the server's memory (`src/modules/admin/job-news`) and move with the requests that change a
 job; claims are not counted, because the photo computer claims even when there is no work.

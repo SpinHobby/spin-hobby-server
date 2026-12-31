@@ -10,7 +10,7 @@ const jobKind = (value: unknown): JobKind => {
 
 /** `GET /admin/job-news` options. */
 export class JobNewsQuery {
-  /** Whose news: `photos` or `descriptions`. */
+  /** Whose news: `photos`, `descriptions` or `listings`. */
   @Rule(jobKind)
   kind!: JobKind;
 

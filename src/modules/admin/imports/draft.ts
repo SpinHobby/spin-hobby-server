@@ -1,4 +1,6 @@
 import { AppError } from '../../../common/errors.js';
+import type { PhotoSide } from '../../../common/photo-side.js';
+import { BOX_CONDITIONS, PRODUCT_CONDITIONS } from '../../catalog/product-condition.js';
 
 /** What the sender says about a draft that is not a column of its own: kept as one JSON document, cut down to known fields and sizes. */
 export interface DraftDetails {
@@ -23,6 +25,12 @@ export interface DraftDetails {
   /** The character's name alone ("Rem") and the version on the box ("Flower Dress"), when the app could tell them (Gleamshelf apps from late November 2026). */
   character?: string | null;
   version?: string | null;
+  /**
+   * The item's condition and its box's, as a person said them in the app: the shop's own value (`new`, `no_box`), or the app's word when the
+   * shop has none that means the same ("Minor wear"), for staff to choose from. Never put on a product without a person.
+   */
+  condition?: string | null;
+  boxCondition?: string | null;
   /** The main photo in words, for screen readers and search engines: plain text on one line, checked by a person before the product is added. */
   altText?: string | null;
   /** How sure the app's cut-out is (0-1, with its reasons), and the share of the product still as photographed (0-1). */
@@ -37,6 +45,8 @@ export interface DraftDetails {
    */
   cleanFrom: CleanFrom | null;
   generator: string | null;
+  /** The photo size chosen when its photo was sent (photo-job-options.ts). Set by the shop from the job, never read from the app's draft. */
+  photoSide?: PhotoSide;
 }
 
 export const CLEAN_FROM = ['redraw', 'maker', 'shop', 'own', 'base'] as const;
@@ -164,6 +174,30 @@ export const cleanAltText = (value: unknown): string | null => {
     .replace(/[\p{Cc}\s]+/gu, ' ')
     .trim();
   return [...line].slice(0, ALT_TEXT_MAX).join('').trim() || null;
+};
+
+/** The app's words the shop has a value for, and (null) those it has not: which of the shop's values they mean is for a person to say. */
+const CONDITION_WORDS = { New: 'new', Used: 'used', Opened: null } as const;
+const BOX_CONDITION_WORDS = {
+  Damaged: 'damaged',
+  'Damaged box': 'damaged',
+  'No box': 'no_box',
+  Good: null,
+  'Minor wear': null,
+} as const;
+
+/** A condition as the app sent it: the shop's value, the app's own word when the shop has none for it, or null for anything else. */
+const conditionFrom = (
+  value: unknown,
+  values: readonly string[],
+  words: Readonly<Record<string, string | null>>,
+): string | null => {
+  if (typeof value !== 'string') return null;
+  const said = value.trim().toLowerCase();
+  const own = values.find((v) => v === said);
+  if (own) return own;
+  const word = Object.keys(words).find((w) => w.toLowerCase() === said);
+  return word ? (words[word] ?? word) : null;
 };
 
 const list = (value: unknown, field: string, count: number, max: number): string[] => {
@@ -326,6 +360,8 @@ export function parseDraft(raw: unknown): DraftInput {
       productType: text(d.productType, 'product type', 60),
       character: text(d.character, 'character', 120),
       version: text(d.version, 'version', 80),
+      condition: conditionFrom(d.condition, PRODUCT_CONDITIONS, CONDITION_WORDS),
+      boxCondition: conditionFrom(d.boxCondition, BOX_CONDITIONS, BOX_CONDITION_WORDS),
       altText: cleanAltText(d.altText),
       quality: parseQuality(d.quality),
       health: parseHealth(d.health),
