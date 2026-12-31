@@ -102,6 +102,30 @@ see-through pixels is refused, so a white photo is never taken for one.
 
 Tables: `photo_backgrounds`, `product_cutouts`, and `cutout_url` on `photo_jobs` and `product_imports` (migration `20261016120000_photo_backgrounds.sql`).
 
+## The photo cropped to the product (`cropped`, optional)
+
+A draft made from an uploaded photo offers that photo as taken and cropped to the product. The photo computer holds the photo already, so it can
+make the crop itself and send it with `POST /gleamshelf/listing-jobs/:id/result` (multipart, next to `draft`, `details`, `photo`, `cutout` and
+`clean`). The server then keeps that file (`product_imports.cropped_url`, under `imports/` like its own) and does not make one.
+
+- **Field:** a file named `cropped`, at most one, content type `image/jpeg`. Only this route takes it: `/gleamshelf/imports` and
+  `/gleamshelf/jobs/:id/result` refuse it (`400`, "Unexpected file field - cropped").
+- **Size:** up to 6 MB, at least 16 pixels a side. Keep it under 5 MB and at most 4096 pixels on the long side: a bigger one is accepted, but
+  the server has to unpack it and save it again, which is the work this avoids.
+- **The crop:** of the job's own photo (`sourceUrl`), turned upright first (its EXIF orientation), to `details.productRect` with **4% of the
+  product's own width added left and right and 4% of its height added above and below**, stopping at the photo's edges. In pixels, with `W` and
+  `H` the upright photo's size: left `floor((x - 0.04 * width) * W)`, right `ceil((x + 1.04 * width) * W)`, top and bottom the same with `y`,
+  `height` and `H`. Nothing repainted, enlarged or straightened. The server saves its own at JPEG quality 92 (`cropToProduct` in
+  `compose-photo.ts`). It does not check the crop against `productRect`; send `productRect` as before.
+- **In the file:** sRGB, and the picture only: no EXIF, XMP, IPTC or comment. A JPEG that carries any of these is saved again without them, so
+  the place a photo was taken never gets through.
+- **Refused** with `400`, nothing stored and the job still held: another content type, a file that is not a JPEG whatever it is called, one that
+  cannot be read, or one under 16 pixels a side. A file over 6 MB is refused too (`413`). When the crop cannot be made or would be too small, leave the field out.
+- **Left out:** exactly as before. The server makes the crop from `productRect`, and there is none without a `productRect`.
+- **An API from before this field** refuses the whole result (`400`, `error` "Unexpected file field - cropped"; older versions of the upload
+  library said "Unexpected field"): send it again without `cropped`, before leaving out `clean` or `cutout`. The job is still held. Look for
+  both wordings (`/unexpected (file )?field/i`).
+
 ## Descriptions for products already in the shop
 
 Most products came from Square with no description. The photo computer can write them, for free, on the shop's own computer.
