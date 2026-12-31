@@ -74,7 +74,8 @@ The Photos, Descriptions and Make drafts from photos screens do not ask for thei
 answered when a job changes, or after 200 s) and load the list again only then. A finished or failed job is told at once; with `quiet=<seconds>` progress and
 staff's own changes are held back that long. A screen that shows only which photo computers are connected asks `GET /admin/listing-jobs/workers`
 (staff; `{ workers }`, the same as in `GET /admin/listing-jobs`, without the jobs). The versions are in the server's memory (`src/modules/admin/job-news`) and move with the requests that change a
-job; claims are not counted, because the photo computer claims even when there is no work.
+job; claims are not counted, because the photo computer claims even when there is no work. The exception is a claim that gives up on a draft
+job whose photo computer vanished three times: that failure is told at once, here and to open Imports pages (`GET /admin/imports/changes`).
 
 Tables: `photo_batches`, `photo_jobs` (migration `20261013130000_photo_jobs.sql`). A photo is in the queue once (a partial unique index). Nothing is applied automatically.
 
@@ -105,10 +106,15 @@ downloads the photo, and stops there when the answer is yes. **This section is t
   leading 0). Two or three products with the same barcode are all named, for a person to choose; more than three count as none.
 - **By identity**: exactly one listing with the same character, line and version. Every word of the listing's name must be on the box and every
   word of the box's title in the listing, so another version, another line or a second character is never a match. A symbol such as + or ★ counts
-  like a word. A box whose version was not read (`version` null, or only words like "figure") never matches by identity, even a listing that names
-  no version: the version may be printed where it was missed. The photo computer does not ask by identity then. Nor is a listing whose own
-  barcode differs from the box's a match.
+  like a word. A box whose version was not read (`version` null, only words like "figure", or only the name of a series or a maker) never
+  matches by identity, even a listing that names no version: the version may be printed where it was missed. The names are the box's and the
+  listing's own, what the listing's title has in brackets, every series (with its other spellings) and maker the shop has, and the common prize
+  makers in English and Japanese. The photo computer does not ask by identity when it read none. Nor is a listing whose own barcode differs from the box's a match.
   The rules are in `src/modules/admin/imports/already-listed.ts`: **a miss is better than a false match**.
+- **Known limit:** a version read only in part can still match. A box that prints "Snow Special Color" but was read as "Snow" matches the
+  listing whose version is "Snow", when nothing else read off the box says more. That is why the card shows the photo beside the listing, and
+  staff compare them before adding stock. So can a "version" that is really a series or a maker the shop has nowhere but in that listing's title,
+  outside brackets, or that writes one in a way the shop does not know.
 - Hidden products count. Archived ones do not, nor ones sold as used, opened or damaged.
 - Any error, and a 404 from an API from before this, means "carry on as always" to the photo computer.
 

@@ -110,6 +110,65 @@ const JAPANESE = /[\u3040-\u30ff\u3400-\u9fff]/u;
 const disagree = (a: string | null, b: string | null) =>
   !!a && !!b && JAPANESE.test(a) === JAPANESE.test(b) && !sameName(a, b);
 
+/** What a title says in brackets, where shops name the series: "Rem Luminasta Figure (Re:Zero)". */
+const inBrackets = (name: string) =>
+  [...name.normalize('NFKC').matchAll(/\(([^()]*)\)|\[([^[\]]*)\]|【([^【】]*)】/g)].map(
+    (m) => m[1] ?? m[2] ?? m[3],
+  );
+
+/** The makers of most prize figures, in both scripts: a listing often names one only in its title. */
+const COMMON_MAKERS = [
+  'SEGA',
+  'セガ',
+  'Taito',
+  'タイトー',
+  'Banpresto',
+  'バンプレスト',
+  'FuRyu',
+  'フリュー',
+  'Good Smile',
+  'Good Smile Company',
+  'グッドスマイル',
+  'グッドスマイルカンパニー',
+  'Bandai',
+  'バンダイ',
+  'Bandai Spirits',
+  'バンダイスピリッツ',
+];
+
+/** A name in one piece, however it is spaced or punctuated. */
+const joined = (of: Set<string>) => [...of].join('').replace(/[^\p{L}\p{N}]+/gu, '');
+
+/**
+ * The names of series and makers the shop knows, as `joined` writes them. Each also without its subtitle, as a box may print it: "Re:Zero" of
+ * "Re:ZERO -Starting Life in Another World-".
+ */
+const knownNames = (names: string[]): Set<string> =>
+  new Set(
+    [...COMMON_MAKERS, ...names]
+      .flatMap((n) => [n, n.split(/\s[-–—~〜～]|[:：]\s/)[0]])
+      .map((n) => joined(words(n)))
+      .filter(Boolean),
+  );
+
+/** Whether the words are one known name, or two one after the other ("SEGA Re:Zero"). */
+function isKnownName(version: Set<string>, known: Set<string>): boolean {
+  const said = joined(version);
+  if (known.has(said)) return true;
+  return [...said].some((_c, i) => known.has(said.slice(0, i)) && known.has(said.slice(i)));
+}
+
+/** Whether the words read as a version only say one of these names again, so no version was read. */
+function repeats(version: Set<string>, names: (string | null)[]): boolean {
+  if (within(version, words(...names))) return true;
+  // the same name spaced or punctuated in another way, or, as Japanese is not split into words, a part of it
+  const said = [...version].join('');
+  return names.some((n) => {
+    const name = flat(n).replace(/[^\p{L}\p{N}]+/gu, '');
+    return name === said || (JAPANESE.test(said) && name.includes(said));
+  });
+}
+
 /** The same character and the same line, whatever the version. */
 function sameCharacterAndLine(box: BoxIdentity, product: ListedProduct): boolean {
   const name = words(product.name);
@@ -126,31 +185,58 @@ function sameCharacterAndLine(box: BoxIdentity, product: ListedProduct): boolean
 
 /**
  * Whether the box is this product and no other version of it: every word that could tell the two apart is on both sides. A box whose version
- * was not read is never one: the version may be printed where it was missed, so even a listing that names none may be another product.
+ * was not read is never one: the version may be printed where it was missed, so even a listing that names none may be another product. A
+ * "version" that only says a series or a maker is one that was not read: this box's or listing's, or any other in `names`, as the box's own may
+ * be read in the other script or not at all, and the listing's not filled in.
  */
-export function sameListing(box: BoxIdentity, product: ListedProduct): boolean {
+export function sameListing(
+  box: BoxIdentity,
+  product: ListedProduct,
+  names: string[] = [],
+): boolean {
+  return fits(box, product, knownNames(names));
+}
+
+function fits(box: BoxIdentity, product: ListedProduct, known: Set<string>): boolean {
   if (!sameCharacterAndLine(box, product)) return false;
   if (disagree(box.series, product.series) || disagree(box.maker, product.maker)) return false;
   const name = words(product.name);
   const who = words(box.character, box.characterEnglish, product.character, box.line, product.line);
   const version = without(words(box.version), who);
-  if (!version.size) return false;
+  const series = [box.series, product.series];
+  // the listing's series is only in its title, and the box says none, or says it in the other script: what is in brackets may be it
+  if (!product.series)
+    series.push(
+      ...inBrackets(product.name).filter(
+        (n) => !box.series || JAPANESE.test(box.series) !== JAPANESE.test(n),
+      ),
+    );
+  if (!version.size || repeats(version, [...series, box.maker, product.maker])) return false;
+  if (isKnownName(version, known) || isKnownName(words(box.version), known)) return false;
   const theirs = without(words(product.version), who);
   if (product.version ? !equal(version, theirs) : !within(version, name)) return false;
   const context = words(box.series, product.series, box.maker, product.maker);
   // a word of the listing's name the box does not have: another version, another character beside this one, another kind of item
   if (!within(name, words(...IDENTITY_FIELDS.map((k) => box[k]), ...context, ...who))) return false;
   // a word of the box's title the listing does not have
-  const known = new Set([...name, ...who, ...context, ...theirs]);
+  const listed = new Set([...name, ...who, ...context, ...theirs]);
   const said = [box.character, box.line, box.series, box.maker].map(flat);
   return [...words(box.title)].every(
     // Japanese is not split into words: a run of it counts as known when one of the box's own fields has it
-    (w) => known.has(w) || (JAPANESE.test(w) && said.some((s) => s.includes(w))),
+    (w) => listed.has(w) || (JAPANESE.test(w) && said.some((s) => s.includes(w))),
   );
 }
 
-/** The one listing the box is, or null: two that fit do not tell which it is. */
-export function listingOf(box: BoxIdentity, products: ListedProduct[]): ListedProduct | null {
-  const fits = products.filter((p) => sameListing(box, p));
-  return fits.length === 1 ? fits[0] : null;
+/**
+ * The one listing the box is, or null: two that fit do not tell which it is. `names` are all the series and makers the shop knows, also those
+ * of products that are not in the list.
+ */
+export function listingOf(
+  box: BoxIdentity,
+  products: ListedProduct[],
+  names: string[] = [],
+): ListedProduct | null {
+  const known = knownNames(names);
+  const found = products.filter((p) => fits(box, p, known));
+  return found.length === 1 ? found[0] : null;
 }
