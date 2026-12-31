@@ -489,6 +489,8 @@ describe('drafts', () => {
       maker: 'Banpresto',
       line: 'Relax Time',
       productType: 'Prize Figure',
+      condition: 'new',
+      boxCondition: 'Minor wear',
       altText: 'Yukihana Lamy figure',
       cleanFrom: 'maker',
     };

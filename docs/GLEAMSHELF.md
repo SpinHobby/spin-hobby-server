@@ -21,6 +21,11 @@ shop's own computer. This is how its drafts reach the admin. Nothing it sends is
 a product the same way a hand-typed one does: Square item, series, storefront details, and undone again if any step fails. The draft stays a draft when
 the add fails. The form keeps the product off the website by default.
 
+The app's **condition** and **box condition** (`condition`, `boxCondition`: what a person chose there) come with the draft as the shop's own values where they
+mean the same (New: `new`, Used: `used`, Damaged: `damaged`, No box: `no_box`; the shop's values are taken as they are). A word the shop has no value for (Opened
+for the item; Good and Minor wear for the box) is kept as that word: the card shows it beside an empty choice, and staff choose. Anything else is dropped. They
+are only a start for the card's two fields: a product gets what the add sends.
+
 The draft's **alt text** (`altText`, what the photo shows in words, made by the app from the title and series; `details.altText`, at most 125 characters, one
 line of plain text, never HTML) can be changed on the draft's card. Adding the product saves it on its first website photo (`product_images.alt_text`), and
 the storefront gets it as `alts` (by photo address). It is the shop's own: it is not sent to Square, and the Square sync, a reorder and a photo redone in
