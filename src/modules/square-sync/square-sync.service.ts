@@ -284,18 +284,31 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
       [catalogItems.map((i) => i.id), variationRows.map((v) => v.id)],
       tx,
     );
-    await this.db.exec(
-      'delete from public.product_images where square_item_id = any($1::text[])',
+    const before = await this.db.many<{ id: string | null; alt: string | null }>(
+      'delete from public.product_images where square_item_id = any($1::text[]) returning square_image_id as id, alt_text as alt',
       [catalogItems.map((i) => i.id)],
       tx,
     );
+    // the alt text is the shop's own (Square is not asked for one): a photo Square still has keeps it
+    const alts = new Map(before.map((p) => [p.id, p.alt]));
     if (imageRows.size) {
+      // one that was hidden and is shown again gets back the words it was hidden with
+      const back = await this.db.many<{ id: string; alt: string }>(
+        'select image_id as id, alt_text as alt from public.hidden_photos where image_id = any($1::text[]) and alt_text is not null',
+        [[...imageRows.values()].map((r) => r.image_id).filter((id) => !alts.has(id))],
+        tx,
+      );
+      for (const p of back) alts.set(p.id, p.alt);
       await this.db.exec(
-        `insert into public.product_images (square_item_id, square_image_id, image_url, sort_order)
-         select r.item_id, r.image_id, r.url, r.sort
-           from jsonb_to_recordset($1::jsonb) as r(item_id text, image_id text, url text, sort integer)
+        `insert into public.product_images (square_item_id, square_image_id, image_url, sort_order, alt_text)
+         select r.item_id, r.image_id, r.url, r.sort, r.alt
+           from jsonb_to_recordset($1::jsonb) as r(item_id text, image_id text, url text, sort integer, alt text)
          on conflict (square_image_id) do update set square_item_id = excluded.square_item_id, image_url = excluded.image_url, sort_order = excluded.sort_order`,
-        [JSON.stringify([...imageRows.values()])],
+        [
+          JSON.stringify(
+            [...imageRows.values()].map((r) => ({ ...r, alt: alts.get(r.image_id) ?? null })),
+          ),
+        ],
         tx,
       );
     }

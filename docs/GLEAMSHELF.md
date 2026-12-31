@@ -21,6 +21,13 @@ shop's own computer. This is how its drafts reach the admin. Nothing it sends is
 a product the same way a hand-typed one does: Square item, series, storefront details, and undone again if any step fails. The draft stays a draft when
 the add fails. The form keeps the product off the website by default.
 
+The draft's **alt text** (`altText`, what the photo shows in words, made by the app from the title and series; `details.altText`, at most 125 characters, one
+line of plain text, never HTML) can be changed on the draft's card. Adding the product saves it on its first website photo (`product_images.alt_text`), and
+the storefront gets it as `alts` (by photo address). It is the shop's own: it is not sent to Square, and the Square sync, a reorder and a photo redone in
+place keep it. A photo without one is described by the product's name. On a product already in the shop, staff change it per photo in the product's
+editor (`GET /admin/products/:id/photo-alts`, `PUT …/photo-alt` with `{ url, altText }`, cleaned the same way). It is kept too while a Square photo is
+hidden, and when a photo of a product kept only in our database is edited (`photoReplaces` in `PATCH …/catalog`: the new photo's address and the old one's).
+
 ## Routes
 
 | Route | Who | What |
@@ -58,6 +65,13 @@ staff's own changes are held back that long. The versions are in the server's me
 job; claims are not counted, because the photo computer claims even when there is no work.
 
 Tables: `photo_batches`, `photo_jobs` (migration `20261013130000_photo_jobs.sql`). A photo is in the queue once (a partial unique index). Nothing is applied automatically.
+
+**Try search now.** When web search stops answering, the photo computer rests and says so in its note (Admin, Imports, Make drafts from photos). Staff can press
+**Try search now** (`POST /admin/listing-jobs/retry-search`, answers `{ asked }`): it sets `import_tokens.search_retry_requested_at` on every connected photo computer
+(shown as `searchRetryRequestedAt` in `GET /admin/listing-jobs`) and wakes one that is waiting. Its next `POST /gleamshelf/jobs/claim` reads and clears it in one update
+and answers `retrySearch: true` once, and the photo computer tests web search at once. From that answer until its next claim, `searchRetryChecking` is true in `GET /admin/listing-jobs`: once both are
+empty again, its note is the answer. Only a request: if search is still down, the note comes back. A photo computer in the middle of a photo
+picks it up when that photo is done; one that is off, when it is next on. An app too old to know `retrySearch` ignores it, and its note stays.
 
 ## Backgrounds (the shop's own, not Square's)
 

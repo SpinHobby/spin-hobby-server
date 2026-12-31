@@ -207,7 +207,7 @@ export class ProductTransferService {
    * Moves a hand-entered product into Square:
    *  1. creates it there (name, description, price, category, photos, stock),
    *  2. brings the new Square item into our database,
-   *  3. carries over what only we hold (series, JAN, featured, shop category, wishlists, restock alerts),
+   *  3. carries over what only we hold (series, JAN, featured, shop category, wishlists, shoppers' notes, restock alerts),
    *  4. retires the old hand-entered row and deletes its photos from our storage.
    * Square gives the product a new id; the old id stays on past orders. If it stops half way, running it again
    * continues where it stopped (it never creates a second copy in Square).
@@ -457,6 +457,23 @@ export class ProductTransferService {
       await this.db.exec(
         'delete from public.wishlist_items where square_item_id = $1',
         [oldId],
+        tx,
+      );
+      // the photos went to Square in the same order: each keeps its alt text
+      await this.db.exec(
+        `update public.product_images n set alt_text = o.alt_text
+           from public.product_images o
+          where n.square_item_id = $2 and o.square_item_id = $1 and o.alt_text is not null
+            and n.sort_order = o.sort_order`,
+        [oldId, squareId],
+        tx,
+      );
+      // shoppers' notes on it follow (one per shopper and product: a note already on the new id stays)
+      await this.db.exec(
+        `update public.notes n set product_id = $2
+          where n.product_id = $1
+            and not exists (select 1 from public.notes o where o.product_id = $2 and o.user_id = n.user_id)`,
+        [oldId, squareId],
         tx,
       );
       if (product.default_variation_id && mirrored.default_variation_id) {

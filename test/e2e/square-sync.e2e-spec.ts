@@ -217,6 +217,51 @@ describe('square catalog sync', () => {
     expect(quote.body.warnings).toEqual([expect.objectContaining({ code: 'OUT_OF_STOCK' })]);
   });
 
+  it('keeps the alt text of a photo Square still has, whatever its place', async () => {
+    const alts = async () =>
+      (
+        await pglite.query<any>(
+          "select square_image_id as id, alt_text as alt from public.product_images where square_item_id = 'ITEM_A' order by sort_order",
+        )
+      ).rows;
+    await pglite.query(
+      "update public.product_images set alt_text = 'A blue plush' where square_image_id = 'IMG1'",
+    );
+    await run([[{ ...A, images: ['IMG2', 'IMG1'] }, B, C]]);
+    expect(await alts()).toEqual([
+      { id: 'IMG2', alt: null },
+      { id: 'IMG1', alt: 'A blue plush' },
+    ]);
+    await run([[A, B, C]]);
+    expect(await alts()).toEqual([
+      { id: 'IMG1', alt: 'A blue plush' },
+      { id: 'IMG2', alt: null },
+    ]);
+  });
+
+  it('gives a photo that was hidden and is shown again its alt text back, and never over newer words', async () => {
+    const alt = async () =>
+      (
+        await pglite.query<any>(
+          "select alt_text as alt from public.product_images where square_image_id = 'IMG2'",
+        )
+      ).rows;
+    await run([[{ ...A, images: ['IMG1'] }, B, C]]);
+    expect(await alt()).toEqual([]);
+    await pglite.query(
+      "insert into public.hidden_photos (image_id, square_item_id, alt_text) values ('IMG2', 'ITEM_A', 'The box')",
+    );
+    await run([[A, B, C]]);
+    expect(await alt()).toEqual([{ alt: 'The box' }]);
+    // taken away by staff since: it stays away
+    await pglite.query(
+      "update public.product_images set alt_text = null where square_image_id = 'IMG2'",
+    );
+    await run([[A, B, C]]);
+    expect(await alt()).toEqual([{ alt: null }]);
+    await pglite.query("delete from public.hidden_photos where image_id = 'IMG2'");
+  });
+
   it('retires items deleted in Square but never hand-entered ones', async () => {
     const { result } = await run([[{ ...A, variations: [{ id: 'A1' }] }, B]]); // C is gone: 1 of 3 active
     expect(result.retired).toBe(1);

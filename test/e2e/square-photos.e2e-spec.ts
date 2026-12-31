@@ -148,6 +148,71 @@ describe('Square product photos', () => {
     fake.deleted = [];
   });
 
+  it('gives a photo that takes the place of another its alt text', async () => {
+    const before = [...fake.shown];
+    const row = (id: string, alt: string | null) =>
+      shop.pglite.query(
+        "insert into public.product_images (square_item_id, square_image_id, image_url, alt_text, sort_order) values ('PRZ1', $1, $2, $3, 50)",
+        [id, url(id), alt],
+      );
+    await row('C', 'A prize figure in a red dress');
+    // the sync after the change: our copy has the new photo instead of the old one
+    vi.mocked(sync.syncItems).mockImplementationOnce(async () => {
+      await shop.pglite.query("delete from public.product_images where square_image_id = 'C'");
+      await row(`NEW${fake.nextId - 1}`, null);
+      return { products: 1, variations: 1 };
+    });
+    const res = await http
+      .post('/admin/products/PRZ1/photos')
+      .set(as)
+      .send({ contentType: 'image/png', data: png, replaces: 'C' })
+      .expect(200);
+    const kept = await shop.pglite.query(
+      'select alt_text from public.product_images where square_image_id = $1',
+      [res.body.created],
+    );
+    expect(kept.rows).toEqual([{ alt_text: 'A prize figure in a red dress' }]);
+    // as it was, for the tests below
+    await shop.pglite.query('delete from public.product_images where sort_order = 50');
+    await http.put('/admin/products/PRZ1/photos').set(as).send({ ids: before }).expect(200);
+    await http.delete(`/admin/products/PRZ1/photos/${res.body.created}`).set(as).expect(200);
+    fake.deleted = [];
+  });
+
+  it('keeps the alt text of a hidden photo until a sync has shown it again', async () => {
+    const before = [...fake.shown];
+    const order = (list: string[]) =>
+      http.put('/admin/products/PRZ1/photos').set(as).send({ ids: list }).expect(200);
+    const kept = async () =>
+      (
+        await shop.pglite.query<{ alt_text: string | null }>(
+          "select alt_text from public.hidden_photos where image_id = 'C'",
+        )
+      ).rows;
+    const noRow = () =>
+      shop.pglite.query("delete from public.product_images where square_image_id = 'C'");
+    await shop.pglite.query(
+      "insert into public.product_images (square_item_id, square_image_id, image_url, alt_text, sort_order) values ('PRZ1', 'C', $1, 'The back of the box', 50)",
+      [url('C')],
+    );
+    const without = before.filter((id) => id !== 'C');
+    await order(without);
+    await noRow(); // as the sync leaves it
+    expect(await kept()).toEqual([{ alt_text: 'The back of the box' }]);
+
+    // shown again, but our copy could not be brought up to date: the words wait, also through another hide
+    vi.mocked(sync.syncItems).mockRejectedValueOnce(new Error('Square is down'));
+    const back = await order(before);
+    expect(ids(back.body.shown)).toEqual(before);
+    expect(ids(back.body.hidden)).not.toContain('C');
+    expect(await kept()).toEqual([{ alt_text: 'The back of the box' }]);
+    await order(without);
+    expect(await kept()).toEqual([{ alt_text: 'The back of the box' }]);
+
+    await order(before); // the sync ran this time
+    expect(await kept()).toEqual([]);
+  });
+
   it('deletes a photo only when asked, and takes it off the product first', async () => {
     const res = await http.delete('/admin/products/PRZ1/photos/A').set(as).expect(200);
     expect(fake.deleted).toEqual(['A']);

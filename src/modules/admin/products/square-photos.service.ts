@@ -97,22 +97,36 @@ export class SquarePhotosService {
   ) {
     if (shown.length > MAX_SHOWN)
       throw new AppError(`A product can show at most ${MAX_SHOWN} photos. Hide one first.`);
+    // read first: once Square has the new list, any sync may take the hidden photos' rows away
+    const words = detached.length
+      ? await this.db.many<{ id: string; alt: string | null }>(
+          'select square_image_id as id, alt_text as alt from public.product_images where square_image_id = any($1::text[])',
+          [detached],
+        )
+      : [];
     await this.square.setItemImageIds(itemId, shown).catch(fromSquare);
     await this.db.transaction(async (tx) => {
-      if (revived.length)
+      for (const id of detached) {
+        const row = words.find((w) => w.id === id);
+        // a photo our copy has no row for yet keeps the words it was hidden with before
         await this.db.exec(
-          'delete from public.hidden_photos where image_id = any($1::text[])',
-          [revived],
+          `insert into public.hidden_photos (image_id, square_item_id, alt_text) values ($1, $2, $3)
+           on conflict (image_id) do update set alt_text = case when $4::boolean then excluded.alt_text else public.hidden_photos.alt_text end`,
+          [id, itemId, row?.alt ?? null, !!row],
           tx,
         );
-      for (const id of detached)
-        await this.db.exec(
-          'insert into public.hidden_photos (image_id, square_item_id) values ($1, $2) on conflict (image_id) do nothing',
-          [id, itemId],
-          tx,
-        );
+      }
     });
-    await this.sync.syncItems([itemId]).catch(() => undefined); // the 15-minute sync catches up if this fails
+    // the 15-minute sync catches up if this fails
+    const synced = await this.sync.syncItems([itemId]).then(
+      () => true,
+      () => false,
+    );
+    // The sync gave a photo shown again its words back. Until one has run, they stay here (`list` goes by what Square shows).
+    if (synced && revived.length)
+      await this.db.exec('delete from public.hidden_photos where image_id = any($1::text[])', [
+        revived,
+      ]);
     await this.log.write(adminId, 'product.photos_changed', itemId, { shown, hidden: detached });
   }
 
@@ -168,7 +182,21 @@ export class SquarePhotosService {
       const shown = replaces
         ? withoutNew.map((id) => (id === replaces ? created : id))
         : [...withoutNew, created];
+      // the new picture of the same thing keeps the words that described the old one
+      const alt = replaces
+        ? (
+            await this.db.one<{ alt_text: string | null }>(
+              'select alt_text from public.product_images where square_image_id = $1',
+              [replaces],
+            )
+          )?.alt_text
+        : null;
       await this.apply(adminId, itemId, shown, replaces ? [replaces] : [], []);
+      if (alt)
+        await this.db.exec(
+          'update public.product_images set alt_text = $2 where square_image_id = $1',
+          [created, alt],
+        );
       return { created, saved: { width, height }, ...(await this.list(itemId)) };
     });
   }

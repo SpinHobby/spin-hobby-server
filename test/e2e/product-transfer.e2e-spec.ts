@@ -240,10 +240,18 @@ describe('move a product into Square', () => {
   it('creates it in Square, carries our extras over, retires the old row and frees the photos', async () => {
     const id = await createLocal('Moved product');
     await http.post('/wishlist').set(as(shopper)).send({ squareItemId: id }).expect(200);
+    await pglite.query(
+      "insert into public.notes (user_id, product_id, body) values ($1, $2, 'For Aki')",
+      [shopper.id, id],
+    );
     await http
       .post('/alerts')
       .send({ email: 'wait@example.com', variationId: `${id}-v` })
       .expect(200);
+    await pglite.query(
+      "update public.product_images set alt_text = 'The back of the box' where square_item_id = $1 and sort_order = 1",
+      [id],
+    );
     const addedBefore = (await catalogItem('Moved product')).createdAt;
     const spies = squareSpies();
     const net = fakes();
@@ -305,6 +313,12 @@ describe('move a product into Square', () => {
         'products/2026-10/Moved product-2.webp',
       ]);
 
+      // Each photo kept its alt text.
+      const alts = await pglite.query(
+        "select alt_text from public.product_images where square_item_id = 'SQ_NEW' order by sort_order",
+      );
+      expect(alts.rows).toEqual([{ alt_text: null }, { alt_text: 'The back of the box' }]);
+
       // Series/JAN, the wishlist entry and the waiting restock alert moved to the Square product.
       const meta = await pglite.query(
         "select series from public.product_metadata where square_item_id = 'SQ_NEW'",
@@ -314,6 +328,8 @@ describe('move a product into Square', () => {
         "select count(*)::int as n from public.wishlist_items where square_item_id = 'SQ_NEW'",
       );
       expect(wished.rows[0]).toEqual({ n: 1 });
+      const note = await http.get('/notes?productId=SQ_NEW').set(as(shopper)).expect(200);
+      expect(note.body.note).toMatchObject({ productId: 'SQ_NEW', body: 'For Aki' });
       const alert = await pglite.query(
         "select square_variation_id from public.stock_alerts where email = 'wait@example.com'",
       );

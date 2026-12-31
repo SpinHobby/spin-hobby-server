@@ -42,11 +42,11 @@ describe('UpdateSlideDto', () => {
   it('only carries what was sent, mapping text and flags', async () => {
     const dto = await body(UpdateSlideDto, {
       isVisible: true,
-      linkUrl: ' https://x.co ',
+      linkUrl: ' https://x.co/a ',
       sortOrder: 'nope',
       other: 1,
     });
-    expect(sentFields(dto)).toEqual({ isVisible: true, linkUrl: 'https://x.co' });
+    expect(sentFields(dto)).toEqual({ isVisible: true, linkUrl: 'https://x.co/a' });
   });
 
   it('allows clearing optional text, but not the headline', async () => {
@@ -55,6 +55,35 @@ describe('UpdateSlideDto', () => {
     });
     await expect(body(UpdateSlideDto, { headline: '  ' })).rejects.toMatchObject({
       message: 'headline is required.',
+    });
+  });
+});
+
+describe('linkUrl', () => {
+  it.each([
+    ['/shop?series=Re:Zero', '/shop?series=Re:Zero'],
+    [' /shop?series=My Hero ', '/shop?series=My%20Hero'],
+    ['https://example.com/a', 'https://example.com/a'],
+    ['  ', null],
+    [null, null],
+  ])('takes %j', async (linkUrl, saved) => {
+    expect(sentFields(await body(UpdateSlideDto, { linkUrl }))).toEqual({ linkUrl: saved });
+    expect(await body(CreateSlideDto, { headline: 'x', linkUrl })).toMatchObject({
+      linkUrl: saved,
+    });
+  });
+
+  it.each([
+    'not a link',
+    'www.spinhobby.com/sale',
+    'http://example.com',
+    '//example.com',
+    'javascript:void(0)',
+  ])('refuses %j', async (linkUrl) => {
+    const message = 'Invalid ad link: the link must be a path on this site or an https:// address.';
+    await expect(body(UpdateSlideDto, { linkUrl })).rejects.toMatchObject({ message });
+    await expect(body(CreateSlideDto, { headline: 'x', linkUrl })).rejects.toMatchObject({
+      message,
     });
   });
 });
