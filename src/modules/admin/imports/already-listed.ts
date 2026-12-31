@@ -96,14 +96,10 @@ const EMPTY_WORDS = new Set([
   'フィギュア',
 ]);
 
+/** Words and numbers, and symbols such as + or ★, which can be all that tells two versions apart. Punctuation and mere decoration are neither. */
+const WORD = /[\p{L}\p{N}]+|(?:(?![~|`^=<>©®])\p{S})+/gu;
 const words = (...texts: (string | null | undefined)[]): Set<string> =>
-  new Set(
-    texts.flatMap((t) =>
-      flat(t)
-        .split(/[^\p{L}\p{N}]+/u)
-        .filter((w) => w && !EMPTY_WORDS.has(w)),
-    ),
-  );
+  new Set(texts.flatMap((t) => (flat(t).match(WORD) ?? []).filter((w) => !EMPTY_WORDS.has(w))));
 const without = (a: Set<string>, ...others: Set<string>[]) =>
   new Set([...a].filter((w) => !others.some((o) => o.has(w))));
 const within = (a: Set<string>, b: Set<string>) => [...a].every((w) => b.has(w));
@@ -114,7 +110,7 @@ const JAPANESE = /[\u3040-\u30ff\u3400-\u9fff]/u;
 const disagree = (a: string | null, b: string | null) =>
   !!a && !!b && JAPANESE.test(a) === JAPANESE.test(b) && !sameName(a, b);
 
-/** The same character and the same line, whatever the version: another product like this makes a box without a version ambiguous. */
+/** The same character and the same line, whatever the version. */
 function sameCharacterAndLine(box: BoxIdentity, product: ListedProduct): boolean {
   const name = words(product.name);
   const character = words(product.character);
@@ -128,13 +124,17 @@ function sameCharacterAndLine(box: BoxIdentity, product: ListedProduct): boolean
   return line.size > 0 && (theirs.size ? equal(line, theirs) : within(line, name));
 }
 
-/** Whether the box is this product and no other version of it: every word that could tell the two apart is on both sides. */
+/**
+ * Whether the box is this product and no other version of it: every word that could tell the two apart is on both sides. A box whose version
+ * was not read is never one: the version may be printed where it was missed, so even a listing that names none may be another product.
+ */
 export function sameListing(box: BoxIdentity, product: ListedProduct): boolean {
   if (!sameCharacterAndLine(box, product)) return false;
   if (disagree(box.series, product.series) || disagree(box.maker, product.maker)) return false;
   const name = words(product.name);
   const who = words(box.character, box.characterEnglish, product.character, box.line, product.line);
   const version = without(words(box.version), who);
+  if (!version.size) return false;
   const theirs = without(words(product.version), who);
   if (product.version ? !equal(version, theirs) : !within(version, name)) return false;
   const context = words(box.series, product.series, box.maker, product.maker);
@@ -149,16 +149,8 @@ export function sameListing(box: BoxIdentity, product: ListedProduct): boolean {
   );
 }
 
-/**
- * The one listing the box is, or null. Two that fit do not tell which it is; and when neither side names a version, another product of the
- * same character and line may be the one in the photo.
- */
+/** The one listing the box is, or null: two that fit do not tell which it is. */
 export function listingOf(box: BoxIdentity, products: ListedProduct[]): ListedProduct | null {
   const fits = products.filter((p) => sameListing(box, p));
-  if (fits.length !== 1) return null;
-  const [found] = fits;
-  const versioned = words(box.version, found.version).size > 0;
-  if (!versioned && products.some((p) => p.id !== found.id && sameCharacterAndLine(box, p)))
-    return null;
-  return found;
+  return fits.length === 1 ? fits[0] : null;
 }

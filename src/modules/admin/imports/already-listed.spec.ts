@@ -40,6 +40,10 @@ describe('the box is this listing', () => {
     );
     // the maker and the series may be missing on either side
     expect(sameListing(box({ maker: null, series: null }), product())).toBe(true);
+    // the same symbol on both, and decoration on one
+    expect(
+      sameListing(box({ version: '~Flower Dress~ +' }), bare('Rem Luminasta Flower Dress+')),
+    ).toBe(true);
     // the box names its series in full
     expect(
       sameListing(box({ series: 'Re:ZERO -Starting Life in Another World-' }), product()),
@@ -82,6 +86,28 @@ describe('the box is NOT this listing', () => {
     ['another kind of item', {}, { name: 'Rem Luminasta Flower Dress Plush' }],
     ['another series', { series: 'hololive' }, {}],
     ['another maker', { maker: 'Taito' }, {}],
+    [
+      'a box whose version was not read, though the listing names none either',
+      { version: null, title: null },
+      { version: null, name: 'Rem Luminasta Figure' },
+    ],
+    [
+      'a version of words that say nothing',
+      { version: 'Prize Figure', title: null },
+      { version: null, name: 'Rem Luminasta Figure' },
+    ],
+    [
+      'a version that is only a symbol',
+      { version: '★', title: null },
+      { version: null, name: 'Rem Luminasta Figure' },
+    ],
+    [
+      'a symbol only the box has',
+      { version: 'Flower Dress+', title: null },
+      { version: null, name: 'Rem Luminasta Flower Dress' },
+    ],
+    ['a symbol only the listing has', {}, { version: 'Flower Dress ★' }],
+    ['a symbol only the name of the listing has', {}, { name: 'Rem Luminasta Flower Dress+' }],
     ['a box whose line was not read', { line: null }, {}],
     ['a box whose line is only its maker', { line: 'SEGA' }, {}],
     ['a box whose character was not read', { character: null }, {}],
@@ -106,11 +132,9 @@ describe('which listing it is', () => {
     expect(listingOf(box(), [product(), product({ id: 'P2' })])).toBeNull();
   });
 
-  it('is none when no version is named and the shop has another of the same character and line', () => {
+  it('is none when no version was read, even with one listing of the character and line', () => {
     const plain = box({ version: null, title: null });
-    const first = product({ version: null, name: 'Rem Luminasta Figure' });
-    expect(listingOf(plain, [first])?.id).toBe('P1');
-    expect(listingOf(plain, [first, product({ id: 'P2' })])).toBeNull();
+    expect(listingOf(plain, [product({ version: null, name: 'Rem Luminasta Figure' })])).toBeNull();
   });
 });
 
