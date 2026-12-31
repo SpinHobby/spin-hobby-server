@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { moneyText } from './money.js';
+import { moneyText, shortMoneyText } from './money.js';
 
 describe('moneyText', () => {
   it.each([
@@ -17,5 +17,18 @@ describe('moneyText', () => {
 
   it('takes an amount the database gives as text', () => {
     expect(moneyText('123450')).toBe('$1,234.50');
+  });
+});
+
+describe('shortMoneyText', () => {
+  it.each([
+    [0, '$0'],
+    [7500, '$75'],
+    [2950, '$29.50'],
+    [100_000, '$1,000'],
+    [123_450, '$1,234.50'],
+    [-123_400, '-$1,234'],
+  ])('writes %i cents as %s', (cents, text) => {
+    expect(shortMoneyText(cents)).toBe(text);
   });
 });

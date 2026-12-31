@@ -386,6 +386,7 @@ export class ListingJobsService {
     image: { buffer: Buffer; mimetype: string },
     cutout: { buffer: Buffer; mimetype: string } | null = null,
     clean: { buffer: Buffer; mimetype: string } | null = null,
+    cropped: { buffer: Buffer; mimetype: string } | null = null,
   ) {
     const job = await this.db.one<JobRow>('select * from public.listing_jobs where id = $1', [
       jobId,
@@ -407,6 +408,7 @@ export class ListingJobsService {
         originalUrl: job.source_url,
         productRect: details.productRect,
         photoSide: parsePhotoOptions(job.options).photoSide,
+        cropped,
       },
       clean,
     );

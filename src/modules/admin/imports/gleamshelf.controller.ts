@@ -54,7 +54,12 @@ const PHOTO_AND_CUTOUT = FileFieldsInterceptor(
   ],
   { limits: { fileSize: 6 * 1024 * 1024 } },
 );
-type PhotoFiles = { photo?: Upload[]; cutout?: Upload[]; clean?: Upload[] };
+/** A listing result can also carry `cropped`: the uploaded photo cropped to the product (docs/GLEAMSHELF.md). Left out, the server makes it. */
+const LISTING_PHOTOS = FileFieldsInterceptor(
+  ['photo', 'cutout', 'clean', 'cropped'].map((name) => ({ name, maxCount: 1 })),
+  { limits: { fileSize: 6 * 1024 * 1024 } },
+);
+type PhotoFiles = Partial<Record<'photo' | 'cutout' | 'clean' | 'cropped', Upload[]>>;
 const photoFiles = (files: PhotoFiles | undefined) => {
   const file = files?.photo?.[0];
   if (!file) throw new AppError('photo is required');
@@ -225,7 +230,7 @@ export class GleamshelfController {
   @UseGuards(GleamshelfTokenGuard)
   @ApiBearerAuth()
   @ApiConsumes('multipart/form-data')
-  @UseInterceptors(PHOTO_AND_CUTOUT)
+  @UseInterceptors(LISTING_PHOTOS)
   async listingResult(
     @AppToken() tokenId: string,
     @Param('id', ParseUUIDPipe) id: string,
@@ -233,9 +238,19 @@ export class GleamshelfController {
     @Body() dto: ListingResultDto,
   ) {
     const { file, cutout, clean } = photoFiles(files);
+    const cropped = files?.cropped?.[0] ?? null;
     return {
       success: true,
-      ...(await this.listings.submit(tokenId, id, dto.draft, dto.details, file, cutout, clean)),
+      ...(await this.listings.submit(
+        tokenId,
+        id,
+        dto.draft,
+        dto.details,
+        file,
+        cutout,
+        clean,
+        cropped,
+      )),
     };
   }
 

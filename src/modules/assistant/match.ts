@@ -1,3 +1,5 @@
+import { shortMoneyText } from '../../common/money.js';
+
 /**
  * Which products a visitor's question is about, for the text answer the shop gives when its talking assistant (the Gleamshelf app on the
  * shop's computer) is away. Pure: words in the question against each product's name, series, character and category. The same idea as
@@ -91,11 +93,6 @@ export function matchProducts<P extends MatchProduct>(
     .map((s) => s.p);
 }
 
-export function priceText(cents: number): string {
-  const amount = (cents / 100).toFixed(2);
-  return `$${amount.endsWith('.00') ? amount.slice(0, -3) : amount}`;
-}
-
 export function statusText(p: MatchProduct): string {
   if (p.status === 'in') return 'in stock';
   if (p.status === 'low') return p.stockCount ? `only ${p.stockCount} left` : 'only a few left';
@@ -108,7 +105,7 @@ export function awayAnswer(found: readonly MatchProduct[]): string {
   const away = 'The talking assistant is away right now, so for anything else, message the shop.';
   if (!found.length) return `I couldn't find that in the shop. ${away}`;
   const list = found
-    .map((p) => `${p.name} (${priceText(p.priceCents)}, ${statusText(p)})`)
+    .map((p) => `${p.name} (${shortMoneyText(p.priceCents)}, ${statusText(p)})`)
     .join('; ');
   return `Here is what I found: ${list}. ${away}`;
 }

@@ -11,3 +11,8 @@ export function moneyText(cents: unknown): string {
   const value = Number(cents);
   return `${value < 0 ? '-' : ''}$${AMOUNT.format(Math.abs(value) / 100)}`;
 }
+
+/** The same, without the cents when there are none: "$1,234", "$1,234.50". */
+export function shortMoneyText(cents: unknown): string {
+  return moneyText(cents).replace(/\.00$/, '');
+}

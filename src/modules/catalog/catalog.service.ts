@@ -1,5 +1,6 @@
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { inventoryEvents } from '../../common/inventory-events.js';
+import { shortMoneyText } from '../../common/money.js';
 import { homeCountsEnabled } from '../../config/app.config.js';
 import { AppError } from '../../common/errors.js';
 import { likePattern } from '../../common/validation/rules.js';
@@ -211,13 +212,13 @@ const CATEGORY_PATHS = `with recursive cat_paths as (
   select c.id, cp.path || ' › ' || c.name, cp.lineage || c.id from public.store_categories c join cat_paths cp on c.parent_id = cp.id
 )`;
 
-function defaultSlides(freeShippingDollars: number) {
-  const amount = Number.isInteger(freeShippingDollars)
-    ? String(freeShippingDollars)
-    : freeShippingDollars.toFixed(2);
+function defaultSlides(freeShippingCents: number) {
   return [
     ['New arrivals every week', 'Fresh figures, badges and plushies added regularly.'],
-    [`Free shipping on orders $${amount}+`, 'Across Canada & the US, tracked.'],
+    [
+      `Free shipping on orders ${shortMoneyText(freeShippingCents)}+`,
+      'Across Canada & the US, tracked.',
+    ],
     ['Join our Discord community', 'Restock alerts and exclusive drops first.'],
   ].map(([headline, subheading], i) => ({
     id: `default-${i}`,
@@ -820,11 +821,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       ),
       this.topSeries(),
     ]);
-    const free = Number(settings?.free_shipping_threshold_cents ?? 7500) / 100;
+    const freeShippingCents = Number(settings?.free_shipping_threshold_cents ?? 7500);
     // Until staff add their own, the storefront shows these welcome slides and convention list.
     const ads: (HeroSlideRow | ReturnType<typeof defaultSlides>[number])[] = slides.length
       ? slides
-      : defaultSlides(free);
+      : defaultSlides(freeShippingCents);
     return {
       success: true as const,
       slides: await this.withBackdrops(ads),
@@ -842,7 +843,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         closingSoon: promo?.closing_soon ?? 0,
         maxDiscountPct: Math.max(promo?.max_discount ?? 0, liveSaleMaxPercent()),
       },
-      freeShippingThresholdCents: Math.round(free * 100),
+      freeShippingThresholdCents: freeShippingCents,
       ...(homeCountsEnabled() ? await this.buyableCountField() : {}),
     };
   }

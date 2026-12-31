@@ -135,6 +135,11 @@ const LARGEST_PHOTO_SIDE = Math.max(...PHOTO_SIDES);
  * goes as it is, without being unpacked. Anything else is made again, which also takes out what the camera wrote into it.
  */
 export async function ebayCopy(photo: Buffer): Promise<Buffer> {
+  return plainJpeg(photo);
+}
+
+/** A photo as an upright JPEG at its full size that holds the picture and nothing else: as it is when it is one already, else made again. */
+export async function plainJpeg(photo: Buffer): Promise<Buffer> {
   const finished = await finishedPhoto(photo, LARGEST_PHOTO_SIDE);
   if (finished?.contentType === 'image/jpeg') return finished.data;
   return oneAtATime(() =>
