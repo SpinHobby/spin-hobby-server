@@ -1,4 +1,4 @@
-import { WakesWorker } from './wake.interceptors.js';
+import { ChangesDrafts, WakesWorker } from './wake.interceptors.js';
 import {
   Body,
   Controller,
@@ -44,6 +44,7 @@ export class AdminListingJobsController {
    * `fullDraft: true` and no photos, the whole draft of a product the shop already lists.
    */
   @Post('drafts/:importId')
+  @UseInterceptors(ChangesDrafts)
   @HttpCode(200)
   @ApiConsumes('multipart/form-data')
   @UseInterceptors(FilesInterceptor('photos', 4, { limits: { fileSize: 5 * 1024 * 1024 } }))
@@ -77,6 +78,7 @@ export class AdminListingJobsController {
 
   /** Takes a photo that has not started out of the queue. */
   @Post(':id/cancel')
+  @UseInterceptors(ChangesDrafts)
   @HttpCode(200)
   async cancel(@CurrentUser() admin: AppUser, @Param('id', ParseUUIDPipe) id: string) {
     await this.jobs.cancel(admin.id, id);
@@ -85,6 +87,7 @@ export class AdminListingJobsController {
 
   /** Puts a failed photo back in the queue. */
   @Post(':id/retry')
+  @UseInterceptors(ChangesDrafts)
   @HttpCode(200)
   async retry(@CurrentUser() admin: AppUser, @Param('id', ParseUUIDPipe) id: string) {
     await this.jobs.retry(admin.id, id);

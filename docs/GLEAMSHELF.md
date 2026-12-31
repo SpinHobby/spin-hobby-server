@@ -103,15 +103,18 @@ downloads the photo, and stops there when the answer is yes. **This section is t
 - **By barcode**: the product's JAN code, or the barcode of the variation its stock is counted on, however it was typed (a UPC-A is its EAN-13 with a
   leading 0). Two or three products with the same barcode are all named, for a person to choose; more than three count as none.
 - **By identity**: exactly one listing with the same character, line and version. Every word of the listing's name must be on the box and every
-  word of the box's title in the listing, so another version, another line or a second character is never a match. When neither side names a
-  version, another listing of the same character and line makes it "cannot be told". Nor is a listing whose own barcode differs from the box's.
+  word of the box's title in the listing, so another version, another line or a second character is never a match. A symbol such as + or ★ counts
+  like a word. A box whose version was not read (`version` null, or only words like "figure") never matches by identity, even a listing that names
+  no version: the version may be printed where it was missed. The photo computer does not ask by identity then. Nor is a listing whose own
+  barcode differs from the box's a match.
   The rules are in `src/modules/admin/imports/already-listed.ts`: **a miss is better than a false match**.
 - Hidden products count. Archived ones do not, nor ones sold as used, opened or damaged.
 - Any error, and a 404 from an API from before this, means "carry on as always" to the photo computer.
 
 **The mark on a draft.** The short draft (the photo as taken, the listing's name as title) carries `alreadyListed: { by, productIds }`, kept in `details`.
 Ids the shop does not have are dropped on receipt, so `productIds` can be empty. `GET /admin/imports` puts those listings first in `matches`, and says `beingMade: true`
-while the draft's photo is waiting for, or with, the photo computer to be made again.
+while the draft's photo is waiting for, or with, the photo computer to be made again. `waitingJobId` is that job's id until the photo computer
+takes it, then null: with it the card offers to cancel (`POST /admin/listing-jobs/:id/cancel`; the draft keeps its photo).
 
 **What staff do.** "Add 1 to its stock" is the existing `POST /admin/imports/:id/restock` (`{ productId, quantity }`; it also works for a product kept only
 in our database). "Make the full draft anyway" is `POST /admin/listing-jobs/drafts/:importId` with `{ fullDraft: true }` and no photos: the photo

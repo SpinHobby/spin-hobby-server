@@ -317,7 +317,14 @@ export class ListingJobsService {
         throw notFound('Photo');
       throw new AppError('Only a photo that has not started can be cancelled.', 409);
     }
-    if (job.source_url) await this.storage.deleteImages([job.source_url]).catch(() => undefined);
+    // a draft being made again shares its photo with the job: the photo stays while the draft has it
+    const shared =
+      job.source_url &&
+      (await this.db.one('select 1 from public.product_imports where original_url = $1', [
+        job.source_url,
+      ]));
+    if (job.source_url && !shared)
+      await this.storage.deleteImages([job.source_url]).catch(() => undefined);
     await this.log.write(adminId, 'listings.job_cancelled', jobId);
   }
 

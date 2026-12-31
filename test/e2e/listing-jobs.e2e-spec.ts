@@ -534,8 +534,12 @@ describe('cancelling', () => {
     const w = await worker('Cancel PC');
     await upload(['cancel-me.jpg']).expect(200);
     const queued = (await list()).jobs.find((j) => j.fileName === 'cancel-me.jpg')!;
+    const deleted = () => storage.calls.filter((c) => c.body?.prefixes?.length).length;
+    const before = deleted();
     await http.post(`/admin/listing-jobs/${queued.id}/cancel`).set(asStaff).expect(200);
     expect((await list()).jobs.find((j) => j.id === queued.id)!.status).toBe('cancelled');
+    // no draft has its photo, so that goes too
+    expect(deleted()).toBe(before + 1);
     await http.post(`/admin/listing-jobs/${queued.id}/cancel`).set(asStaff).expect(409);
     // nothing the worker can claim is the cancelled photo
     let job = await w.claim();
@@ -571,6 +575,7 @@ describe('a product the shop already lists', () => {
       id: string;
       title: string;
       beingMade: boolean;
+      waitingJobId: string | null;
       matches: { id: string }[];
       details: { alreadyListed: { by: string; productIds: string[] } | null };
     }[];
@@ -652,6 +657,10 @@ describe('a product the shop already lists', () => {
     });
     expect(await ask(w, { identity: { ...identity, version: 'Swimsuit' } })).toBeNull();
     expect(await ask(w, { identity: { ...identity, character: 'Ram' } })).toBeNull();
+    // no version read off the box: not even the shop's plain listing
+    await seed('ID_PLAIN', 'Echidna Luminasta Figure (Re:Zero)', { series: 'Re:Zero' });
+    const unread = { ...identity, character: 'Echidna', version: null };
+    expect(await ask(w, { identity: unread })).toBeNull();
     expect(await ask(w, { identity: 'Emilia' })).toBeNull();
     // the box's barcode is on no listing: it may be one nobody typed in yet
     expect(await ask(w, { barcode: '4902370540734', identity })).toMatchObject({ by: 'identity' });
@@ -705,6 +714,51 @@ describe('a product the shop already lists', () => {
       beingMade: false,
       details: { alreadyListed: null },
     });
+  });
+
+  it('keeps its photo when the full draft is cancelled, so it can be asked for again', async () => {
+    const w = await worker('Keep PC');
+    await seed('KP_1', 'Petra Relax Time Figure');
+    await upload(['keep.jpg']).expect(200);
+    const job = await claimNamed(w, 'keep.jpg');
+    const mark = { by: 'barcode', productIds: ['KP_1'] };
+    const { draftId } = (
+      await w
+        .submit(job.id, draft({ sourceKey: 'listing-source-keep', alreadyListed: mark }))
+        .expect(200)
+    ).body;
+    const now = async () => (await draftsNow()).find((d) => d.id === draftId)!;
+    const version = async () =>
+      (await http.get('/admin/imports/changes').set(asStaff).expect(200)).body.version as number;
+    const again = () =>
+      http
+        .post(`/admin/listing-jobs/drafts/${draftId}`)
+        .set(asStaff)
+        .send({ fullDraft: true })
+        .expect(200);
+    const photo = job.sourceUrl.split('/').at(-1)!;
+    const deletes = () =>
+      storage.calls.filter((c) => JSON.stringify(c.body?.prefixes ?? []).includes(photo));
+
+    await again();
+    const { waitingJobId } = await now();
+    let before = await version();
+    await http.post(`/admin/listing-jobs/${waitingJobId}/cancel`).set(asStaff).expect(200);
+    // an open Imports page hears of it
+    expect(await version()).toBeGreaterThan(before);
+    expect(deletes()).toEqual([]);
+    expect(await now()).toMatchObject({ beingMade: false, waitingJobId: null });
+
+    await again();
+    before = await version();
+    const full = await claimNamed(w, 'keep.jpg');
+    expect(full.sourceUrl).toBe(job.sourceUrl);
+    // taken: the page hears of that too, and it can no longer be cancelled
+    expect(await version()).toBeGreaterThan(before);
+    expect(await now()).toMatchObject({ beingMade: true, waitingJobId: null });
+    await http.post(`/admin/listing-jobs/${full.id}/cancel`).set(asStaff).expect(409);
+    await w.submit(full.id, draft({ sourceKey: 'listing-source-keep' })).expect(200);
+    expect(await now()).toMatchObject({ beingMade: false, details: { alreadyListed: null } });
   });
 
   it('adds to the stock of a product kept only in our database', async () => {

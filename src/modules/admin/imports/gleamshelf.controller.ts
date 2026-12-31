@@ -14,7 +14,7 @@ import {
 import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
 import { AppError } from '../../../common/errors.js';
-import { waitFor } from './wake.js';
+import { draftsChanged, waitFor } from './wake.js';
 import { ChangesDrafts } from './wake.interceptors.js';
 import { RateLimit } from '../../../common/guards/rate-limit.guard.js';
 import { Access } from '../../auth/access.js';
@@ -216,7 +216,10 @@ export class GleamshelfController {
   @UseGuards(GleamshelfTokenGuard)
   @ApiBearerAuth()
   async claimListing(@AppToken() tokenId: string, @Body() dto: ClaimJobDto) {
-    return { success: true, job: await this.listings.claim(tokenId, dto.features, dto.note) };
+    const job = await this.listings.claim(tokenId, dto.features, dto.note);
+    // a draft being made again has started: its card says so, and can no longer cancel it
+    if (job?.options.fullDraft) draftsChanged();
+    return { success: true, job };
   }
 
   /**

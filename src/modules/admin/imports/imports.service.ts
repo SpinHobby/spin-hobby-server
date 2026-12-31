@@ -468,10 +468,10 @@ export class ImportsService {
 
   /** The drafts waiting for a person, with everything their cards show. */
   private async toReview() {
-    const rows = await this.db.many<CardRow & { being_made: boolean }>(
+    const rows = await this.db.many<CardRow & { remake: { id: string; status: string } | null }>(
       `select ${CARD_COLUMNS}, details - $1::text[] as details,
-              exists (select 1 from public.listing_jobs j
-                       where j.source_url = original_url and j.status in ('queued', 'running')) as being_made
+              (select jsonb_build_object('id', j.id, 'status', j.status) from public.listing_jobs j
+                where j.source_url = original_url and j.status in ('queued', 'running') limit 1) as remake
          from public.product_imports where status = 'draft' order by created_at desc limit 200`,
       [NOT_ON_THE_CARD],
     );
@@ -481,7 +481,9 @@ export class ImportsService {
     return rows.map((r) => ({
       ...present(r, categories),
       // sent to the photo computer to be made again, and not back yet
-      beingMade: r.being_made,
+      beingMade: !!r.remake,
+      // that job while it has not started, so its card can cancel it
+      waitingJobId: r.remake?.status === 'queued' ? r.remake.id : null,
       matches: this.matchesFor(
         r.title,
         r.series,
