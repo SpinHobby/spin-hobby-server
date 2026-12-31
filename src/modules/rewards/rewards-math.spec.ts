@@ -73,5 +73,8 @@ describe('rewards math', () => {
       'ETB needs at least $50.00 of other items in the same order.',
     );
     expect(requirementProblem('ETB', other, null, 5_000)).toBeNull();
+    expect(
+      requirementProblem('ETB', { minEarnedPoints: null, minOtherCents: 100_000 }, null, 0),
+    ).toBe('ETB needs at least $1,000.00 of other items in the same order.');
   });
 });

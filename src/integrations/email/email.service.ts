@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { AppError } from '../../common/errors.js';
 import { escapeHtml as escape } from '../../common/html.js';
+import { moneyText } from '../../common/money.js';
 import type { OrderItemRow, OrderRow, StorefrontProductRow } from '../../database/rows.js';
 import { slugify } from '../../modules/catalog/slug.js';
 import { shownPrice } from '../../modules/sales/live-sales.js';
@@ -30,8 +31,6 @@ import { EmailQuotaService, type EmailKind } from './email-quota.service.js';
 import { EMAIL_COLORS, emailButton, emailLayout, trackingUrl } from './layout.js';
 import { layoutMedium, tagEmailLinks, type EmailMedium } from './utm.js';
 
-const money = (cents: unknown) =>
-  `${Number(cents) < 0 ? '-' : ''}$${(Math.abs(Number(cents)) / 100).toFixed(2)}`;
 /** A link to the website's order-status page with the order number filled in (the shopper adds their email there). */
 const statusLink = (orderId: number) =>
   emailButton(
@@ -111,7 +110,7 @@ const productUrl = (p: StorefrontProductRow) => {
  */
 export const productRow = (p: StorefrontProductRow, quantity?: number) =>
   `<tr><td style="padding:6px 12px 6px 0">${p.images?.[0] ? `<img src="${escape(p.images[0])}" alt="" width="64" height="64" style="object-fit:contain">` : ''}</td>` +
-  `<td style="padding:6px 0"><a href="${escape(productUrl(p))}">${escape(p.name)}</a>${quantity && quantity > 1 ? ` × ${quantity}` : ''}<br>${money(shownPrice(p).priceCents)} ${escape(p.currency || 'CAD')}</td></tr>`;
+  `<td style="padding:6px 0"><a href="${escape(productUrl(p))}">${escape(p.name)}</a>${quantity && quantity > 1 ? ` × ${quantity}` : ''}<br>${moneyText(shownPrice(p).priceCents)} ${escape(p.currency || 'CAD')}</td></tr>`;
 /** Every email a shopper opted in to says who sent it and why (Canada's anti-spam law). */
 const optInFooter = (why: string, stopUrl: string, stopText: string) =>
   `<p style="font-size:12px">${why} <a href="${escape(stopUrl)}">${stopText}</a>. ${senderLine()}</p>`;
@@ -632,9 +631,9 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const order = `Your Spin Hobby order <strong>#${orderId}</strong>`;
     return (
       {
-        cancelled: `<p>${order} has been cancelled and refunded in full: <strong>${money(amountCents)}</strong>.</p>`,
-        full: `<p>${order} has been refunded in full: <strong>${money(amountCents)}</strong>.</p>`,
-        part: `<p>We've refunded <strong>${money(amountCents)}</strong> of your Spin Hobby order <strong>#${orderId}</strong>.</p>`,
+        cancelled: `<p>${order} has been cancelled and refunded in full: <strong>${moneyText(amountCents)}</strong>.</p>`,
+        full: `<p>${order} has been refunded in full: <strong>${moneyText(amountCents)}</strong>.</p>`,
+        part: `<p>We've refunded <strong>${moneyText(amountCents)}</strong> of your Spin Hobby order <strong>#${orderId}</strong>.</p>`,
       }[kind] +
       `<p>The money goes back to the card or PayPal account you paid with. Depending on your bank it can take 5 to 10 business days to show.</p>` +
       `<p>Questions? Reply to this email with your order number.</p>`
@@ -712,8 +711,8 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
         `</p>`
       : '';
     const lead = options.oversoldLater
-      ? `Web order <strong>#${escape(order.id)}</strong>, paid earlier: <strong>${money(order.total_cents)} CAD</strong>.`
-      : `New web order <strong>#${escape(order.id)}</strong> is paid: <strong>${money(order.total_cents)} CAD</strong>.`;
+      ? `Web order <strong>#${escape(order.id)}</strong>, paid earlier: <strong>${moneyText(order.total_cents)} CAD</strong>.`
+      : `New web order <strong>#${escape(order.id)}</strong> is paid: <strong>${moneyText(order.total_cents)} CAD</strong>.`;
     return (
       testNote +
       warning +
@@ -766,7 +765,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       : '';
     return (
       short +
-      `<p>${provider} took <strong>${money(order.total_cents)} CAD</strong> for web order <strong>#${escape(order.id)}</strong>, ` +
+      `<p>${provider} took <strong>${moneyText(order.total_cents)} CAD</strong> for web order <strong>#${escape(order.id)}</strong>, ` +
       `which had already been cancelled ${how}. Its items were back on sale in between, so they may have been sold again.</p>` +
       `<table style="border-collapse:collapse">${itemRows(items)}</table>` +
       also +
@@ -811,7 +810,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
           `If ${provider} holds no payment and the order in the admin shows a Cancel order button, pressing it also puts them back on sale ` +
           `(void a payment still in progress in ${provider} first).`;
     return (
-      `<p>The charge for web order <strong>#${escape(order.id)}</strong> (<strong>${money(order.total_cents)} CAD</strong>) has ` +
+      `<p>The charge for web order <strong>#${escape(order.id)}</strong> (<strong>${moneyText(order.total_cents)} CAD</strong>) has ` +
       (options.needsPerson ? 'needed a person ' : `had no answer from ${provider} `) +
       `${options.reminder ? 'for a day now' : 'for more than 15 minutes'}. ${options.needsPerson ? 'These' : 'The buyer may or may not have paid, so these'} items stay held and off sale:</p>` +
       `<table style="border-collapse:collapse">${itemRows(items)}</table>` +
@@ -836,7 +835,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const C = EMAIL_COLORS;
     const provider = order.provider === 'paypal' ? 'PayPal' : 'Square';
     return (
-      `<p>Web order <strong>#${escape(order.id)}</strong> (<strong>${money(order.total_cents)} CAD</strong>) was cancelled, but ${provider} still holds money for it. The shop does not record this payment by itself, and the items are not held:</p>` +
+      `<p>Web order <strong>#${escape(order.id)}</strong> (<strong>${moneyText(order.total_cents)} CAD</strong>) was cancelled, but ${provider} still holds money for it. The shop does not record this payment by itself, and the items are not held:</p>` +
       `<table style="border-collapse:collapse">${itemRows(items)}</table>` +
       (reason ? `<p><strong>Last payment check:</strong> ${escape(reason)}.</p>` : '') +
       `<p><strong>What to do:</strong> look the order up in ${provider} and refund what is left of the payment there, or agree with the buyer.</p>` +
@@ -857,7 +856,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const C = EMAIL_COLORS;
     const provider = order.provider === 'paypal' ? 'PayPal' : 'Square';
     return (
-      `<p>${provider} accepted a refund of <strong>${money(amountCents)} CAD</strong> on web order <strong>#${escape(order.id)}</strong>, but did not complete it. The buyer did not get this money back and has not been emailed about it, and no items went back on sale:</p>` +
+      `<p>${provider} accepted a refund of <strong>${moneyText(amountCents)} CAD</strong> on web order <strong>#${escape(order.id)}</strong>, but did not complete it. The buyer did not get this money back and has not been emailed about it, and no items went back on sale:</p>` +
       `<table style="border-collapse:collapse">${itemRows(items)}</table>` +
       `<p><strong>What to do:</strong> look the order up in ${provider} to see why, then refund it again in the admin.</p>` +
       emailButton(`${site()}/admin#Orders/${order.id}`, `Open order #${order.id} in Admin`) +
@@ -896,11 +895,11 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
         (i) =>
           `<tr><td style="padding:4px 8px 4px 0;vertical-align:middle;width:20px">${doodle(i.is_preorder ? 'sparkle' : 'heart-pink', 16)}</td>` +
           `<td style="padding:4px 12px 4px 0">${escape(i.name)}${i.is_preorder ? ' <em>(pre-order)</em>' : ''}</td>` +
-          `<td style="padding:4px 12px;white-space:nowrap">× ${escape(i.quantity)}</td><td style="padding:4px 0;text-align:right;white-space:nowrap">${money(Number(i.unit_price_cents) * Number(i.quantity))}</td></tr>`,
+          `<td style="padding:4px 12px;white-space:nowrap">× ${escape(i.quantity)}</td><td style="padding:4px 0;text-align:right;white-space:nowrap">${moneyText(Number(i.unit_price_cents) * Number(i.quantity))}</td></tr>`,
       )
       .join('');
     const total = (label: string, cents: unknown, bold = false) =>
-      `<tr><td colspan="3" style="padding:2px 12px 2px 0;text-align:right">${bold ? `<strong>${label}</strong>` : label}</td><td style="padding:2px 0;text-align:right">${bold ? `<strong>${money(cents)}</strong>` : money(cents)}</td></tr>`;
+      `<tr><td colspan="3" style="padding:2px 12px 2px 0;text-align:right">${bold ? `<strong>${label}</strong>` : label}</td><td style="padding:2px 0;text-align:right">${bold ? `<strong>${moneyText(cents)}</strong>` : moneyText(cents)}</td></tr>`;
     const hasPreorder = items.some((i) => i.is_preorder);
     const handling_ =
       handling.days_min === handling.days_max

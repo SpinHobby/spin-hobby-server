@@ -240,6 +240,9 @@ describe('choosing which photos go where', () => {
 
   it('makes the eBay copy only when no other photo is being worked on', async () => {
     const d = await draftFromUpload('choices-queue.jpg');
+    // a photo that is not finished yet (a PNG): a finished JPEG goes to eBay as it is, and has nothing to wait for
+    const { url } = d.photos.find((p) => p.key === 'studio')!;
+    stored.set(url.split('/public/product-images/')[1], await sharp(read(url)).png().toBuffer());
     vi.spyOn(quickAdd, 'add').mockImplementation(async (_a, dto) => ({
       id: 'SQ_QUEUE',
       name: dto.name,
@@ -271,6 +274,34 @@ describe('choosing which photos go where', () => {
     }
     await Promise.all([working, added]);
     expect(copies()).toBe(before + 1);
+  });
+
+  it('gives eBay a finished photo as it is, byte for byte', async () => {
+    const d = await draftFromUpload('choices-finished.jpg');
+    vi.spyOn(quickAdd, 'add').mockImplementation(async (_a, dto) => ({
+      id: 'SQ_FINISHED',
+      name: dto.name,
+      photos: dto.imageUrls.length,
+    }));
+    vi.spyOn(photos, 'list').mockResolvedValue({ shown: [], hidden: [] });
+    const finished = read(d.photos.find((p) => p.key === 'studio')!.url);
+    await http
+      .post(`/admin/imports/${d.id}/add`)
+      .set(asStaff)
+      .send({
+        name: 'Finished',
+        priceCents: 4000,
+        stockCount: 1,
+        hidden: true,
+        photos: [{ key: 'studio', square: true, ebay: true }],
+      })
+      .expect(200);
+    const [copy] = (
+      await pglite.query<{ image_url: string }>(
+        "select image_url from public.channel_photos where square_item_id = 'SQ_FINISHED'",
+      )
+    ).rows;
+    expect(read(copy.image_url).equals(finished)).toBe(true);
   });
 
   it('refuses a photo the draft does not have, and a choice of nothing', async () => {

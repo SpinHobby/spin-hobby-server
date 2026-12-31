@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyDiscount, normalizeCode, type DiscountRule } from './discount-math.js';
+import { applyDiscount, discountLabel, normalizeCode, type DiscountRule } from './discount-math.js';
 
 const rule = (over: Partial<DiscountRule> = {}): DiscountRule => ({
   code: 'SPRING10',
@@ -35,6 +35,7 @@ describe('applyDiscount', () => {
     [rule({ ends_at: '2026-10-29T11:59:59Z' }), 'That code has expired.'],
     [rule({ max_uses: 3, uses: 3 }), 'That code has been used up.'],
     [rule({ min_subtotal_cents: 5000 }), 'That code needs an order of $50.00 or more.'],
+    [rule({ min_subtotal_cents: 100_000 }), 'That code needs an order of $1,000.00 or more.'],
   ])('refuses %#', (r, message) => {
     expect(applyDiscount(r, 4000, { now: NOW })).toEqual({ cents: 0, message });
   });
@@ -57,5 +58,15 @@ describe('applyDiscount', () => {
 
   it('reads codes however they are typed', () => {
     expect(normalizeCode('  spring 10 ')).toBe('SPRING10');
+  });
+});
+
+describe('discountLabel', () => {
+  it.each([
+    ['percent', 10, '10% off'],
+    ['amount', 500, '$5.00 off'],
+    ['amount', 123_450, '$1,234.50 off'],
+  ] as const)('writes %s %i as %s', (kind, value, label) => {
+    expect(discountLabel({ kind, value })).toBe(label);
   });
 });
