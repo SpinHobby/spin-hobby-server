@@ -332,6 +332,7 @@ export class ImportsService {
     source: {
       originalUrl?: string | null;
       productRect?: ProductRect | null;
+      /** The size chosen with the photo, given (undefined for none) when the draft comes from a listing job; left out when it does not. */
       photoSide?: PhotoSide;
     } = {},
     clean: { buffer: Buffer; mimetype: string } | null = null,
@@ -361,10 +362,15 @@ export class ImportsService {
       originalUrl && source.productRect
         ? await this.cropped(originalUrl, source.productRect)
         : null;
+    // a listing job says which size was chosen, or that none was; a draft sent again without a job says neither, so its size stays
+    const photoSide =
+      'photoSide' in source
+        ? source.photoSide
+        : (existing?.details as Partial<DraftInput['details']> | undefined)?.photoSide;
     // when the app sent it: a draft sent again for the same photo is a new draft to review, which the admin tells apart by this
     const details = JSON.stringify({
       ...draft.details,
-      photoSide: source.photoSide,
+      photoSide,
       receivedAt: new Date().toISOString(),
     });
     if (existing) {

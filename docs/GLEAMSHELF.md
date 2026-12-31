@@ -28,8 +28,8 @@ are only a start for the card's two fields: a product gets what the add sends.
 
 **Photo size.** Staff can choose a size for the photos they send in "Make drafts from photos": `photoSide` (2048, 3072 or 4096, the longest side) in the upload's
 `options`. The photo computer is handed it in the job's `options` (`POST /gleamshelf/listing-jobs/claim`), it stays on the draft (`details.photoSide`, set from the
-job, never from the app's draft), and adding the draft keeps the product's photos in Square at that size instead of the shop's setting. Left out, the job has no
-`photoSide` and the shop's setting holds. A photo is never enlarged to reach a size when it is sent to Square, and the upload limits stay as they are.
+job, never from the app's draft; a draft the app sends again without a job keeps the size it had), and adding the draft keeps the product's photos in Square at
+that size instead of the shop's setting. Left out, the job has no `photoSide` and the shop's setting holds. A photo is never enlarged to reach a size when it is sent to Square, and the upload limits stay as they are.
 
 The draft's **alt text** (`altText`, what the photo shows in words, made by the app from the title and series; `details.altText`, at most 125 characters, one
 line of plain text, never HTML) can be changed on the draft's card. Adding the product saves it on its first website photo (`product_images.alt_text`), and

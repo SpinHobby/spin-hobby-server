@@ -371,6 +371,30 @@ describe('the photo size', () => {
     expect((await drafted(w, again.id, sent)).details.photoSide).toBe(2048);
   });
 
+  it('stays with a draft the app sends again by itself, until its photo is sent with another choice', async () => {
+    const w = await worker('Resend size PC');
+    const sent = draft({ sourceKey: 'listing-size-0004' });
+    const job = await claimed(w, 'resent.jpg', { photoSide: 4096 });
+    const made = await drafted(w, job.id, sent);
+    const resent = await http
+      .post('/gleamshelf/imports')
+      .set(w.as)
+      .field('draft', JSON.stringify({ ...sent, title: 'Sent again' }))
+      .attach('photo', PHOTO, { filename: 'p.jpg', contentType: 'image/jpeg' })
+      .expect(200);
+    expect(resent.body).toMatchObject({ id: made.id, created: false });
+    const inbox = (await http.get('/admin/imports').set(asStaff).expect(200)).body.imports;
+    expect(inbox.find((x: { id: string }) => x.id === made.id)).toMatchObject({
+      title: 'Sent again',
+      details: { photoSide: 4096 },
+    });
+    // the same photo uploaded again with no size chosen: the shop's setting, not the size chosen before
+    const plain = await claimed(w, 'resent-plain.jpg', {});
+    const last = await drafted(w, plain.id, sent);
+    expect(last.id).toBe(made.id);
+    expect(last.details).not.toHaveProperty('photoSide');
+  });
+
   it('must be one of the three there are', async () => {
     const before = (await list()).jobs.length;
     const res = await upload(['odd.jpg'], { photoSide: 9000 }).expect(400);
