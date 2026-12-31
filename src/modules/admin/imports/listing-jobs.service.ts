@@ -40,13 +40,22 @@ interface JobRow {
   step: string | null;
   started_at: string | null;
   lease_until: string | null;
+}
+/** A job in the admin's list, with what it shows of the draft made from it. The list is loaded again and again: only what it uses is read. */
+interface ListedJob extends Omit<
+  JobRow,
+  'options' | 'source_url' | 'attempts' | 'worker_id' | 'details'
+> {
+  flags: string[] | null;
+  seconds: number | null;
   draft_title: string | null;
   draft_status: string | null;
   draft_series: string | null;
-  draft_details: Record<string, unknown> | null;
+  /** What the web lookup read the product as, of a draft still to be reviewed. */
+  draft_read: string | null;
 }
 
-const present = (r: JobRow) => ({
+const present = (r: ListedJob) => ({
   id: r.id,
   batchId: r.batch_id,
   fileName: r.file_name,
@@ -54,8 +63,8 @@ const present = (r: JobRow) => ({
   draftId: r.import_id,
   draftTitle: r.draft_title,
   draftStatus: r.draft_status,
-  flags: r.details.flags ?? [],
-  seconds: r.details.seconds ?? null,
+  flags: r.flags ?? [],
+  seconds: r.seconds,
   error: r.error,
   progress: r.status === 'running' ? (r.progress ?? 0) : null,
   step: r.status === 'running' ? r.step : null,
@@ -201,8 +210,11 @@ export class ListingJobsService {
   // ---- what the admin sees ----------------------------------------------------------------------------------------------------------
 
   async list() {
-    const rows = await this.db.many<JobRow>(
-      `select j.*, i.title as draft_title, i.status as draft_status, i.series as draft_series, i.details as draft_details
+    const rows = await this.db.many<ListedJob>(
+      `select j.id, j.batch_id, j.file_name, j.status, j.import_id, j.error, j.created_at, j.progress, j.step, j.started_at, j.lease_until,
+              j.details->'flags' as flags, j.details->'seconds' as seconds,
+              i.title as draft_title, i.status as draft_status, i.series as draft_series,
+              case when i.status = 'draft' then i.details->'lookup'->>'read' end as draft_read
          from public.listing_jobs j left join public.product_imports i on i.id = j.import_id
         order by j.created_at desc, j.file_name limit 120`,
     );
@@ -217,10 +229,8 @@ export class ListingJobsService {
     const alreadyInShop = new Map(
       waiting.map((r) => [
         r.id,
-        this.imports.matchesFor(
-          { title: r.draft_title!, series: r.draft_series, details: r.draft_details ?? {} },
-          products,
-        )[0]?.name ?? null,
+        this.imports.matchesFor(r.draft_title!, r.draft_series, r.draft_read, products)[0]?.name ??
+          null,
       ]),
     );
     return {
@@ -393,7 +403,11 @@ export class ListingJobsService {
       rawDraft,
       image,
       cutout,
-      { originalUrl: job.source_url, productRect: details.productRect },
+      {
+        originalUrl: job.source_url,
+        productRect: details.productRect,
+        photoSide: parsePhotoOptions(job.options).photoSide,
+      },
       clean,
     );
     const done = await this.db.one<{ source_url: string | null }>(

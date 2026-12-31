@@ -4,7 +4,7 @@ import { Access } from '../../auth/access.js';
 import { JobNewsQuery } from './dto/job-news.query.js';
 import { waitForJobNews } from './job-news.js';
 
-/** The Photos and Descriptions screens wait here for the photo computer's news instead of asking for their lists on a timer. */
+/** The Photos, Descriptions and Make drafts screens wait here for the photo computer's news instead of asking for their lists on a timer. */
 @ApiTags('Admin: job news')
 @Controller('admin/job-news')
 @Access('staff')

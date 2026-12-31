@@ -51,3 +51,35 @@ describe('parseDraft altText', () => {
     expect(alt('Rem <b>"Figure"</b> & box')).toBe('Rem <b>"Figure"</b> & box');
   });
 });
+
+describe('parseDraft condition and boxCondition', () => {
+  const condition = (value?: unknown) =>
+    parseDraft({ ...base, condition: value }).details.condition;
+  const box = (value?: unknown) =>
+    parseDraft({ ...base, boxCondition: value }).details.boxCondition;
+
+  it("stores the app's words as the shop's values where they mean the same", () => {
+    expect(condition('New')).toBe('new');
+    expect(condition('Used')).toBe('used');
+    expect(box('Damaged')).toBe('damaged');
+    expect(box('Damaged box')).toBe('damaged');
+    expect(box('No box')).toBe('no_box');
+  });
+
+  it("takes the shop's own values", () => {
+    for (const v of ['new', 'like_new', 'used', 'damaged']) expect(condition(v)).toBe(v);
+    for (const v of ['sealed', 'opened', 'damaged', 'no_box']) expect(box(v)).toBe(v);
+  });
+
+  it('never guesses: a word the shop has no value for stays the word', () => {
+    expect(condition('Opened')).toBe('Opened');
+    expect(box('Good')).toBe('Good');
+    expect(box(' minor wear ')).toBe('Minor wear');
+  });
+
+  it('drops anything else, and still takes the draft', () => {
+    for (const odd of [undefined, null, '', 'Mint', 'No box', 'constructor', 7, ['New'], {}])
+      expect(condition(odd)).toBeNull();
+    for (const odd of [undefined, null, 'Mint', 'New', 7]) expect(box(odd)).toBeNull();
+  });
+});

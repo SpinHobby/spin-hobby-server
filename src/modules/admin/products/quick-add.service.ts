@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { AppError, errorText, notFound } from '../../../common/errors.js';
+import type { PhotoSide } from '../../../common/photo-side.js';
 import { Db } from '../../../database/db.service.js';
 import { squareAccessToken, squareLocationId } from '../../../config/square.config.js';
 import { SquareCatalogClient } from '../../../integrations/square/square-catalog.client.js';
@@ -95,7 +96,8 @@ export class QuickAddService {
     return next;
   }
 
-  async add(adminId: string, dto: QuickAddDto) {
+  /** `chosenSide`: the size to keep this product's photos at; left out, the shop's own setting. */
+  async add(adminId: string, dto: QuickAddDto, chosenSide?: PhotoSide) {
     if (!squareAccessToken() || !squareLocationId())
       throw new AppError('Square is not connected, so products cannot be added there yet.', 503);
     if (dto.availability === 'preorder' && !dto.orderByDate)
@@ -111,7 +113,7 @@ export class QuickAddService {
     if (dto.artworkCrop && buffers.length)
       buffers[0] = await cropToArtworkRegion(buffers[0], dto.artworkCrop);
 
-    const photoSide = await this.store.photoSide();
+    const photoSide = chosenSide ?? (await this.store.photoSide());
 
     const squareCategoryId = dto.category?.trim()
       ? await this.square.getOrCreateCategoryId(dto.category.trim()).catch(() => undefined)
