@@ -206,6 +206,7 @@ describe('the photo cropped by the photo computer', () => {
       [{ bytes: jpeg, type: 'image/heic' }, 400, /must be a JPEG/],
       [{ bytes: await crop().png().toBuffer() }, 400, /must be a JPEG/],
       [{ bytes: Buffer.from('not a photo') }, 400, /must be a JPEG/],
+      [{ bytes: Buffer.alloc(0) }, 400, /must be a JPEG/],
       [{ bytes: await crop(300, 15).toBuffer() }, 400, /at least 16 pixels/],
       [{ bytes: Buffer.alloc(6 * 1024 * 1024 + 1, jpeg) }, 413, /large/i],
     ];

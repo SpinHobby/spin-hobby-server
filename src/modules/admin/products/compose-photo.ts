@@ -182,8 +182,9 @@ const MIN_CROP_SIDE = 16;
  * and nothing else, so it is not unpacked here. Any other JPEG is made again, which takes out what the camera wrote into it (its place too).
  */
 export async function receivedCrop(file: { buffer: Buffer; mimetype: string }): Promise<Buffer> {
+  // (sharp throws at once on an empty file, before there is a promise to catch)
   const meta =
-    file.mimetype === 'image/jpeg'
+    file.mimetype === 'image/jpeg' && file.buffer.length > 0
       ? await sharp(file.buffer)
           .metadata()
           .catch(() => null)

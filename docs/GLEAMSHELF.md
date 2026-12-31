@@ -122,6 +122,8 @@ make the crop itself and send it with `POST /gleamshelf/listing-jobs/:id/result`
   the place a photo was taken never gets through.
 - **Refused** with `400`, nothing stored and the job still held: another content type, a file that is not a JPEG whatever it is called, one that
   cannot be read, or one under 16 pixels a side. A file over 6 MB is refused too (`413`). When the crop cannot be made or would be too small, leave the field out.
+- **Not checked:** the picture data itself. The server looks at the file's structure, not its pixels, so a JPEG with part of its picture data
+  missing can be accepted and kept as it is. Send only a file that was written completely.
 - **Left out:** exactly as before. The server makes the crop from `productRect`, and there is none without a `productRect`.
 - **An API from before this field** refuses the whole result (`400`, `error` "Unexpected file field - cropped"; older versions of the upload
   library said "Unexpected field"): send it again without `cropped`, before leaving out `clean` or `cutout`. The job is still held. Look for
