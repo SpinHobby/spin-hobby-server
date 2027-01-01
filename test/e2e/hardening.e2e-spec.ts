@@ -53,6 +53,12 @@ describe('rate limits', () => {
     expect(Number(blocked.headers['retry-after'])).toBeLessThanOrEqual(60);
   });
 
+  it('limits asking for restock alerts like the other email forms', async () => {
+    const ask = () => http.post('/alerts').send({});
+    for (let i = 0; i < 20; i++) expect((await ask()).status).not.toBe(429);
+    expect((await ask()).status).toBe(429);
+  });
+
   it('applies the tighter limit to sensitive routes only', async () => {
     for (let i = 0; i < 11; i++) await login();
     expect((await http.get('/products').expect(200)).body).toBeDefined();

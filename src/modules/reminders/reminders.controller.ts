@@ -63,7 +63,7 @@ export class RemindersController {
   @HttpCode(200)
   @Access('public')
   @RateLimit({ limit: 30, windowMs: 60_000 })
-  async saveCart(@Body() body: unknown) {
+  async saveCart(@CurrentUser() user: AppUser | null, @Body() body: unknown) {
     const b = (body ?? {}) as { email?: unknown; lines?: unknown };
     const email = emailValue(b.email);
     if (!Array.isArray(b.lines) || b.lines.length > 50)
@@ -82,7 +82,7 @@ export class RemindersController {
         throw new AppError('Each line needs a variationId and a quantity from 1 to 99.');
       return { variationId, quantity: q };
     });
-    return { success: true, ...(await this.carts.save(email, lines)) };
+    return { success: true, ...(await this.carts.save(email, lines, user)) };
   }
 
   /** The cart behind a reminder email's link, to put back in the shopper's cart: products still for sale and their quantities. */

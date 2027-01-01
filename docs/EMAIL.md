@@ -263,6 +263,18 @@ With `RESTOCK_EMAILS=on` it also goes out by itself (`restock-news.service.ts`, 
 - **Switching it on writes to people already waiting** whose item is in stock now, if they asked in the last 180 days. Older alerts are
   left for staff to send. Look at the waiting alerts in Admin > Products first.
 
+## Cart reminders
+
+A box at checkout, never ticked for the shopper, asks for one email about a cart left unpaid for 3 hours (`cart-reminder.service.ts`, run
+by the reminders scheduler every 15 minutes; tables `cart_reminders` and `cart_reminder_links`).
+
+- At most one reminder a week to an address, however often its cart is saved again, and at most 30 from the whole shop in any 24 hours.
+  Carts past that wait for a later round, or are forgotten 7 days after they were last saved.
+- Never after the same email has paid for an order, and never to an address that said stop. A guest who ticks the box again after a
+  stop gets no reminder; signed in with that address confirmed, ticking it is a new yes.
+- It never queues (`queue: false`): near Resend's limit for news, or when Resend answers "wait" (429), the round stops and the cart is
+  checked again (paid, stopped, sold) before a later round sends it. If sending fails outright, it is not tried again.
+
 ## Asking for a review
 
 Ten days after an order ships (`REVIEW_REQUEST_DAYS`; `0` turns it off), its shopper gets one email, "How is your Spin Hobby
@@ -295,8 +307,9 @@ link to New arrivals (`win-back.service.ts`, run by the reminders scheduler ever
 - A signed-in customer's addresses count as one person: an open or recent order, a win-back email, or a stop under any address of the
   same account counts for all of them.
 - A stop is for good. Every stop link (cart reminder `/reminders/stop`, review request `/reviews/stop`, win-back `/win-back/stop`)
-  writes the address and the time to `marketing_stops`, which nothing clears. Ticking the cart-reminder box later clears
-  `email_opt_outs` (cart reminders and review requests come again: a new yes to those) but never brings this email back. The
+  writes the address and the time to `marketing_stops`, which nothing clears. Ticking the cart-reminder box later, signed in to the
+  address's own confirmed account, clears `email_opt_outs` (cart reminders and review requests come again: a new yes to those) but
+  never brings this email back. Ticked by a guest, the box does not undo a stop. The
   migration copies everyone in `email_opt_outs` into `marketing_stops`. That copy cannot reach anyone who said stop and then ticked the cart box before this
   shipped: the cart box already took them out of `email_opt_outs`, so their stop is not carried over. The win-back stop link
   also stops review requests and cart reminders. Emails about an order

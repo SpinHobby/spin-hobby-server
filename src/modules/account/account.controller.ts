@@ -166,6 +166,7 @@ export class AccountController {
   /** "Email me when this is back in stock." Open to guests; signed-in customers are linked to the alert. */
   @Post('alerts')
   @HttpCode(200)
+  @RateLimit({ limit: 20, windowMs: 60_000 })
   async createAlert(@CurrentUser() user: AppUser | null, @Body() dto: CreateAlertDto) {
     await this.alerts.subscribe(dto.email, dto.variationId, user?.id ?? null);
     return { success: true };

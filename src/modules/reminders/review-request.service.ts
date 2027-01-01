@@ -86,7 +86,7 @@ export class ReviewRequestService {
       'insert into public.email_opt_outs (email) values ($1) on conflict do nothing',
       [row.billing_email],
     );
-    // kept apart from email_opt_outs, which ticking the cart box clears: a yes to cart reminders is not a yes to marketing email
+    // kept apart from email_opt_outs, which ticking the cart box can clear: a yes to cart reminders is not a yes to marketing email
     await this.db.exec(
       'insert into public.marketing_stops (email) values ($1) on conflict (email) do update set stopped_at = now()',
       [row.billing_email],
