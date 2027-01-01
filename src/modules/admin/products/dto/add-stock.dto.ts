@@ -13,7 +13,10 @@ export class AddStockDto {
   @Rule((v) => positiveInteger(v, 'quantity', 10_000))
   quantity!: number;
 
-  /** The admin's own key for this one addition: sending the same one again (after an error) adds the units once. */
+  /**
+   * The admin's own key for this one addition. For a product kept in Square, sending the same one again (after an error) adds the units
+   * once. A hand-entered product does not use it: every request adds its units.
+   */
   @Provided()
   @Rule(requestKey)
   requestKey?: string;
