@@ -495,7 +495,7 @@ describe('a draft made again after one of its photos was edited', () => {
     return edited.url;
   };
   /** The draft as the app sends it by itself, with a clean photo. */
-  const send = async (as: object, sourceKey: string, title = 'Rem Figure') =>
+  const send = async (as: Record<string, string>, sourceKey: string, title = 'Rem Figure') =>
     (
       await http
         .post('/gleamshelf/imports')
