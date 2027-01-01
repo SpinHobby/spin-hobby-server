@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { CASHIER_CATEGORY_ID } from '../../src/config/square.config.js';
 import { SquareCatalogClient } from '../../src/integrations/square/square-catalog.client.js';
 import { mockFetch } from '../support/harness.js';
-import { startShop } from '../support/shop.js';
+import { address, startShop } from '../support/shop.js';
 
 const shop = await startShop();
 afterAll(shop.close);
@@ -459,6 +459,171 @@ describe('move a product into Square', () => {
       expect(spies.create).toHaveBeenCalledTimes(1); // never a second copy
     } finally {
       net.restore();
+      Object.values(spies).forEach((s) => s.mockRestore());
+    }
+  });
+
+  /** A checkout for one unit, as a shopper's browser sends it. */
+  const checkout = (variationId: string) =>
+    http.post('/checkout/intent').send({
+      quote: {
+        items: [{ variationId, quantity: 1 }],
+        shippingMethod: 'standard',
+        country: 'CA',
+        province: 'AB',
+      },
+      email: 'fan@example.com',
+      billing: address,
+      shipping: address,
+    });
+  /** The same with PayPal faked, left unpaid: returns the order's number. */
+  const openCheckout = async (variationId: string) => {
+    const paypal = mockFetch({
+      '/v1/oauth2/token': () => ({ access_token: 'tok' }),
+      '/v2/checkout/orders': () => ({ id: `PP-${Math.random()}` }),
+    });
+    try {
+      return (await checkout(variationId).expect(200)).body.orderId as number;
+    } finally {
+      paypal.restore();
+    }
+  };
+  const sellable = async (id: string) =>
+    (
+      await pglite.query<{ is_sellable: boolean }>(
+        'select is_sellable from public.catalog_variations where square_item_id = $1',
+        [id],
+      )
+    ).rows[0].is_sellable;
+  const stockOf = async (id: string) =>
+    (
+      await pglite.query<{ quantity: number }>(
+        'select quantity from public.inventory_snapshots where square_variation_id = $1',
+        [`${id}-v`],
+      )
+    ).rows[0].quantity;
+
+  it('waits for an open checkout: nothing is made in Square until it has ended', async () => {
+    await pglite.query("delete from public.catalog_products where square_item_id = 'SQ_NEW'"); // an earlier test's move
+    const id = await createLocal('Checkout mover');
+    const orderId = await openCheckout(`${id}-v`);
+    const spies = squareSpies();
+    const net = fakes({ name: 'Checkout mover' });
+    try {
+      const refused = await http
+        .post(`/admin/products/${id}/transfer-to-square`)
+        .set(as(owner))
+        .expect(409);
+      expect(refused.body).toMatchObject({
+        code: 'OPEN_CHECKOUT',
+        error:
+          'Someone is checking out with this product right now. Try again in about 30 minutes.',
+      });
+      expect(spies.create).not.toHaveBeenCalled();
+      await expectUntouched(id, net);
+      expect(await sellable(id)).toBe(true);
+
+      // a move cut short by a restart left it off sale: being refused now puts it back
+      await pglite.query(
+        'update public.catalog_variations set is_sellable = false where square_item_id = $1',
+        [id],
+      );
+      await http.post(`/admin/products/${id}/transfer-to-square`).set(as(owner)).expect(409);
+      expect(await sellable(id)).toBe(true);
+
+      // once that checkout has ended (here: let go by staff) the product moves, from the off-sale state too
+      await http.post(`/admin/orders/${orderId}/cancel`).set(as(staff)).send({}).expect(200);
+      await pglite.query(
+        'update public.catalog_variations set is_sellable = false where square_item_id = $1',
+        [id],
+      );
+      await http.post(`/admin/products/${id}/transfer-to-square`).set(as(owner)).expect(200);
+      expect(spies.stock).toHaveBeenLastCalledWith('SQ_NEW_V', 3);
+    } finally {
+      net.restore();
+      Object.values(spies).forEach((s) => s.mockRestore());
+    }
+  });
+
+  it('can’t be bought while it moves, and a stock change meanwhile undoes the move', async () => {
+    const id = await createLocal('Busy mover');
+    const spies = squareSpies();
+    const net = fakes({ name: 'Busy mover' });
+    let during: { status: number; body: { code?: string } } | undefined;
+    spies.photos.mockImplementation(async (_id, _name, buffers) => {
+      during = await checkout(`${id}-v`);
+      await pglite.query(
+        'update public.inventory_snapshots set quantity = 0 where square_variation_id = $1',
+        [`${id}-v`],
+      );
+      return buffers.length;
+    });
+    try {
+      const failed = await http
+        .post(`/admin/products/${id}/transfer-to-square`)
+        .set(as(owner))
+        .expect(409);
+      expect(during).toMatchObject({ status: 409, body: { code: 'CART_CHANGED' } });
+      expect(failed.body.error).toMatch(/stock changed while the product was being moved/);
+      expect(failed.body.error).toMatch(/The move was undone/);
+      expect(spies.remove).toHaveBeenCalledWith('SQ_NEW');
+      await expectUntouched(id, net);
+      expect(await stockOf(id)).toBe(0); // the sale stands
+      expect(await sellable(id)).toBe(true); // sold out, as any other product is
+    } finally {
+      net.restore();
+      Object.values(spies).forEach((s) => s.mockRestore());
+    }
+  });
+
+  it('a checkout found open at the last step undoes the move', async () => {
+    const id = await createLocal('Late checkout mover');
+    const orderId = await openCheckout(`${id}-v`);
+    await pglite.query("update public.orders set status = 'cancelled' where id = $1", [orderId]);
+    const spies = squareSpies();
+    const net = fakes({ name: 'Late checkout mover' });
+    spies.photos.mockImplementation(async (_id, _name, buffers) => {
+      await pglite.query("update public.orders set status = 'pending' where id = $1", [orderId]);
+      return buffers.length;
+    });
+    try {
+      const failed = await http
+        .post(`/admin/products/${id}/transfer-to-square`)
+        .set(as(owner))
+        .expect(409);
+      expect(failed.body.code).toBe('OPEN_CHECKOUT');
+      await expectUntouched(id, net);
+      expect(await sellable(id)).toBe(true);
+    } finally {
+      net.restore();
+      Object.values(spies).forEach((s) => s.mockRestore());
+    }
+  });
+
+  it('is back on sale after any failed move, whether or not Square let go of its copy', async () => {
+    const id = await createLocal('Failing mover');
+    const spies = squareSpies((count) => count - 1);
+    const net = fakes({ name: 'Failing mover' });
+    try {
+      spies.create.mockRejectedValueOnce(new Error('Square is down'));
+      await http.post(`/admin/products/${id}/transfer-to-square`).set(as(owner)).expect(502);
+      expect(await sellable(id)).toBe(true);
+
+      spies.remove.mockRejectedValueOnce(new Error('Square is down'));
+      await http.post(`/admin/products/${id}/transfer-to-square`).set(as(owner)).expect(502);
+      expect(await sellable(id)).toBe(true);
+    } finally {
+      net.restore();
+    }
+    // it can be bought again, and moved once that checkout has ended
+    const orderId = await openCheckout(`${id}-v`);
+    await http.post(`/admin/orders/${orderId}/cancel`).set(as(staff)).send({}).expect(200);
+    const again = fakes({ name: 'Failing mover' });
+    spies.photos.mockImplementation((_i, _n, buffers) => Promise.resolve(buffers.length));
+    try {
+      await http.post(`/admin/products/${id}/transfer-to-square`).set(as(owner)).expect(200);
+    } finally {
+      again.restore();
       Object.values(spies).forEach((s) => s.mockRestore());
     }
   });
