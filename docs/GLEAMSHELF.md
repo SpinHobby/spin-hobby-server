@@ -128,6 +128,10 @@ in our database). "Make the full draft anyway" is `POST /admin/listing-jobs/draf
 goes back in the queue with `fullDraft: true` in the job's `options`, the photo computer does not ask, and the full draft replaces the short one. A
 draft made again with base photos has `fullDraft` too. Left out of `options` otherwise.
 
+**A photo uploaded again.** While its draft waits for review, the new draft replaces it. When that draft was added or rejected, the upload gives a new draft
+beside it (its `source_key` ends in the listing job's id); the handled one stays as it is. `POST /gleamshelf/imports` (`npm run push`) still never brings a
+handled draft back, nor does a draft that was handled while it was being made again.
+
 ## Backgrounds (the shop's own, not Square's)
 
 Gleamshelf sends each finished photo twice: on its white studio square (`photo`) and as the product alone on a transparent background (`cutout`, on every

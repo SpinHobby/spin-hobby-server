@@ -305,6 +305,110 @@ describe('a photo computer', () => {
   });
 });
 
+describe('a photo uploaded again after its draft was handled', () => {
+  const KEY = 'listing_source_handled';
+  const inbox = async () =>
+    (await http.get('/admin/imports').set(asStaff).expect(200)).body.imports as {
+      id: string;
+      title: string;
+      photos: { key: string; url: string }[];
+    }[];
+  const statusOf = async (id: string) =>
+    (await http.get(`/admin/imports/${id}`).set(asStaff).expect(200)).body.draft.status as string;
+  const claimNamed = async (w: Awaited<ReturnType<typeof worker>>, name: string) => {
+    let job = await w.claim();
+    while (job && job.fileName !== name) job = await w.claim();
+    return job!;
+  };
+  /** Uploads the photo and lets the photo computer finish it: the draft its job points at. */
+  const made = async (w: Awaited<ReturnType<typeof worker>>, name: string, title = 'Made') => {
+    await upload([name]).expect(200);
+    const job = await claimNamed(w, name);
+    const { draftId } = (await w.submit(job.id, draft({ sourceKey: KEY, title })).expect(200)).body;
+    expect((await list()).jobs.find((j) => j.id === job.id)).toMatchObject({
+      status: 'done',
+      draftId,
+    });
+    return { id: draftId as string, sourceUrl: job.sourceUrl };
+  };
+  const reject = (id: string) =>
+    http.post(`/admin/imports/${id}/reject`).set(asStaff).send({}).expect(200);
+
+  it('gives a new draft to review, and the handled one stays as it is', async () => {
+    const w = await worker('Uploaded again PC');
+    const first = await made(w, 'handled-1.jpg');
+    await reject(first.id);
+    const second = await made(w, 'handled-2.jpg', 'Made again');
+    expect(second.id).not.toBe(first.id);
+    const card = (await inbox()).find((d) => d.id === second.id)!;
+    expect(card.title).toBe('Made again');
+    expect(card.photos.find((p) => p.key === 'original')!.url).toBe(second.sourceUrl);
+    const photo = second.sourceUrl.split('/').at(-1)!;
+    expect(
+      storage.calls.filter((c) => JSON.stringify(c.body?.prefixes ?? []).includes(photo)),
+    ).toEqual([]);
+    expect(await statusOf(first.id)).toBe('rejected');
+
+    // that draft made again from its card: the same draft, not a third one
+    const again = () =>
+      http
+        .post(`/admin/listing-jobs/drafts/${second.id}`)
+        .set(asStaff)
+        .send({ fullDraft: true })
+        .expect(200);
+    await again();
+    const job = await claimNamed(w, 'handled-2.jpg');
+    const remade = await w.submit(job.id, draft({ sourceKey: KEY, title: 'Remade' })).expect(200);
+    expect(remade.body.draftId).toBe(second.id);
+    // and so does uploading the photo once more while that draft waits
+    expect((await made(w, 'handled-3.jpg', 'Third upload')).id).toBe(second.id);
+    expect((await inbox()).filter((d) => d.id === second.id).map((d) => d.title)).toEqual([
+      'Third upload',
+    ]);
+
+    // a draft rejected while it was being made again does not come back: nobody uploaded it anew
+    await again();
+    const late = await claimNamed(w, 'handled-3.jpg');
+    await reject(second.id);
+    const before = (await inbox()).length;
+    const handled = await w.submit(late.id, draft({ sourceKey: KEY })).expect(200);
+    expect(await inbox()).toHaveLength(before);
+    // and its job points at the draft that was being made again, not at the first one of that photo
+    expect(handled.body.draftId).toBe(second.id);
+  });
+
+  it('gives a new draft after the first was added too, but not when the app sends a folder again', async () => {
+    await pglite.query(
+      "insert into public.product_imports (source_key, title, status) values ($1, 'Added before', 'added')",
+      ['listing_source_added'],
+    );
+    const w = await worker('Added before PC');
+    await upload(['added-before.jpg']).expect(200);
+    const sent = draft({ sourceKey: 'listing_source_added', title: 'Uploaded anew' });
+    const pushed = await http
+      .post('/gleamshelf/imports')
+      .set(w.as)
+      .field('draft', JSON.stringify(sent))
+      .attach('photo', PHOTO, { filename: 'p.jpg', contentType: 'image/jpeg' })
+      .expect(200);
+    expect(pushed.body).toMatchObject({ created: false, status: 'added' });
+    expect((await inbox()).some((d) => d.title === 'Uploaded anew')).toBe(false);
+    const job = await claimNamed(w, 'added-before.jpg');
+    const { draftId } = (await w.submit(job.id, sent).expect(200)).body;
+    expect((await inbox()).find((d) => d.id === draftId)?.title).toBe('Uploaded anew');
+    // a key as long as a key may be still makes one that fits
+    const long = 'k'.repeat(128);
+    await pglite.query(
+      "insert into public.product_imports (source_key, title, status) values ($1, 'Long', 'rejected')",
+      [long],
+    );
+    await upload(['long-key.jpg']).expect(200);
+    const last = await claimNamed(w, 'long-key.jpg');
+    const res = await w.submit(last.id, draft({ sourceKey: long })).expect(200);
+    expect(await statusOf(res.body.draftId)).toBe('draft');
+  });
+});
+
 describe('the photo size', () => {
   /** Uploads one photo with these options and hands the job to the photo computer. */
   const claimed = async (w: Awaited<ReturnType<typeof worker>>, name: string, options: unknown) => {

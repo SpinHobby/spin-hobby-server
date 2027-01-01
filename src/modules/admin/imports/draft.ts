@@ -75,7 +75,10 @@ export interface OfficialPhoto {
   more?: string[];
 }
 
-/** Makers' and their prize brands' official sites: the only places an official photo is taken from (the server downloads it when it is chosen). */
+/**
+ * Makers' and their prize brands' official sites: the only places an official photo is taken from (the server downloads it when it is chosen).
+ * Keep it the same as the app's list (gleamshelf apps/local/src/official.ts): a photo from a site missing here is dropped from the draft.
+ */
 export const OFFICIAL_SITES = [
   '1kuji.com',
   'bsp-prize.jp',
@@ -86,7 +89,12 @@ export const OFFICIAL_SITES = [
   'goodsmile.info',
   'goodsmileus.com',
   'furyu-hobby.com',
+  'furyuprize.com',
   'charahiroba.com',
+  'amakuni.info',
+  'megahobby.jp',
+  'union-creative.jp',
+  'one-piece.com',
   'segaplaza.jp',
   'sega-prize.com',
   'taito.co.jp',

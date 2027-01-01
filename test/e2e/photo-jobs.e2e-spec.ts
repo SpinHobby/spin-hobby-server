@@ -324,6 +324,34 @@ describe('deciding on improved photos', () => {
     await http.post(`/admin/photo-batches/photos/${jobId}/retry`).set(asStaff).expect(409); // it is not failed or rejected any more
   });
 
+  it('does not try a photo again while it is in the queue anew', async () => {
+    await pglite.exec(
+      "update public.photo_jobs set status = 'cancelled' where status in ('queued', 'running', 'done', 'failed')",
+    );
+    const oldBatch = (await batch(['FIG1'])).batchId;
+    const old = (await jobsOf(oldBatch))[0].id;
+    await pglite.query("update public.photo_jobs set status = 'rejected' where id = $1", [old]);
+    const newBatch = (await batch(['FIG1'])).batchId;
+    const retry = (id: string) => http.post(`/admin/photo-batches/photos/${id}/retry`).set(asStaff);
+    for (const open of ['queued', 'running', 'done']) {
+      await pglite.query('update public.photo_jobs set status = $2 where batch_id = $1', [
+        newBatch,
+        open,
+      ]);
+      const refused = await retry(old).expect(409);
+      expect(refused.body.error).toBe(
+        'This photo is already in the queue or waiting for a decision.',
+      );
+      expect((await jobsOf(oldBatch))[0].status).toBe('rejected');
+    }
+    await pglite.query("update public.photo_jobs set status = 'rejected' where batch_id = $1", [
+      newBatch,
+    ]);
+    await retry(old).expect(200);
+    expect((await jobsOf(oldBatch))[0].status).toBe('queued');
+    await retry('00000000-0000-4000-8000-000000000000').expect(404);
+  });
+
   it('cancels what has not started, and leaves what has', async () => {
     await pglite.exec(
       "update public.photo_jobs set status = 'cancelled' where status in ('queued', 'running', 'done', 'failed')",
