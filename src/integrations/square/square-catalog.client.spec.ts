@@ -66,6 +66,16 @@ describe('SquareCatalogClient.createLocationItem', () => {
     expect(sentObject().item_data.categories).toBeUndefined();
   });
 
+  it('has Square count the stock unless asked not to', async () => {
+    const tracked = () =>
+      sentObject().item_data.variations[0].item_variation_data.track_inventory as boolean;
+    fetchMock.mockImplementation(async () => json({ objects: [{ id: 'ITEM1' }] }));
+    await client.createLocationItem(item);
+    expect(tracked()).toBe(true);
+    await client.createLocationItem({ ...item, trackInventory: false });
+    expect(tracked()).toBe(false);
+  });
+
   it('marks hidden items with the "not for the website" category next to the shop category', async () => {
     fetchMock.mockResolvedValue(json({ objects: [{ id: 'ITEM1' }] }));
     await client.createLocationItem({ ...item, hidden: true, categoryId: 'CAT1' });

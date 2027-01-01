@@ -692,6 +692,8 @@ export class SquareCatalogClient {
     categoryId?: string;
     /** Barcode (UPC / EAN / JAN), digits only; Square's POS scans it. */
     upc?: string;
+    /** false: Square does not count it, so it can always be bought. Counted when left out. */
+    trackInventory?: boolean;
   }) {
     const locationId = squareLocationId();
     const categories = this.categoriesFor(item.categoryId, item.hidden);
@@ -725,7 +727,7 @@ export class SquareCatalogClient {
                 pricing_type: 'FIXED_PRICING',
                 price_money: { amount: item.price, currency: Currency.Cad },
                 // the shop counts what it has: without this the stock set right after is not tracked
-                track_inventory: true,
+                track_inventory: item.trackInventory ?? true,
                 ...(item.upc ? { upc: item.upc } : {}),
               },
             },

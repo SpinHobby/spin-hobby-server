@@ -712,6 +712,9 @@ export class ImportsService {
             : `This draft has no "${c.key}" photo.`,
           409,
         );
+    // left empty this would mean "not counted", so always available: a draft is something the shop has in hand
+    if (dto.stockCount == null && dto.availability !== 'preorder')
+      throw new AppError('Type how many you have in stock (0 for none yet).');
     if (!choices.some((c) => c.square || c.ebay)) throw new AppError('Choose at least one photo.');
     if (choices.some((c) => c.square) && !choices.some((c) => c.square && c.website !== false))
       throw new AppError(
