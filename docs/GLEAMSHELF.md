@@ -17,7 +17,7 @@ shop's own computer. This is how its drafts reach the admin. Nothing it sends is
 
 ## What "add" does
 
-`POST /admin/imports/:id/add` takes the same body as the quick add (`POST /admin/products/quick-add`) and calls it with the draft's photo, so a draft becomes
+`POST /admin/imports/:id/add` takes the same body as the quick add (`POST /admin/products/quick-add`; `stockCount` is required unless it is a pre-order) and calls it with the draft's photo, so a draft becomes
 a product the same way a hand-typed one does: Square item, series, storefront details, and undone again if any step fails. The draft stays a draft when
 the add fails. The form keeps the product off the website by default.
 
