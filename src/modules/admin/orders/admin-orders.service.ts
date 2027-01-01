@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { RewardsService } from '../../rewards/rewards.service.js';
 import { AppError, notFound } from '../../../common/errors.js';
-import { Db } from '../../../database/db.service.js';
+import { Db, type Queryable } from '../../../database/db.service.js';
 import type { OrderRow, OrderWithDetails, OrderWithItems } from '../../../database/rows.js';
 import { EmailService } from '../../../integrations/email/email.service.js';
 import {
@@ -55,6 +55,22 @@ const ORDER_SEARCH = `($1::text is null
 
 /** Paid and not shipped yet: a pre-order that has arrived ships from preorder_reserved. */
 const SHIPPABLE = ['paid', 'preorder_reserved', 'fulfilled'];
+
+/** Order $1's pre-ordered hand-entered units, by variation. */
+const OWN_PREORDERS = `select it.square_variation_id as variation_id, sum(it.quantity)::int as qty
+  from public.order_items it
+  join public.catalog_products p on p.square_item_id = it.square_item_id and p.source = 'manual'
+ where it.order_id = $1 and it.is_preorder
+ group by 1`;
+
+/**
+ * Takes them off the shop's own count as they leave (RESERVED_PREORDER kept them for their buyer until now). What an in-stock sale
+ * takes off when it is paid: OrdersService.recordPayment.
+ */
+const TAKE_OWN_PREORDERS = `update public.inventory_snapshots s
+    set quantity = greatest(s.quantity - sent.qty, 0)
+   from (${OWN_PREORDERS}) sent
+  where s.square_variation_id = sent.variation_id and s.quantity is not null`;
 
 /** How far back the "new" badge looks past its last read, for a payment that commits just after it (see newPaid). */
 const PAYMENT_GRACE = '30 seconds';
@@ -184,11 +200,23 @@ export class AdminOrdersService {
   }
 
   /**
+   * Makes shipping wait its turn with checkouts for the order's pre-ordered hand-entered products (the locks of OrdersService.lockStock, also
+   * taken before the order's row), so none of them counts a unit both as kept and as sent. Returns whether there are any.
+   */
+  private async lockOwnPreorders(orderId: number, tx: Queryable): Promise<boolean> {
+    const own = await this.db.many<{ variation_id: string }>(OWN_PREORDERS, [orderId], tx);
+    for (const id of own.map((line) => line.variation_id).sort())
+      await this.db.exec('select pg_advisory_xact_lock(hashtext($1))', [`stock:${id}`], tx);
+    return own.length > 0;
+  }
+
+  /**
    * Marks a paid order (or an arrived, paid pre-order) shipped and records the tracking number. Emailing the customer is best-effort: the
    * shipment is already recorded, so a mail problem never fails the request. Returns whether the email went out.
    */
   async ship(adminId: string, orderId: number, dto: ShipOrderDto) {
     const order = await this.db.transaction(async (tx) => {
+      const ownPreorders = await this.lockOwnPreorders(orderId, tx);
       const current = await this.db.one<
         Pick<OrderRow, 'id' | 'status' | 'billing_email' | 'total_cents'> &
           OrderDeliveryColumns & { refunded_cents: number }
@@ -217,6 +245,8 @@ export class AdminOrdersService {
         ],
         tx,
       );
+      if (ownPreorders && current.status === 'preorder_reserved')
+        await this.db.exec(TAKE_OWN_PREORDERS, [orderId], tx);
       // the order's rewards points become usable once its return window has passed
       await this.rewards.startReturnClock(orderId, tx);
       await this.log.write(

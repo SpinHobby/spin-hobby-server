@@ -342,4 +342,66 @@ describe('capturing a checkout', () => {
     ).rows[0];
     expect(event.data).toMatchObject({ late: true });
   });
+
+  it('keeps the units of paid pre-orders of a hand-entered product for their buyers once it is in stock', async () => {
+    const product = 'manual-pre';
+    const line = (quantity: number) => [{ variationId: `${product}_V`, quantity }];
+    const as = { Authorization: owner.auth };
+    const sellable = async () => (await quote(line(50)).expect(200)).body.lines[0]?.quantity ?? 0;
+    const reserved = async () =>
+      (await http.get('/admin/catalog?limit=100').set(as).expect(200)).body.items.find(
+        (p: any) => p.id === product,
+      ).reservedPreorders;
+    await seedProduct(pglite, {
+      id: product,
+      name: 'Hand Entered Pre-order',
+      category: 'Figures',
+      priceCents: 1500,
+      stock: 0,
+      availability: 'preorder',
+      orderBy: '2099-01-31',
+    });
+    await pglite.query(
+      `update public.catalog_products set source = 'manual' where square_item_id = '${product}'`,
+    );
+    const square = squareOk();
+    try {
+      const buy = async (quantity: number, email: string) => {
+        const id = (await intent(line(quantity), email).expect(200)).body.orderId as number;
+        await pay(id, email).expect(200);
+        return id;
+      };
+      const first = await buy(2, 'pre1@example.com');
+      const second = await buy(1, 'pre2@example.com');
+      await buy(2, 'pre3@example.com');
+      expect(await status(first)).toBe('preorder_reserved');
+      expect(await sellable()).toBe(50); // still on pre-order: no limit
+      expect(await reserved()).toBe(5);
+
+      // six arrive
+      await http.patch(`/admin/products/${product}/catalog`).set(as).send({ stockCount: 6 });
+      await http.patch(`/admin/products/${product}`).set(as).send({ availability: 'auto' });
+      expect(await sellable()).toBe(1);
+
+      // sending a pre-order takes its units off the count; what can be sold stays the same
+      await http
+        .post(`/admin/orders/${first}/ship`)
+        .set(as)
+        .send({ carrier: 'Canada Post', trackingNumber: 'T1' })
+        .expect(200);
+      expect(await stockOf(`${product}_V`)).toBe(4);
+      expect(await sellable()).toBe(1);
+      expect(await reserved()).toBe(3);
+
+      await buy(1, 'instock@example.com');
+      expect(await stockOf(`${product}_V`)).toBe(3);
+      expect(await sellable()).toBe(0);
+
+      // a pre-order that is refunded frees its unit
+      await pglite.query("update public.orders set status = 'refunded' where id = $1", [second]);
+      expect(await sellable()).toBe(1);
+    } finally {
+      square.restore();
+    }
+  });
 });
