@@ -1,5 +1,5 @@
-import { Injectable } from '@nestjs/common';
-import { AppError, notFound } from '../../../common/errors.js';
+import { Injectable, Logger } from '@nestjs/common';
+import { AppError, errorText, notFound } from '../../../common/errors.js';
 import { Db } from '../../../database/db.service.js';
 import type { StorefrontProductRow } from '../../../database/rows.js';
 import { EmailService } from '../../../integrations/email/email.service.js';
@@ -18,6 +18,8 @@ interface WaitingRow {
 /** The "Ask us to find one" requests shoppers left on sold items (item_requests): what is wanted most, and the shop's answer. */
 @Injectable()
 export class AdminRequestsService {
+  private readonly logger = new Logger(AdminRequestsService.name);
+
   constructor(
     private readonly db: Db,
     private readonly email: EmailService,
@@ -69,7 +71,11 @@ export class AdminRequestsService {
     return row?.count ?? 0;
   }
 
-  /** Emails everyone waiting for this item the shop's answer and closes their requests. Returns how many emails went out. */
+  /**
+   * Emails everyone waiting for this item the shop's answer and closes their requests. Each request is closed before its email goes, as
+   * the email says it is the only one: pressing again never sends a second. Returns how many went out (`sent`), were refused and
+   * still wait (`failed`), or got no answer from the mail provider and may have left (`unsure`: closed, not sent again).
+   */
   async answer(adminId: string, productId: string, dto: AnswerRequestDto) {
     const recipients = await this.db.many<{ id: string; email: string; product_name: string }>(
       `select id, email, product_name from public.item_requests where square_item_id = $1 and status = 'waiting'`,
@@ -89,25 +95,50 @@ export class AdminRequestsService {
       throw new AppError(
         'That listing cannot be bought yet. Put it in stock first, or pick the new listing.',
       );
-    const sent: string[] = [];
+    const result = { sent: 0, failed: 0, unsure: 0 };
     for (const r of recipients) {
-      const ok = await this.email.send(
-        r.email,
-        dto.found ? `We found one: ${r.product_name}` : `About your request: ${r.product_name}`,
-        this.email.requestAnswerHtml(r.product_name, dto.found, dto.message, listing),
-        'news',
+      const claimed = await this.db.one(
+        `update public.item_requests set status = $2, answer = $3, answered_at = now()
+          where id = $1 and status = 'waiting' returning id`,
+        [r.id, dto.found ? 'found' : 'not_found', dto.message],
       );
-      if (ok) sent.push(r.id);
+      if (!claimed) continue; // another press answered it
+      try {
+        const ok = await this.email.send(
+          r.email,
+          dto.found ? `We found one: ${r.product_name}` : `About your request: ${r.product_name}`,
+          this.email.requestAnswerHtml(r.product_name, dto.found, dto.message, listing),
+          'news',
+        );
+        if (ok) {
+          result.sent++;
+          continue;
+        }
+      } catch (e) {
+        result.unsure++;
+        this.logger.warn(
+          `No answer about the email for request ${r.id}, so it is not sent again: ${errorText(e)}`,
+        );
+        continue;
+      }
+      result.failed++;
+      await this.reopen(r.id);
     }
-    if (sent.length)
-      await this.db.exec(
-        `update public.item_requests set status = $2, answer = $3, answered_at = now() where id = any($1::uuid[])`,
-        [sent, dto.found ? 'found' : 'not_found', dto.message],
-      );
     await this.log.write(adminId, 'request.answered', productId, {
       found: dto.found,
-      sent: sent.length,
+      ...result,
     });
-    return sent.length;
+    return result;
+  }
+
+  /** Back to waiting, as its email was refused (unless the shopper asked again meanwhile: that request waits already). */
+  private reopen(id: string) {
+    return this.db.exec(
+      `update public.item_requests r set status = 'waiting', answer = null, answered_at = null
+        where r.id = $1 and not exists (
+          select 1 from public.item_requests o
+           where o.square_item_id = r.square_item_id and lower(o.email) = lower(r.email) and o.status = 'waiting')`,
+      [id],
+    );
   }
 }

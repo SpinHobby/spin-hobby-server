@@ -103,6 +103,69 @@ describe('"Ask us to find one" on sold items', () => {
     expect(mail.calls[2].body).toMatchObject({ subject: `About your request: ${sold!.name}` });
   };
 
+  describe('when an email does not go out', () => {
+    const ask = (...names: string[]) =>
+      Promise.all(
+        names.map((n) =>
+          http
+            .post('/requests')
+            .send({ productId: sold!.id, email: `${n}@example.com` })
+            .expect(200),
+        ),
+      );
+    const answer = () =>
+      http.post(`/admin/requests/${sold!.id}/answer`).set(asStaff).send({ found: false });
+    const statuses = async (...names: string[]) =>
+      (
+        await pglite.query<{ email: string; status: string }>(
+          'select email, status from public.item_requests where email = any($1) order by email',
+          [names.map((n) => `${n}@example.com`)],
+        )
+      ).rows.map((r) => r.status);
+    const to = (m: ReturnType<typeof mockFetch>) =>
+      m.calls.map((c) => (c.body as { to: string[] }).to[0]).sort();
+
+    it('one without an answer stops nobody else, and nobody is emailed twice', async () => {
+      await ask('one', 'two', 'three');
+      const mail = mockFetch({
+        'api.resend.com': (init) => {
+          if (String(init?.body).includes('two@')) throw new Error('timeout');
+          return { id: 'e' };
+        },
+      });
+      try {
+        const res = await answer().expect(200);
+        expect(res.body).toEqual({ success: true, sent: 2, failed: 0, unsure: 1 });
+        await answer().expect(404);
+        expect(to(mail)).toEqual(['one@example.com', 'three@example.com', 'two@example.com']);
+        expect(await statuses('one', 'two', 'three')).toEqual(Array(3).fill('not_found'));
+      } finally {
+        mail.restore();
+      }
+    });
+
+    it('a refused one goes back to waiting, and only that one is tried again', async () => {
+      await ask('four', 'five');
+      let refuse = true;
+      const mail = mockFetch({
+        'api.resend.com': (init) =>
+          refuse && String(init?.body).includes('five@')
+            ? new Response('{}', { status: 422 })
+            : { id: 'e' },
+      });
+      try {
+        expect((await answer().expect(200)).body).toMatchObject({ sent: 1, failed: 1, unsure: 0 });
+        expect(await statuses('four', 'five')).toEqual(['waiting', 'not_found']); // five, four
+        refuse = false;
+        mail.calls.length = 0;
+        expect((await answer().expect(200)).body).toMatchObject({ sent: 1, failed: 0, unsure: 0 });
+        expect(to(mail)).toEqual(['five@example.com']);
+      } finally {
+        mail.restore();
+      }
+    });
+  });
+
   it('puts recently sold items on the home page', async () => {
     const home = (await http.get('/homepage').expect(200)).body;
     expect(Array.isArray(home.recentlySold)).toBe(true);
