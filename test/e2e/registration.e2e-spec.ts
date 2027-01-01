@@ -170,7 +170,7 @@ describe('registration', () => {
       `Bearer ${await tokenFor(
         id,
         email,
-        { full_name: 'Aki Tanaka' },
+        { first_name: 'Old', full_name: 'Aki Tanaka' }, // the sign-up name stays in a token until it is refreshed
         { app_metadata: linked, amr: [{ method, timestamp: 1 }], iat },
       )}`;
     /** Supabase's side: both calls work unless a status says otherwise. */

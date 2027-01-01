@@ -151,7 +151,8 @@ export class AuthService {
     )
       profile = await this.profile(payload.sub);
     if (!profile) return null;
-    if (!trusted && startedBefore(payload, profile.sessions_valid_from)) return null;
+    const earlier = startedBefore(payload, profile.sessions_valid_from);
+    if (!trusted && earlier) return null;
     const verified = Boolean(profile.email_verified_at);
     // A listed address gives its role only once the person has shown it is theirs. A role already stored on the profile stands.
     const role = verified ? bootstrapRole(profile.email, profile.role) : profile.role;
@@ -163,7 +164,7 @@ export class AuthService {
       id: profile.id,
       email: profile.email,
       role,
-      firstName: profile.first_name?.trim() || firstNameFrom(payload),
+      firstName: profile.first_name?.trim() || firstNameFrom(payload, !earlier),
       lastName: profile.last_name?.trim() || null,
       emailVerified: verified || atLeast(role, 'staff'),
       welcomed: Boolean(profile.welcomed_at) || atLeast(role, 'staff'),
@@ -233,10 +234,14 @@ export class AuthService {
   }
 }
 
-/** First name for greetings: set at sign-up, or given by Google/Discord (Supabase copies it into the token). */
-export function firstNameFrom(payload: JWTPayload): string | null {
+/**
+ * First name for greetings: set at sign-up, or given by Google/Discord (Supabase copies it into the token).
+ * `signUpName` is false for a token from before the account started fresh: the sign-up name it still carries has been cleared.
+ */
+export function firstNameFrom(payload: JWTPayload, signUpName = true): string | null {
   const meta = (payload.user_metadata ?? {}) as Record<string, unknown>;
-  const pick = [meta.first_name, meta.given_name, meta.full_name, meta.name].find(
+  const typed = signUpName ? meta.first_name : null;
+  const pick = [typed, meta.given_name, meta.full_name, meta.name].find(
     (v) => typeof v === 'string' && v.trim(),
   );
   return typeof pick === 'string' ? pick.trim().split(/\s+/)[0].slice(0, 80) : null;

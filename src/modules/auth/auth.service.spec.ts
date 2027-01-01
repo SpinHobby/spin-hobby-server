@@ -71,6 +71,11 @@ describe('firstNameFrom (the name shown in greetings)', () => {
     expect(firstNameFrom(token({ name: 'Mika Sato' }))).toBe('Mika');
   });
 
+  it('leaves out the sign-up name when told it no longer counts', () => {
+    expect(firstNameFrom(token({ first_name: 'Old', full_name: 'Aki Tanaka' }), false)).toBe('Aki');
+    expect(firstNameFrom(token({ first_name: 'Old' }), false)).toBeNull();
+  });
+
   it('skips blank values and trims', () => {
     expect(firstNameFrom(token({ first_name: '   ', given_name: '  Aki ' }))).toBe('Aki');
   });
