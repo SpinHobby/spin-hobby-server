@@ -88,6 +88,8 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
 
   private async runOnce(): Promise<SyncResult> {
     const started = Date.now();
+    // the database's own clock (synced_at is written with it), to its full precision
+    const since = (await this.db.one<{ at: string }>('select now()::text as at'))!.at;
     const categories = await this.categoryNames();
     let cursor: string | undefined;
     let products = 0;
@@ -121,7 +123,7 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
     } while (cursor);
     const inventory = await this.syncInventory(tracked, untracked);
     // Only a pass that read the whole catalog may retire anything.
-    const retired = await this.retireMissing(seenItems);
+    const retired = await this.retireMissing(seenItems, since);
     await this.tidyPhotos();
     this.logger.log(
       `Square sync: ${products} products, ${variations} variations, ${inventory} stock counts, ${retired} retired, ${hidden} hidden from the website in ${Date.now() - started} ms`,
@@ -422,17 +424,22 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Hides Square-sourced products that Square no longer returns (deleted there). Hand-entered products are never
-   * touched. Refuses to act on an empty or suspiciously small result, which more likely means a partial read than a purge.
+   * touched, nor is one written since this pass started (`since`: it was added while we read). Refuses to act on an empty or suspiciously small result, which more likely means a partial read than a purge.
    */
-  private async retireMissing(seen: Set<string>) {
+  private async retireMissing(seen: Set<string>, since: string) {
     if (!seen.size) {
       this.logger.warn('Square returned no items; nothing was retired.');
       return 0;
     }
-    const active = await this.db.many<Pick<CatalogProductRow, 'square_item_id'>>(
-      "select square_item_id from public.catalog_products where source = 'square' and is_active",
+    const active = await this.db.many<
+      Pick<CatalogProductRow, 'square_item_id'> & { before: boolean }
+    >(
+      "select square_item_id, synced_at < $1::timestamptz as before from public.catalog_products where source = 'square' and is_active",
+      [since],
     );
-    const missing = active.map((r) => r.square_item_id).filter((id) => !seen.has(id));
+    const missing = active
+      .filter((r) => r.before && !seen.has(r.square_item_id))
+      .map((r) => r.square_item_id);
     if (!missing.length) return 0;
     if (missing.length / active.length > retireMaxRatio()) {
       this.logger.warn(
@@ -440,11 +447,12 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
       );
       return 0;
     }
-    await this.db.exec(
-      'update public.catalog_products set is_active = false, synced_at = now() where square_item_id = any($1::text[])',
-      [missing],
+    const retired = await this.db.many(
+      `update public.catalog_products set is_active = false, synced_at = now()
+        where square_item_id = any($1::text[]) and is_active and synced_at < $2::timestamptz returning square_item_id`,
+      [missing, since],
     );
-    this.logger.log(`Retired ${missing.length} product(s) deleted in Square.`);
-    return missing.length;
+    this.logger.log(`Retired ${retired.length} product(s) deleted in Square.`);
+    return retired.length;
   }
 }

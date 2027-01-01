@@ -58,7 +58,7 @@ const IMAGE_URLS: Record<string, string> = {
 };
 
 /** Square returns `pages` in order (the request's cursor picks the page) and a count of 4 for every tracked variation asked about. */
-function squareCatalog(pages: CatalogItem[][]) {
+function squareCatalog(pages: CatalogItem[][], whileCounting?: () => Promise<unknown>) {
   return mockFetch({
     // The real item search returns only items (with image ids). It has no related_objects.
     '/v2/catalog/search-catalog-items': (init) => {
@@ -81,19 +81,22 @@ function squareCatalog(pages: CatalogItem[][]) {
     '/v2/catalog/search': () => ({
       objects: [{ id: 'CAT1', type: 'CATEGORY', category_data: { name: 'Plushies' } }],
     }),
-    '/v2/inventory/counts/batch-retrieve': (init) => ({
-      counts: (JSON.parse(String(init?.body)).catalog_object_ids as string[]).map((id) => ({
-        catalog_object_id: id,
-        quantity: '4',
-      })),
-    }),
+    '/v2/inventory/counts/batch-retrieve': async (init) => {
+      await whileCounting?.();
+      return {
+        counts: (JSON.parse(String(init?.body)).catalog_object_ids as string[]).map((id) => ({
+          catalog_object_id: id,
+          quantity: '4',
+        })),
+      };
+    },
   });
 }
 
 const sync = async () =>
   (await http.post('/admin/square/sync').set('Authorization', owner.auth).expect(200)).body.sync;
-const run = async (pages: CatalogItem[][]) => {
-  const square = squareCatalog(pages);
+const run = async (pages: CatalogItem[][], whileCounting?: () => Promise<unknown>) => {
+  const square = squareCatalog(pages, whileCounting);
   try {
     return { result: await sync(), calls: square.calls };
   } finally {
@@ -281,6 +284,19 @@ describe('square catalog sync', () => {
     expect(result.retired).toBe(0);
     expect((await product('ITEM_C')).is_active).toBe(true);
     expect((await variation('A2')).is_sellable).toBe(true);
+  });
+
+  it('never retires a product added while the sync was reading', async () => {
+    const { result } = await run([[A, B]], () =>
+      pglite.query(
+        "insert into public.catalog_products (square_item_id, name) values ('ITEM_NEW', 'Plush New') on conflict do nothing",
+      ),
+    );
+    expect(result.retired).toBe(1); // C really is gone
+    expect((await product('ITEM_C')).is_active).toBe(false);
+    expect((await product('ITEM_NEW')).is_active).toBe(true);
+    await pglite.query("delete from public.catalog_products where square_item_id = 'ITEM_NEW'");
+    await run([[A, B, C]]);
   });
 
   it('keeps an item archived in Square, off the shop, until it is unarchived there', async () => {
