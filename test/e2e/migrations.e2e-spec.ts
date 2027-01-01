@@ -293,6 +293,11 @@ describe('20270102130000_moved_products', () => {
     const { pglite } = await createDatabase({ migrations: FILES.filter((f) => f < FILE) });
     const admin = await signUp(pglite, 'mover@example.com', 'staff');
     await seedProduct(pglite, { id: 'SQ1', name: 'Moved', category: 'Other', priceCents: 1000 });
+    await seedProduct(pglite, { id: 'SQ2', name: 'Free', category: 'Other', priceCents: 1000 });
+    // Square keeps no count for this one
+    await pglite.query(
+      "insert into public.inventory_snapshots (square_variation_id, quantity) values ('SQ2_V', null)",
+    );
     const log = (action: string, target: string, squareId: string, at: string) =>
       pglite.query(
         'insert into public.admin_logs (admin_id, action, target, data, created_at) values ($1, $2, $3, $4, $5)',
@@ -300,12 +305,13 @@ describe('20270102130000_moved_products', () => {
       );
     await log('product.moved_to_square', 'manual-a', 'SQ1', '2026-11-01T10:00:00Z');
     await log('product.moved_to_square', 'manual-b', 'SQ-GONE', '2026-11-02T10:00:00Z'); // no longer here
+    await log('product.moved_to_square', 'manual-d', 'SQ2', '2026-11-04T10:00:00Z');
     await log('product.hidden', 'manual-c', 'SQ1', '2026-11-03T10:00:00Z');
     const sql = readFileSync(join(SOURCE, FILE), 'utf8');
     for (const run of ['first', 'second']) {
       await pglite.exec(sql);
       const { rows } = await pglite.query<{ moved_at: Date }>(
-        'select * from public.moved_products',
+        'select * from public.moved_products order by old_item_id',
       );
       expect(
         rows.map((r) => ({ ...r, moved_at: new Date(r.moved_at).toISOString() })),
@@ -318,6 +324,14 @@ describe('20270102130000_moved_products', () => {
           square_variation_id: 'SQ1_V',
           stock_tracked: true,
           moved_at: '2026-11-01T10:00:00.000Z',
+        },
+        {
+          old_item_id: 'manual-d',
+          old_variation_id: 'manual-d-v',
+          square_item_id: 'SQ2',
+          square_variation_id: 'SQ2_V',
+          stock_tracked: false,
+          moved_at: '2026-11-04T10:00:00.000Z',
         },
       ]);
       expect(await directReads(pglite, 'moved_products'), run).toEqual({ can: false, policies: 0 });

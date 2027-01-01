@@ -16,8 +16,12 @@ alter table public.moved_products enable row level security;
 revoke all on public.moved_products from anon, authenticated;
 
 -- Products moved before this table: the admin log has both ids, and a hand-entered product's one variation was named after it.
-insert into public.moved_products (old_item_id, old_variation_id, square_item_id, square_variation_id, moved_at)
-select distinct on (l.target) l.target, l.target || '-v', p.square_item_id, p.default_variation_id, l.created_at
+-- The log does not say whether the shop kept a count, so one Square does not count (an empty quantity here) is taken as not tracked.
+insert into public.moved_products (old_item_id, old_variation_id, square_item_id, square_variation_id, stock_tracked, moved_at)
+select distinct on (l.target) l.target, l.target || '-v', p.square_item_id, p.default_variation_id,
+       not exists (select 1 from public.inventory_snapshots s
+                    where s.square_variation_id = p.default_variation_id and s.quantity is null),
+       l.created_at
   from public.admin_logs l
   join public.catalog_products p on p.square_item_id = l.data ->> 'squareId' and p.default_variation_id is not null
  where l.action = 'product.moved_to_square'
