@@ -9,6 +9,12 @@ export type FollowKind = 'series' | 'maker' | 'all';
 /** Only pre-orders this new are announced (one added long ago and only now noticed isn't news). */
 export const ANNOUNCE_WITHIN_DAYS = 14;
 
+/**
+ * A row in preorder_announcements that is no product: the first run has happened. Without it, a shop that had no pre-orders yet would
+ * look as if it never ran, and its first ones would be recorded without telling anyone. Square's ids never look like this.
+ */
+const STARTED = '__started__';
+
 /** The weekly digest ("every new pre-order"): at most one email this often per follower. */
 export const DIGEST_EVERY_DAYS = 7;
 /** At most this many digests in one round, so a long follower list does not hold up the other reminders. */
@@ -82,7 +88,7 @@ export class FollowService {
 
   /**
    * Emails followers about pre-orders they haven't heard of. The first run only records what's already there (so switching this
-   * on doesn't announce the whole catalogue). Returns how many emails went out.
+   * on doesn't announce the whole catalogue), also when that is nothing. Returns how many emails went out.
    */
   async announceDue(now = new Date()) {
     if (!this.email.configured) return 0;
@@ -93,11 +99,13 @@ export class FollowService {
           and not exists (select 1 from public.preorder_announcements a where a.square_item_id = p.id)
         order by p.created_at`,
     );
-    if (!fresh.length) return 0;
+    const ids = fresh.map((p) => p.id);
+    if (!started) ids.push(STARTED);
+    if (!ids.length) return 0;
     await this.db.exec(
       `insert into public.preorder_announcements (square_item_id, announced_at)
        select unnest($1::text[]), $2 on conflict do nothing`,
-      [fresh.map((p) => p.id), now.toISOString()],
+      [ids, now.toISOString()],
     );
     if (!started) {
       this.logger.log(
