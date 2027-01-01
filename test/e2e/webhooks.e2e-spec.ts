@@ -109,6 +109,24 @@ describe('Square stock counts that arrive late or out of order', () => {
     alert.mockRestore();
   });
 
+  it("only counts at the shop's own location are applied, one without a location too", async () => {
+    const id = await product();
+    const before = await held(id);
+    const alert = alerted();
+    await deliver(ago(3), { catalog_object_id: id, quantity: '-4', location_id: 'BOOTH' });
+    expect(await held(id)).toEqual(before);
+    expect(alert).not.toHaveBeenCalled();
+    alert.mockRestore();
+    await deliver(
+      ago(2),
+      { catalog_object_id: id, quantity: '6', location_id: 'LOC1' },
+      { catalog_object_id: id, quantity: '9', location_id: 'BOOTH' },
+    );
+    expect((await held(id)).quantity).toBe(6);
+    await deliver(ago(1), { catalog_object_id: id, quantity: '5' });
+    expect((await held(id)).quantity).toBe(5);
+  });
+
   it('after a sync, a count older than what Square told the sync is left out, and a newer one is applied', async () => {
     const id = await product();
     const item = id.replace('_V', '');

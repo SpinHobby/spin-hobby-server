@@ -6,6 +6,7 @@ import type { OrderItemRow, OrderRow } from '../../database/rows.js';
 import { EmailService } from '../../integrations/email/email.service.js';
 import { orderAlertEmails, orderAlertsOff, paymentAlertEmails } from '../../config/email.config.js';
 import { isStaging } from '../../config/app.config.js';
+import { squareLocationId } from '../../config/square.config.js';
 import { paymentRecoveryIntervalMinutes } from '../../config/payments.config.js';
 import { CHARGE_UNSURE } from './unsure-charge.js';
 import { HELD_FOR_CANCELLED } from './held-payment.js';
@@ -142,7 +143,7 @@ let warnedNoRecipients = false;
  * HOLD_PAYPAL_UNITS on). Hand-entered products are left out: the website is their only seller, and markPaid takes their sale off the
  * snapshot itself.
  *
- * Two things beside those: `square_count`, the last count Square's webhook gave since the order was paid (the snapshot is floored at 0,
+ * Two things beside those: `square_count`, the last count Square's webhook gave for the shop's location ($3) since the order was paid (the snapshot is floored at 0,
  * so only this still shows that more were sold than there were), and, for a payment that arrived after a cancel ($2), `unsure`, the
  * units other unsure orders hold: the unit was free in between, and their money may still arrive for it.
  */
@@ -160,6 +161,7 @@ const STOCK_AFTER_PAYMENT = `select it.square_variation_id, min(it.name) as name
          where w.provider = 'square' and w.event_type = 'inventory.count.updated' and w.received_at >= mine.paid_at
            and c.count ->> 'catalog_object_id' = it.square_variation_id
            and coalesce(c.count ->> 'state', 'IN_STOCK') = 'IN_STOCK'
+           and ($3::text is null or c.count ->> 'location_id' is null or c.count ->> 'location_id' = $3)
          order by coalesce(c.count ->> 'calculated_at', w.payload ->> 'created_at') desc nulls last, w.received_at desc limit 1) as square_count,
        case when $2::boolean then ${UNSURE_ELSEWHERE('$1', 'it.square_variation_id')} else 0 end as unsure
   from public.order_items it
@@ -317,7 +319,7 @@ export class OrderAlertsService implements OnModuleDestroy {
       sold_since: number;
       square_count: number | null;
       unsure: number;
-    }>(STOCK_AFTER_PAYMENT, [orderId, late]);
+    }>(STOCK_AFTER_PAYMENT, [orderId, late, squareLocationId() || null]);
     const issues = rows
       .map((r) => ({
         variationId: r.square_variation_id,

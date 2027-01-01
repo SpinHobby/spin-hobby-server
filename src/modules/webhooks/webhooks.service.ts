@@ -8,7 +8,11 @@ import { SquareSyncService } from '../square-sync/square-sync.service.js';
 import { OrderAlertsService } from '../orders/order-alerts.service.js';
 import { PaymentRecoveryService } from '../payments/payment-recovery.service.js';
 import { squareSignatureValid } from './square-signature.js';
-import { squareWebhookSignatureKey, squareWebhookUrl } from '../../config/square.config.js';
+import {
+  squareLocationId,
+  squareWebhookSignatureKey,
+  squareWebhookUrl,
+} from '../../config/square.config.js';
 import type { ExternalJson } from '../../common/external-json.js';
 
 /** When Square worked this count out: the count's own time, else its event's (`at`), else now. */
@@ -94,14 +98,19 @@ export class WebhooksService {
   }
 
   /**
-   * Square sends absolute counts. Only in-stock counts for variations we know about are applied (floored at 0). A delivery can come late
+   * Square sends absolute counts. Only in-stock counts at the shop's location for variations we know about are applied (floored at 0). A delivery can come late
    * or out of order, so a count older than the one we hold (`square_updated_at`) is left out altogether. Each other count then goes
    * to OrderAlertsService: below zero (or below the unshipped web orders Square's count leaves out, those paid through PayPal), more
    * were sold than there were, so a paid web order may hold a unit sold in person, and it is flagged for staff.
    */
   private async applyInventoryCounts(counts: ExternalJson[], at: string) {
+    // Square reports every location of the account; the website sells what is at the shop's own
+    const shop = squareLocationId();
     const inStock = counts.filter(
-      (c) => c.catalog_object_id && (!c.state || c.state === 'IN_STOCK'),
+      (c) =>
+        c.catalog_object_id &&
+        (!c.state || c.state === 'IN_STOCK') &&
+        (!c.location_id || !shop || c.location_id === shop),
     );
     const current: ExternalJson[] = [];
     for (const count of inStock) {

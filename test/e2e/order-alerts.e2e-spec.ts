@@ -385,6 +385,54 @@ describe('the stock check after payment', () => {
     }
   });
 
+  it('leaves an order alone when Square counts below zero at another location', async () => {
+    await pglite.query(
+      "update public.inventory_snapshots set quantity = 1, synced_at = now() where square_variation_id = 'CHB1_V'",
+    );
+    const counts = (location_id: string) =>
+      JSON.stringify({
+        data: {
+          object: {
+            inventory_counts: [{ catalog_object_id: 'CHB1_V', quantity: '-1', location_id }],
+          },
+        },
+      });
+    const buy = async (location: string) => {
+      // the shop's count already takes this very payment off, and a count at `location` came in right after it
+      const mail = providers({
+        onPayment: async () => {
+          await pglite.query(
+            "update public.inventory_snapshots set quantity = 0, synced_at = now() + interval '1 minute' where square_variation_id = 'CHB1_V'",
+          );
+          await pglite.query(
+            `insert into public.webhook_events (id, provider, event_type, payload, received_at)
+             values ($1, 'square', 'inventory.count.updated', $2, now() + interval '1 minute')`,
+            [`evt-${unique()}`, counts(location)],
+          );
+        },
+      });
+      try {
+        await pglite.query(
+          "update public.inventory_snapshots set quantity = 1, synced_at = now() where square_variation_id = 'CHB1_V'",
+        );
+        const orderId = await checkout('CHB1_V');
+        await pay(orderId).expect(200);
+        await alertsDone();
+        return (await events(orderId)).map((e) => e.event_type);
+      } finally {
+        mail.restore();
+        await pglite.query(
+          "delete from public.webhook_events where received_at > now() and provider = 'square'",
+        );
+      }
+    };
+    expect(await buy('BOOTH')).not.toContain('check_stock');
+    await pglite.query(
+      "update public.orders set status = 'shipped' where status = 'paid' and id in (select order_id from public.order_items where square_variation_id = 'CHB1_V')",
+    );
+    expect(await buy('LOC1')).toContain('check_stock'); // the shop's own is still heeded
+  });
+
   it('leaves an order alone when Square has already counted its own sale', async () => {
     await pglite.query(
       "update public.inventory_snapshots set quantity = 1, synced_at = now() where square_variation_id = 'CHB1_V'",
