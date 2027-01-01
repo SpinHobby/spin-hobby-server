@@ -160,7 +160,7 @@ const STOCK_AFTER_PAYMENT = `select it.square_variation_id, min(it.name) as name
          where w.provider = 'square' and w.event_type = 'inventory.count.updated' and w.received_at >= mine.paid_at
            and c.count ->> 'catalog_object_id' = it.square_variation_id
            and coalesce(c.count ->> 'state', 'IN_STOCK') = 'IN_STOCK'
-         order by w.received_at desc limit 1) as square_count,
+         order by coalesce(c.count ->> 'calculated_at', w.payload ->> 'created_at') desc nulls last, w.received_at desc limit 1) as square_count,
        case when $2::boolean then ${UNSURE_ELSEWHERE('$1', 'it.square_variation_id')} else 0 end as unsure
   from public.order_items it
   join public.orders mine on mine.id = it.order_id

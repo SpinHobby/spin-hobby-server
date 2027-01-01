@@ -364,6 +364,7 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
       // Stamped with when we started reading, so a sale made while we read still counts as unreflected (see QuoteService.held).
       const readAt = new Date();
       const quantities = new Map<string, number>();
+      const countedAt = new Map<string, number>();
       let cursor: string | undefined;
       do {
         const data = await this.square.request('/v2/inventory/counts/batch-retrieve', {
@@ -372,15 +373,26 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
           states: ['IN_STOCK'],
           ...(cursor ? { cursor } : {}),
         });
-        for (const c of data.counts ?? [])
+        for (const c of data.counts ?? []) {
           quantities.set(
             c.catalog_object_id,
             (quantities.get(c.catalog_object_id) ?? 0) + Number(c.quantity ?? 0),
           );
+          const at = Date.parse(c.calculated_at);
+          if (at > (countedAt.get(c.catalog_object_id) ?? 0))
+            countedAt.set(c.catalog_object_id, at);
+        }
         cursor = data.cursor;
       } while (cursor);
       await this.writeInventory(
-        ids.map((id) => ({ id, quantity: Math.max(0, quantities.get(id) ?? 0) })),
+        ids.map((id) => {
+          const at = countedAt.get(id);
+          return {
+            id,
+            quantity: Math.max(0, quantities.get(id) ?? 0),
+            counted_at: at === undefined ? null : new Date(at).toISOString(),
+          };
+        }),
         readAt,
       );
       synced += ids.length;
@@ -388,11 +400,19 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
     return synced;
   }
 
-  private async writeInventory(rows: { id: string; quantity: number | null }[], readAt: Date) {
+  /**
+   * Always writes what the sync read. `counted_at` is when Square worked the count out (not when we read it, which can be later than a
+   * count still on its way to us), so a webhook with an older count is recognised (WebhooksService.applyInventoryCounts).
+   */
+  private async writeInventory(
+    rows: { id: string; quantity: number | null; counted_at?: string | null }[],
+    readAt: Date,
+  ) {
     await this.db.exec(
-      `insert into public.inventory_snapshots (square_variation_id, quantity, synced_at)
-       select r.id, r.quantity, $2::timestamptz from jsonb_to_recordset($1::jsonb) as r(id text, quantity integer)
-       on conflict (square_variation_id) do update set quantity = excluded.quantity, synced_at = excluded.synced_at`,
+      `insert into public.inventory_snapshots as held (square_variation_id, quantity, square_updated_at, synced_at)
+       select r.id, r.quantity, r.counted_at, $2::timestamptz from jsonb_to_recordset($1::jsonb) as r(id text, quantity integer, counted_at timestamptz)
+       on conflict (square_variation_id) do update set quantity = excluded.quantity, synced_at = excluded.synced_at,
+         square_updated_at = greatest(held.square_updated_at, excluded.square_updated_at)`,
       [JSON.stringify(rows), readAt.toISOString()],
     );
     inventoryEvents.changed(rows.filter((r) => r.quantity !== null).map((r) => r.id));
