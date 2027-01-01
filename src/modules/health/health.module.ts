@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { HealthController } from './health.controller.js';
 import { HealthService } from './health.service.js';
+import { ShopHealthService } from './shop-health.js';
 import { SquareFreshnessService } from '../square-sync/square-freshness.service.js';
 import { StuckPaymentsService } from '../payments/stuck-payments.service.js';
 import { CodeUsesCheckService } from '../discounts/code-uses-check.service.js';
@@ -11,6 +12,12 @@ import { CodeUsesCheckService } from '../discounts/code-uses-check.service.js';
  */
 @Module({
   controllers: [HealthController],
-  providers: [HealthService, SquareFreshnessService, StuckPaymentsService, CodeUsesCheckService],
+  providers: [
+    HealthService,
+    ShopHealthService,
+    SquareFreshnessService,
+    StuckPaymentsService,
+    CodeUsesCheckService,
+  ],
 })
 export class HealthModule {}

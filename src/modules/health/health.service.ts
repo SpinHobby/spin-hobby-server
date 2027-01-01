@@ -25,7 +25,7 @@ import {
   utcOffsetLabel,
 } from '../../common/shop-time.js';
 
-type Check = { ok: boolean; [key: string]: unknown };
+export type Check = { ok: boolean; [key: string]: unknown };
 
 /** Settings the API cannot run without. */
 const REQUIRED = [
@@ -72,6 +72,9 @@ async function timed<T>(fn: () => Promise<T>, ms = 12_000): Promise<T> {
     ),
   ]);
 }
+
+/** How long GET /health/shop waits for its checks before it answers with those it has: monitors give up after 15 to 30 seconds. */
+export const SHOP_CHECKS_MS = 14_000;
 
 /**
  * Is the API healthy, and if not, why? Each check answers `{ ok, ...details }` with a hint for the
@@ -127,6 +130,58 @@ export class HealthService {
         shopTime: await this.shopTime(checks.database.ok),
       },
     };
+  }
+
+  /**
+   * The same checks for GET /health/shop (shop-health.ts), side by side instead of one after another, so the answer comes within
+   * SHOP_CHECKS_MS even when several hang. One that has not finished by then counts as failed with a timeout.
+   */
+  async shopChecks() {
+    const checks: Record<string, Check> = { config: this.config() };
+    const names = [
+      'database',
+      'schema',
+      'auth',
+      'storage',
+      'squareStock',
+      'payments',
+      'discountCodes',
+    ];
+    const keep = async (name: string, run: () => Promise<Check>) => {
+      const result = await run();
+      checks[name] = result;
+      return result;
+    };
+    const needDatabase = async () => {
+      if (!(await keep('database', () => this.database())).ok) return;
+      await Promise.all([
+        keep('schema', () => this.schema()),
+        keep('squareStock', () => this.squareStock()),
+        keep('payments', () => this.payments()),
+        keep('discountCodes', () => this.discountCodes()),
+      ]);
+    };
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.all([
+        needDatabase(),
+        keep('auth', () => this.auth()),
+        keep('storage', () => this.storage()),
+      ]),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SHOP_CHECKS_MS);
+      }),
+    ]);
+    clearTimeout(timer);
+    const done = { ...checks }; // what finishes later must not change this answer
+    const missing = (name: string): Check => ({
+      ok: false,
+      error:
+        name !== 'database' && done.database?.ok === false ? 'database_unavailable' : 'timeout',
+    });
+    for (const name of names) done[name] ??= missing(name);
+    done.migrations = this.migrationStatus(done.schema);
+    return { checks: done, integrations: this.integrations() };
   }
 
   private config(): Check {
@@ -339,7 +394,7 @@ export class HealthService {
   }
 
   /** Which optional integrations have all their settings. */
-  private integrations() {
+  private integrations(): Record<string, string> {
     return Object.fromEntries(
       Object.entries(OPTIONAL).map(([name, keys]) => [
         name,
