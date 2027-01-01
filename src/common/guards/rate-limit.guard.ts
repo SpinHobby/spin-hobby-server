@@ -4,9 +4,15 @@ import type { Request, Response } from 'express';
 import { AppError } from '../errors.js';
 import { rateLimitDisabled, rateLimitPerMinute } from '../../config/app.config.js';
 
+/** How many keys one limiter remembers before it drops some. */
+export const MAX_KEYS = 10_000;
+
 /** Sliding-window counter: remembers when each key last hit, and refuses once `limit` hits fall inside `windowMs`. */
 export class RateLimiter {
-  private readonly hits = new Map<string, number[]>();
+  /** Each key's hits, with the window they are counted over (one limiter serves routes with different windows). */
+  private readonly hits = new Map<string, { times: number[]; windowMs: number }>();
+
+  constructor(private readonly maxKeys = MAX_KEYS) {}
 
   hit(
     key: string,
@@ -14,17 +20,17 @@ export class RateLimiter {
     windowMs: number,
     now = Date.now(),
   ): { allowed: boolean; retryAfterSeconds: number } {
-    const recent = (this.hits.get(key) ?? []).filter((t) => now - t < windowMs);
+    const recent = (this.hits.get(key)?.times ?? []).filter((t) => now - t < windowMs);
     if (recent.length >= limit) {
-      this.hits.set(key, recent);
+      this.hits.set(key, { times: recent, windowMs });
       return {
         allowed: false,
         retryAfterSeconds: Math.max(1, Math.ceil((recent[0] + windowMs - now) / 1000)),
       };
     }
     recent.push(now);
-    this.hits.set(key, recent);
-    if (this.hits.size > 10_000) this.prune(windowMs, now);
+    this.hits.set(key, { times: recent, windowMs });
+    if (this.hits.size > this.maxKeys) this.prune(now);
     return { allowed: true, retryAfterSeconds: 0 };
   }
 
@@ -32,11 +38,21 @@ export class RateLimiter {
     this.hits.clear();
   }
 
-  /** Bounds memory under a flood of distinct addresses: drop idle keys, and everything if that isn't enough. */
-  private prune(windowMs: number, now: number) {
-    for (const [key, times] of this.hits)
-      if (!times.some((t) => now - t < windowMs)) this.hits.delete(key);
-    if (this.hits.size > 10_000) this.hits.clear();
+  /**
+   * Bounds memory under a flood of distinct addresses: drops the keys with no hit left inside their own window. If that isn't enough,
+   * the shortest windows go first (the general per-minute counters before the hour-long ones), least recently used first, down to 90%
+   * so that a flood doesn't start this again on every request.
+   */
+  private prune(now: number) {
+    const last = (times: number[]) => times.at(-1) ?? 0;
+    for (const [key, { times, windowMs }] of this.hits)
+      if (now - last(times) >= windowMs) this.hits.delete(key);
+    if (this.hits.size <= this.maxKeys) return;
+    const order = [...this.hits].sort(
+      ([, a], [, b]) => a.windowMs - b.windowMs || last(a.times) - last(b.times),
+    );
+    for (const [key] of order.slice(0, this.hits.size - Math.floor(this.maxKeys * 0.9)))
+      this.hits.delete(key);
   }
 }
 
