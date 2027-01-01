@@ -6,6 +6,7 @@ import { Db } from '../../../database/db.service.js';
 import { FRONT_PAGE_SLOTS } from '../../catalog/front-page.js';
 import { photoLocation } from '../../catalog/photo-location.js';
 import { conditionFields } from '../../catalog/product-condition.js';
+import { RESERVED_PREORDER } from '../../orders/reserved-preorder.js';
 import type { SizeColumns } from '../../shipping/packed-size.js';
 import type {
   CatalogProductRow,
@@ -344,7 +345,8 @@ export class CatalogSearchService {
   private async decorate(rows: ItemRow[]) {
     if (!rows.length) return [];
     const ids = rows.map((r) => r.id);
-    const [images, variations] = await Promise.all([
+    const manualIds = rows.filter((r) => r.source === 'manual').map((r) => r.id);
+    const [images, variations, reserved] = await Promise.all([
       this.db.many<Pick<ProductImageRow, 'square_item_id' | 'image_url'>>(
         'select square_item_id, image_url from public.product_images where square_item_id = any($1::text[]) order by sort_order',
         [ids],
@@ -355,7 +357,16 @@ export class CatalogSearchService {
           where cv.square_item_id = any($1::text[]) order by cv.created_at, cv.square_variation_id`,
         [ids],
       ),
+      manualIds.length
+        ? this.db.many<{ id: string; units: number }>(
+            `select oi.square_item_id as id, sum(oi.quantity)::int as units
+               from public.order_items oi join public.orders o on o.id = oi.order_id
+              where oi.square_item_id = any($1::text[]) and ${RESERVED_PREORDER} group by 1`,
+            [manualIds],
+          )
+        : [],
     ]);
+    const reservedByItem = new Map(reserved.map((r) => [r.id, Number(r.units)]));
     const photosByItem = new Map<string, string[]>();
     for (const r of images)
       photosByItem.set(r.square_item_id, [
@@ -395,6 +406,8 @@ export class CatalogSearchService {
       status: r.status,
       state: r.state,
       stockCount: r.stock_count,
+      // Hand-entered products: paid pre-orders still to be sent, which the shop keeps back from the count (QuoteService.held).
+      reservedPreorders: reservedByItem.get(r.id) ?? 0,
       releaseMonth: r.release_month,
       orderByDate: r.order_by_date,
       rank: r.rank,

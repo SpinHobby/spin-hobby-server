@@ -259,6 +259,10 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   an order is paid.
 - When a shopper starts checkout, their items are **held** for `ORDER_HOLD_MINUTES` (30). Available
   stock everywhere is `stock − holds`, so two people can't buy the last one.
+- A paid **pre-order of a hand-entered product** takes nothing off our count. Its units are kept back from everyone else
+  (`RESERVED_PREORDER`, `orders/reserved-preorder.ts`) until the order ships, which takes them off the count. So when the
+  stock arrives, staff enter **every** unit they have; the product's admin page says how many the shop keeps back. Product
+  pages show the count itself, so one can still say "in stock" until the cart refuses it.
 - **Square never hears of a PayPal sale**, so its next stock update puts the sold unit back in our copy of the count. With
   `HOLD_PAYPAL_UNITS=on` (off by default) quotes and checkout keep such a unit out of reach until its order is shipped,
   refunded or cancelled, or 30 days after payment (`orders/outside-square.ts`, the rule the oversell alerts always use).

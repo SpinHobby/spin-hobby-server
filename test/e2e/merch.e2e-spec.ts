@@ -4,7 +4,7 @@ import { address, startShop } from '../support/shop.js';
 
 const shop = await startShop();
 afterAll(shop.close);
-const { http, owner, staff, shopper } = shop;
+const { http, owner, staff, shopper, pglite } = shop;
 
 describe('hand-entered merchandise', () => {
   let itemId = '';
@@ -167,6 +167,38 @@ describe('hand-entered merchandise', () => {
       .send({ compare_at_cents: 2000, is_featured: true })
       .expect(200);
     expect((await http.get(`/square/catalog/${itemId}`)).body.item.compareAtCents).toBe(2000);
+  });
+
+  it('never undoes a sale made while a product was being edited', async () => {
+    const setStock = (quantity: number | null) =>
+      pglite.query('update inventory_snapshots set quantity = $2 where square_variation_id = $1', [
+        `${itemId}-v`,
+        quantity,
+      ]);
+    const save = (body: object) =>
+      http.patch(`/admin/products/${itemId}/catalog`).set('Authorization', staff.auth).send(body);
+    const now = async () => {
+      const { name, stockCount } = (await http.get(`/square/catalog/${itemId}`)).body.item;
+      return { name, stockCount };
+    };
+
+    // the page was opened at 1, and the unit was sold since
+    await setStock(0);
+    await save({ description: 'Double-sided.' }).expect(200);
+    expect(await now()).toEqual({ name: 'Acrylic Keychain', stockCount: 0 });
+    const refused = await save({ name: 'Renamed', stockCount: 2, expectedStock: 1 }).expect(409);
+    expect(refused.body).toMatchObject({ code: 'STOCK_CHANGED', stockCount: 0 });
+    expect(refused.body.error).toContain('The stock changed to 0');
+    expect(await now()).toEqual({ name: 'Acrylic Keychain', stockCount: 0 });
+
+    // made from the count as it is: saved, also from and to "not tracked"
+    await save({ stockCount: 4, expectedStock: 0 }).expect(200);
+    expect(await now()).toMatchObject({ stockCount: 4 });
+    await save({ stockCount: null, expectedStock: 4 }).expect(200);
+    const untracked = await save({ stockCount: 5, expectedStock: 4 }).expect(409);
+    expect(untracked.body).toMatchObject({ code: 'STOCK_CHANGED', stockCount: null });
+    await save({ stockCount: 2, expectedStock: null }).expect(200);
+    expect(await now()).toMatchObject({ stockCount: 2 });
   });
 
   it('sends manual products to Square checkout as named line items', async () => {

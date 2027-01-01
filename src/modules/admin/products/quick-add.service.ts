@@ -1,5 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { AppError, errorText, notFound } from '../../../common/errors.js';
+import { inventoryEvents } from '../../../common/inventory-events.js';
 import type { PhotoSide } from '../../../common/photo-side.js';
 import { Db } from '../../../database/db.service.js';
 import { squareAccessToken, squareLocationId } from '../../../config/square.config.js';
@@ -40,6 +42,8 @@ export interface ExistingProduct {
  */
 @Injectable()
 export class QuickAddService {
+  private readonly logger = new Logger(QuickAddService.name);
+
   constructor(
     private readonly db: Db,
     private readonly square: SquareCatalogClient,
@@ -79,10 +83,26 @@ export class QuickAddService {
       : null;
   }
 
-  /** Adds units to the stock of something already listed: in Square, or in our database for a product kept only there. Returns the new count. */
-  async addStock(adminId: string, itemId: string, quantity: number): Promise<number> {
-    const product = await this.db.one<{ source: string; variation_id: string | null }>(
-      'select source, default_variation_id as variation_id from public.catalog_products where square_item_id = $1',
+  /**
+   * Adds units to the stock of something already listed: in Square, or in our database for a product kept only there. Returns the new count.
+   * `once` names this one addition: trying it again with the same name (after an error, or an answer that never came) counts in Square once.
+   */
+  async addStock(
+    adminId: string,
+    itemId: string,
+    quantity: number,
+    once: string = randomUUID(),
+  ): Promise<number> {
+    const product = await this.db.one<{
+      source: string;
+      variation_id: string | null;
+      untracked: boolean;
+    }>(
+      `select p.source, p.default_variation_id as variation_id,
+              i.square_variation_id is not null and i.quantity is null as untracked
+         from public.catalog_products p
+         left join public.inventory_snapshots i on i.square_variation_id = p.default_variation_id
+        where p.square_item_id = $1`,
       [itemId],
     );
     if (!product) throw notFound('Product');
@@ -101,16 +121,82 @@ export class QuickAddService {
     }
     if (product.source !== 'square' || !product.variation_id)
       throw new AppError('This product cannot be restocked here. Edit it in its drawer.');
-    const current =
-      (await this.square.getInventoryCounts([product.variation_id]).catch(fromSquare))[
-        product.variation_id
-      ] ?? 0;
-    const next = current + quantity;
-    await this.square.setInitialInventoryCount(product.variation_id, next).catch(fromSquare);
-    await this.sync.syncItems([itemId]).catch(fromSquare);
-    await this.keepStock(product.variation_id, next);
+    const next = product.untracked
+      ? await this.firstCount(itemId, product.variation_id, quantity)
+      : await this.addInSquare(adminId, itemId, product.variation_id, quantity, once);
     await this.log.write(adminId, 'product.stock_added', itemId, { quantity, next });
     return next;
+  }
+
+  /** Square keeps no count of it yet: it gets one, what it reports (normally nothing) and the new units. */
+  private async firstCount(itemId: string, variationId: string, quantity: number) {
+    const counts = await this.square.getInventoryCounts([variationId]).catch(fromSquare);
+    const next = (counts[variationId] ?? 0) + quantity;
+    await this.square.setInitialInventoryCount(variationId, next).catch(fromSquare);
+    await this.copyAfterAdding(itemId, variationId);
+    await this.keepStock(variationId, next);
+    return next;
+  }
+
+  /** Adds the units to Square's own count (not a new absolute count, so a sale at the same moment stays counted). */
+  private async addInSquare(
+    adminId: string,
+    itemId: string,
+    variationId: string,
+    quantity: number,
+    once: string,
+  ) {
+    const { at, again } = await this.additionTime(adminId, itemId, quantity, once);
+    const counted = await this.square
+      .adjustStock(variationId, quantity, `spin-hobby-add-${once}-${Date.parse(at)}`, at)
+      .catch(fromSquare);
+    const copied = await this.copyAfterAdding(itemId, variationId);
+    // Square answers a repeated request with its first answer, which can be older than the count just read
+    // (and its count can be below 0 when more was sold than it had; ours stops at 0, as in the stock webhook)
+    if (!again && counted !== null) await this.keepStock(variationId, Math.max(0, counted));
+    else if (!again && !copied)
+      // (synced_at stays: our copy still lacks whatever was sold since that sync)
+      await this.db.exec(
+        'update public.inventory_snapshots set quantity = quantity + $2 where square_variation_id = $1',
+        [variationId, quantity],
+      );
+    const row = await this.db.one<{ quantity: number | null }>(
+      'select quantity from public.inventory_snapshots where square_variation_id = $1',
+      [variationId],
+    );
+    return row?.quantity ?? counted ?? quantity;
+  }
+
+  /**
+   * When this addition was first asked for. Square only recognises a repeated request when all of it is the same, its time too, and takes
+   * no time older than a day, so the first one is written down before Square is asked, and a later try of the same addition uses it.
+   */
+  private async additionTime(adminId: string, itemId: string, quantity: number, once: string) {
+    const first = await this.db.one<{ at: string }>(
+      `select data ->> 'at' as at from public.admin_logs
+        where action = 'product.stock_adding' and target = $1 and data @> $2::jsonb
+          and created_at > now() - interval '23 hours'
+        order by id desc limit 1`,
+      [itemId, JSON.stringify({ once, quantity })],
+    );
+    if (first) return { at: first.at, again: true };
+    const at = new Date().toISOString();
+    await this.log.write(adminId, 'product.stock_adding', itemId, { once, quantity, at });
+    return { at, again: false };
+  }
+
+  /** Reads the product from Square again. Square already has the units, so a failure here is noted, not reported as "nothing was added". */
+  private async copyAfterAdding(itemId: string, variationId: string): Promise<boolean> {
+    try {
+      await this.sync.syncItems([itemId]);
+      return true;
+    } catch (error) {
+      this.logger.warn(
+        `Stock was added to ${itemId}, but reading it back from Square failed: ${errorText(error)}`,
+      );
+      inventoryEvents.changed([variationId]);
+      return false;
+    }
   }
 
   /** `chosenSide`: the size to keep this product's photos at; left out, the shop's own setting. */
