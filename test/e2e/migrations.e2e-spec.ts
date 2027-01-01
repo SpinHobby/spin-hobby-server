@@ -1,5 +1,12 @@
 import type { PGlite } from '@electric-sql/pglite';
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Logger } from '@nestjs/common';
@@ -28,9 +35,13 @@ async function productionLike(appliedCount: number) {
   return { pglite, driver, service: new MigrationService(new Db(driver)) };
 }
 
+/** The copies made by the running test, removed when it ends. */
+const copies: string[] = [];
+
 /** A copy of the real migrations plus `extra` files, as MIGRATIONS_DIR. */
 function migrationsWith(extra: Record<string, string>) {
   const dir = mkdtempSync(join(tmpdir(), 'mig-'));
+  copies.push(dir);
   for (const f of FILES) copyFileSync(join(SOURCE, f), join(dir, f));
   for (const [file, sql] of Object.entries(extra)) writeFileSync(join(dir, file), sql);
   process.env.MIGRATIONS_DIR = dir;
@@ -52,6 +63,7 @@ beforeEach(() => {
 afterEach(() => {
   errors.mockRestore();
   process.env.MIGRATIONS_DIR = SOURCE;
+  for (const dir of copies.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 describe('migrations on start', () => {
