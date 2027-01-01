@@ -31,6 +31,7 @@ const sync = shop.app.get(EbaySyncService);
 /** eBay stands in: what each call answers, and what was sent to it. */
 const sent: { method: string; url: string; body: unknown }[] = [];
 let orders: unknown[] = [];
+let ordersDown = false;
 let quantityAnswer: (sku: string) => {
   statusCode: number;
   errors?: { message: string }[];
@@ -125,6 +126,7 @@ const ebay = mockFetch({
   },
   'https://api.sandbox.ebay.com/sell/fulfillment/v1/order': (_init, url) => {
     sent.push({ method: 'GET', url, body: undefined });
+    if (ordersDown) return new Response('{}', { status: 400 });
     return { orders, total: orders.length };
   },
   'https://api.sandbox.ebay.com/commerce/taxonomy/v1/get_default_category_tree_id': () => ({
@@ -554,6 +556,54 @@ describe('keeping stock in step', () => {
       quantity: 5,
       error: null,
     });
+  });
+});
+
+describe('the half-hourly reconcile', () => {
+  const pushed = () =>
+    sent
+      .filter((s) => s.url === 'bulk')
+      .flatMap((s) => (s.body as any).requests)
+      .map((r: any) => r.shipToLocationAvailability.quantity as number);
+  const sale = (orderId: string) => order({ orderId });
+
+  it('takes a sale eBay just made off Square first, and never sends the count from before it', async () => {
+    stock = 1;
+    orders = [sale('27-90000-00001')];
+    sent.length = 0;
+    await sync.reconcile();
+    expect(stock).toBe(0);
+    expect(pushed().length).toBeGreaterThan(0);
+    expect(pushed()).not.toContain(1);
+  });
+
+  it("sends nothing when eBay's orders cannot be read", async () => {
+    stock = 1;
+    sent.length = 0;
+    ordersDown = true;
+    try {
+      await expect(sync.reconcile()).rejects.toThrow();
+      expect(pushed()).toEqual([]);
+    } finally {
+      ordersDown = false;
+    }
+  });
+
+  it('leaves out a listing whose sale Square has not taken, until it has', async () => {
+    stock = 1;
+    orders = [sale('27-90000-00002')];
+    sent.length = 0;
+    adjust.mockImplementationOnce(async () => {
+      throw new Error('Square is down');
+    });
+    expect(await sync.reconcile()).toEqual({ updated: 0, failed: 0 });
+    expect(pushed()).toEqual([]);
+    await sync.reconcile();
+    expect(stock).toBe(0);
+    expect(new Set(pushed())).toEqual(new Set([0]));
+    orders = [];
+    stock = 5;
+    await sync.reconcile();
   });
 });
 

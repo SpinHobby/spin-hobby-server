@@ -270,7 +270,8 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Sets the eBay quantity of the listings of these variations (all live listings when none are given) to Square's count, read fresh from
-   * Square. Only changed quantities are sent unless `force`. Pushes run one after another, so two never race on the same listing.
+   * Square. Only changed quantities are sent unless `force`, which leaves out a listing with a sale Square has not taken yet: Square's
+   * count is too high for it, and eBay already took its own unit. Pushes run one after another, so two never race on the same listing.
    */
   pushQuantities(
     variationIds?: string[],
@@ -285,7 +286,11 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
     const out = { updated: 0, failed: 0 };
     if (!(await this.connected())) return out;
     const listings = await this.db.many<ListingRow>(
-      `select * from public.ebay_listings where status in ('active', 'out_of_stock')${variationIds ? ' and variation_id = any($1::text[])' : ''}`,
+      `select * from public.ebay_listings where status in ('active', 'out_of_stock')${variationIds ? ' and variation_id = any($1::text[])' : ''}${
+        force
+          ? " and not exists (select 1 from public.ebay_order_lines o where o.sku = ebay_listings.sku and o.status = 'failed')"
+          : ''
+      }`,
       variationIds ? [variationIds] : [],
     );
     if (!listings.length) return out;
@@ -369,8 +374,16 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /** Sets every live listing to Square's count again, whether or not it seems to have changed: corrects any drift. */
+  /**
+   * The half-hourly pass: every live listing set to Square's count again. eBay's orders are read first, or an item that just sold there
+   * would be put back on sale; when they cannot be read, nothing is set.
+   */
   async reconcile() {
+    return (await this.syncNow()).stock;
+  }
+
+  /** Sets every live listing to Square's count again, whether or not it seems to have changed: corrects any drift. */
+  private async setAll() {
     if (!(await this.connected())) return { updated: 0, failed: 0 };
     const out = await this.pushQuantities(undefined, true);
     await this.db.exec('update public.ebay_connection set last_reconcile_at = now() where id = 1');
@@ -380,7 +393,7 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
   /** "Check now" in the admin: eBay's orders first (sales come off Square), then every listing set to Square's count. */
   async syncNow() {
     const orders = await this.checkOrders();
-    const stock = await this.reconcile();
+    const stock = await this.setAll();
     return { orders, stock };
   }
 }
