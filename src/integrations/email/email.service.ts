@@ -100,7 +100,7 @@ export type RefundEmailKind = 'cancelled' | 'full' | 'part';
 /** Where a stop link lands: a small page on the API itself (works even if the website is down). */
 export const api = () =>
   (publicApiUrl() ?? renderExternalUrl() ?? `http://localhost:${port()}`).replace(/\/$/, '');
-const productUrl = (p: StorefrontProductRow) => {
+const productUrl = (p: Pick<StorefrontProductRow, 'id' | 'name'>) => {
   const slug = slugify(p.name);
   return `${site()}/product/${encodeURIComponent(p.id.toLowerCase())}${slug ? `/${slug}` : ''}`;
 };
@@ -212,7 +212,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     subject: string,
     html: string,
     kind: EmailKind = 'order',
-    options: { queue?: boolean; idempotencyKey?: string } = {},
+    options: { queue?: boolean; idempotencyKey?: string; replyTo?: string } = {},
   ): Promise<'sent' | 'queued' | 'failed' | 'no-room'> {
     const queue = options.queue ?? true;
     const transport = mailTransport();
@@ -220,7 +220,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       throw new AppError('Email is not configured (RESEND_API_KEY, FROM_EMAIL).', 503);
     const page = this.page(html, kind);
     if (transport === 'mailpit')
-      return (await this.toMailpit(to, subject, page)) ? 'sent' : 'failed';
+      return (await this.toMailpit(to, subject, page, options.replyTo)) ? 'sent' : 'failed';
     if (!mayEmail(to)) {
       // a made-up sample address, or not on EMAIL_ALLOWLIST when that is set
       this.logger.log(
@@ -230,11 +230,11 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     }
     if (this.quota && (await this.quota.room(kind)) <= 0) {
       if (!queue) return 'no-room';
-      await this.quota.enqueue(to, subject, page, kind);
+      await this.quota.enqueue(to, subject, page, kind, undefined, options.replyTo);
       this.logger.warn(`Resend limit reached: "${subject}" to ${masked(to)} waits in the queue.`);
       return 'queued';
     }
-    const status = await this.toResend(to, subject, page, options.idempotencyKey);
+    const status = await this.toResend(to, subject, page, options);
     if (status === 200) {
       await this.quota?.count();
       return 'sent';
@@ -242,7 +242,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     // 429: Resend's own limit (rate or quota): keep it for later instead of losing it
     if (status === 429 && this.quota) {
       if (!queue) return 'no-room';
-      await this.quota.enqueue(to, subject, page, kind, 'Resend 429');
+      await this.quota.enqueue(to, subject, page, kind, 'Resend 429', options.replyTo);
       return 'queued';
     }
     return 'failed';
@@ -293,7 +293,9 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     let sent = 0;
     for (const e of batch) {
       if ((await quota.room(e.kind)) <= 0) continue;
-      const status = await this.toResend(e.to_email, e.subject, e.html).catch(() => 0);
+      const status = await this.toResend(e.to_email, e.subject, e.html, {
+        replyTo: e.reply_to ?? undefined,
+      }).catch(() => 0);
       if (status === 200) {
         await quota.count();
         await quota.markSent(e.id);
@@ -312,7 +314,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     to: string,
     subject: string,
     page: string,
-    idempotencyKey?: string,
+    { idempotencyKey, replyTo }: { idempotencyKey?: string; replyTo?: string } = {},
   ): Promise<number> {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -324,11 +326,12 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       body: JSON.stringify({
         from: fromEmail(),
         to: [to],
-        reply_to: supportEmail(), // "reply to this email" reaches the shop even when From is a no-reply address
+        reply_to: replyTo ?? supportEmail(), // "reply to this email" reaches the shop even when From is a no-reply address
         subject,
         html: page,
         // (an email with a stop link carries the headers for the mail app's own Unsubscribe button)
-        headers: unsubscribeHeaders(page),
+        // never for a message from the contact form: a stop link in its text is only text
+        headers: replyTo ? undefined : unsubscribeHeaders(page),
       }),
       signal: AbortSignal.timeout(8_000), // a slow mail provider must never hold up the caller for long
     });
@@ -337,7 +340,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Local: drops the email into Mailpit's inbox (open MAILPIT_URL in a browser to read it). */
-  private async toMailpit(to: string, subject: string, html: string) {
+  private async toMailpit(to: string, subject: string, html: string, replyTo?: string) {
     try {
       const res = await fetch(`${mailpitUrl()}/api/v1/send`, {
         method: 'POST',
@@ -345,7 +348,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
         body: JSON.stringify({
           From: addressParts(fromEmail() ?? 'Spin Hobby <shop@spinhobby.test>'),
           To: [{ Email: to }],
-          ReplyTo: [{ Email: supportEmail() }],
+          ReplyTo: [{ Email: replyTo ?? supportEmail() }],
           Subject: subject,
           HTML: html,
         }),
@@ -359,6 +362,54 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       );
       return false;
     }
+  }
+
+  /**
+   * A message from the website's contact form, to the shop itself. Everything the visitor typed is escaped, and a link in it stays text.
+   * `order`: what they typed as their order number, and whether an order has it together with their email address.
+   */
+  contactHtml(message: {
+    topic: string;
+    name: string | null;
+    email: string;
+    text: string;
+    order: { id: number; matches: boolean } | null;
+    product: { id: string; name: string | null } | null;
+  }) {
+    const C = EMAIL_COLORS;
+    const wrap = 'overflow-wrap:anywhere;word-break:break-word';
+    const row = (label: string, value: string) =>
+      `<tr><td style="padding:3px 12px 3px 0;vertical-align:top;white-space:nowrap;color:${C.muted}">${label}</td>` +
+      `<td style="padding:3px 0;${wrap}">${value}</td></tr>`;
+    const { order, product } = message;
+    return (
+      `<p><strong>${escape(message.topic)}</strong>, from the website's contact form.</p>` +
+      `<table style="border-collapse:collapse">` +
+      (message.name ? row('Name', escape(message.name)) : '') +
+      row('Email', escape(message.email)) +
+      (order
+        ? row(
+            'Order',
+            order.matches
+              ? `#${order.id}. The number and the email match.`
+              : `#${order.id} was typed, but <strong>no order has this number with this email</strong>. Check who is asking before you share anything about an order.`,
+          )
+        : '') +
+      (product
+        ? row(
+            'Product',
+            product.name
+              ? `<a href="${escape(productUrl({ id: product.id, name: product.name }))}">${escape(product.name)}</a>`
+              : `${escape(product.id)} (not in the catalog)`,
+          )
+        : '') +
+      `</table>` +
+      `<div style="margin:16px 0;padding:14px 16px;border-radius:12px;background:${C.bg};${wrap}">${multiline(message.text)}</div>` +
+      (order?.matches
+        ? emailButton(`${site()}/admin#Orders/${order.id}`, `Open order #${order.id} in Admin`)
+        : '') +
+      `<p style="font-size:12px;color:${C.muted}">Press Reply to answer ${escape(message.email)}. They typed this address themselves, and nobody has checked that it is theirs.</p>`
+    );
   }
 
   /** "It's back": the product's photo, name and price when it's on the shop, and a button straight to it. */

@@ -19,6 +19,8 @@ export interface QueuedEmail {
   subject: string;
   html: string;
   kind: EmailKind;
+  /** Where a reply goes, for an email that names someone else than the shop (the contact form); else null. */
+  reply_to?: string | null;
 }
 
 /** Counts real emails sent (per UTC day) and keeps the ones that would go over Resend's limits until they reset. */
@@ -66,7 +68,45 @@ export class EmailQuotaService {
     );
   }
 
-  async enqueue(to: string, subject: string, html: string, kind: EmailKind, error?: string) {
+  /**
+   * Takes one of today's places (UTC day) for a message from the website's contact form; false when `limit` of them are taken. Counted in
+   * the database, so a restart or a second server does not start again from none.
+   */
+  async takeContactPlace(limit: number) {
+    if (limit <= 0) return false;
+    const row = await this.db.one(
+      `insert into public.email_usage as u (day, contact) values ((now() at time zone 'utc')::date, 1)
+       on conflict (day) do update set contact = u.contact + 1 where u.contact < $1
+       returning contact`,
+      [limit],
+    );
+    return Boolean(row);
+  }
+
+  /** Gives the place back when the message could not be sent after all. */
+  async giveContactPlaceBack() {
+    await this.db.exec(
+      `update public.email_usage set contact = greatest(0, contact - 1)
+        where day = (now() at time zone 'utc')::date`,
+    );
+  }
+
+  async enqueue(
+    to: string,
+    subject: string,
+    html: string,
+    kind: EmailKind,
+    error?: string,
+    replyTo?: string,
+  ) {
+    if (replyTo) {
+      await this.db.exec(
+        `insert into public.email_queue (to_email, subject, html, kind, priority, last_error, reply_to)
+         values ($1, $2, $3, $4, $5, $6, $7)`,
+        [to, subject, html, kind, PRIORITY[kind], error ?? null, replyTo],
+      );
+      return;
+    }
     await this.db.exec(
       `insert into public.email_queue (to_email, subject, html, kind, priority, last_error)
        values ($1, $2, $3, $4, $5, $6)`,
@@ -76,8 +116,9 @@ export class EmailQuotaService {
 
   /** Waiting emails, most important and oldest first. */
   waiting(limit: number) {
+    // every column, not reply_to by name: receipts must still go out if that column's migration has not run
     return this.db.many<QueuedEmail>(
-      `select id, to_email, subject, html, kind from public.email_queue
+      `select * from public.email_queue
         where sent_at is null order by priority, created_at limit $1`,
       [limit],
     );
