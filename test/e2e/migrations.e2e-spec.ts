@@ -222,6 +222,52 @@ describe('20261218020000_order_shop_restocked_at', () => {
   });
 });
 
+describe('20270102120000_updated_at_only_on_change', () => {
+  it('dates each count from its latest paid order, or from when the product was added', async () => {
+    const FILE = '20270102120000_updated_at_only_on_change.sql';
+    const { pglite } = await createDatabase({ migrations: FILES.filter((f) => f < FILE) });
+    for (const id of ['SOLD', 'NEVER']) {
+      await pglite.query(
+        "insert into public.catalog_products (square_item_id, name, source) values ($1, $1, 'square')",
+        [id],
+      );
+      await pglite.query(
+        "insert into public.catalog_variations (square_variation_id, square_item_id, price_cents, created_at) values ($1, $1, 1000, '2026-10-01T00:00:00Z')",
+        [id],
+      );
+      await pglite.query(
+        'insert into public.inventory_snapshots (square_variation_id, quantity) values ($1, 0)',
+        [id],
+      );
+    }
+    for (const paidAt of ['2026-12-05T00:00:00Z', '2026-12-20T00:00:00Z', null])
+      await pglite.query(
+        `with o as (
+           insert into public.orders (status, provider, paid_at, subtotal_cents, shipping_cents, total_cents, shipping_method, billing_email, billing_address, shipping_address)
+           values ('paid', 'square', $1, 1000, 0, 1000, 'standard', 'fan@example.com', '{}', '{}') returning id)
+         insert into public.order_items (order_id, square_item_id, square_variation_id, name, unit_price_cents, quantity)
+         select id, 'SOLD', 'SOLD', 'Sold', 1000, 1 from o`,
+        [paidAt],
+      );
+    const sql = readFileSync(join(SOURCE, FILE), 'utf8');
+    await pglite.exec(sql);
+    const dates = async () =>
+      (
+        await pglite.query(
+          "select square_variation_id as id, to_char(updated_at at time zone 'UTC', 'YYYY-MM-DD') as day from public.inventory_snapshots order by 1",
+        )
+      ).rows;
+    const expected = [
+      { id: 'NEVER', day: '2026-10-01' },
+      { id: 'SOLD', day: '2026-12-20' },
+    ];
+    expect(await dates()).toEqual(expected);
+    await pglite.exec(sql); // safe to run twice
+    expect(await dates()).toEqual(expected);
+    await pglite.close();
+  });
+});
+
 /** Whether a signed-in or anonymous account may select from the table, and how many policies are there to let one. */
 const directReads = async (pglite: PGlite, table: string) =>
   (

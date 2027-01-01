@@ -209,6 +209,29 @@ describe('square catalog sync', () => {
     expect(quote.body.lines[0].quantity).toBe(5);
   });
 
+  it('moves the date of a product, and of its count, only when something changed', async () => {
+    const dates = async () =>
+      (
+        await pglite.query<{ product: string; count: string; synced: string }>(
+          `select p.updated_at::text as product, i.updated_at::text as count, p.synced_at::text as synced
+             from public.catalog_products p
+             join public.inventory_snapshots i on i.square_variation_id = 'B1'
+            where p.square_item_id = 'ITEM_B'`,
+        )
+      ).rows[0];
+    await run([[A, B, C]]);
+    const before = await dates();
+    await run([[A, B, C]]);
+    const same = await dates();
+    expect(same).toMatchObject({ product: before.product, count: before.count });
+    expect(same.synced).not.toBe(before.synced);
+    await run([[A, { ...B, name: 'Plush B, large' }, C]]);
+    const renamed = await dates();
+    expect(renamed.product).not.toBe(before.product);
+    expect(renamed.count).toBe(before.count);
+    await run([[A, B, C]]);
+  });
+
   it('makes variations that Square dropped unsellable, and keeps updating the rest', async () => {
     await run([[{ ...A, variations: [{ id: 'A1' }] }, B, C]]);
     expect((await variation('A2')).is_sellable).toBe(false);
