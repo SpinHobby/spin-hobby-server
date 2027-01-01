@@ -1,7 +1,9 @@
+import { ValidateIf } from 'class-validator';
 import { AppError } from '../../../../common/errors.js';
 import { type MomentEdge, shopMomentIso } from '../../../../common/shop-moment.js';
 import { Flag, Provided, Rule } from '../../../../common/validation/decorators.js';
 import { optionalString, stringValue } from '../../../../common/validation/rules.js';
+import type { DiscountKind } from '../../../discounts/discount-math.js';
 
 const date =
   (field: string, edge: MomentEdge = 'start') =>
@@ -22,20 +24,25 @@ export class CreateDiscountDto {
   @Rule((v) => stringValue(v, 'code', 40))
   code!: string;
 
-  /** `percent` (value is 1 to 100) or `amount` (value is cents). */
+  /**
+   * `percent` (value is 1 to 100) or `amount` (value is cents) off the goods, or `shipping` (no value): the order's cheapest shipping
+   * option is free and dearer ones cost only the difference, as when the goods reach the free-shipping amount. Not for pickup orders.
+   */
   @Rule((v) => {
-    if (v === 'percent' || v === 'amount') return v;
-    throw new AppError('kind must be percent or amount.');
+    if (v === 'percent' || v === 'amount' || v === 'shipping') return v;
+    throw new AppError('kind must be percent, amount or shipping.');
   })
-  kind!: 'percent' | 'amount';
+  kind!: DiscountKind;
 
+  /** What the code takes off: a percentage or cents, as `kind` says. Leave it out for `shipping` (anything sent is ignored). */
+  @ValidateIf((dto: CreateDiscountDto) => dto.kind !== 'shipping')
   @Rule((v) => {
     const n = Number(v);
     if (!Number.isInteger(n) || n < 1 || n > 10_000_000)
       throw new AppError('value must be a whole number above 0.');
     return n;
   })
-  value!: number;
+  value?: number;
 
   /** The goods must come to at least this (cents) for the code to work. */
   @Rule((v) => (v == null || v === '' ? 0 : Math.max(0, Math.round(Number(v)) || 0)))

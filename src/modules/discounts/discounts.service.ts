@@ -1,7 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { AppError, notFound } from '../../common/errors.js';
 import { Db, type Queryable } from '../../database/db.service.js';
-import { normalizeCode, type DiscountRule } from './discount-math.js';
+import {
+  normalizeCode,
+  SHIPPING_CODE_VALUE,
+  type DiscountKind,
+  type DiscountRule,
+} from './discount-math.js';
 
 export interface DiscountCodeRow extends DiscountRule {
   id: string;
@@ -11,8 +16,9 @@ export interface DiscountCodeRow extends DiscountRule {
 
 export interface DiscountCodeInput {
   code: string;
-  kind: 'percent' | 'amount';
-  value: number;
+  kind: DiscountKind;
+  /** Not needed for a `shipping` code: SHIPPING_CODE_VALUE is stored whatever is sent. */
+  value?: number;
   minSubtotalCents?: number;
   startsAt?: string | null;
   endsAt?: string | null;
@@ -87,8 +93,9 @@ export class DiscountsService {
     const code = normalizeCode(input.code);
     if (!/^[A-Z0-9_-]{3,32}$/.test(code))
       throw new AppError('A code is 3 to 32 letters, numbers, - or _.');
-    if (input.kind === 'percent' && input.value > 100)
-      throw new AppError('A percentage is at most 100.');
+    const value = input.kind === 'shipping' ? SHIPPING_CODE_VALUE : input.value;
+    if (!value) throw new AppError('value must be a whole number above 0.');
+    if (input.kind === 'percent' && value > 100) throw new AppError('A percentage is at most 100.');
     if (input.startsAt && input.endsAt && Date.parse(input.endsAt) <= Date.parse(input.startsAt))
       throw new AppError('The end date must be after the start date.');
     if (await this.find(code, tx)) throw new AppError(`There's already a code ${code}.`);
@@ -98,7 +105,7 @@ export class DiscountsService {
       [
         code,
         input.kind,
-        input.value,
+        value,
         input.minSubtotalCents ?? 0,
         input.startsAt ?? null,
         input.endsAt ?? null,
