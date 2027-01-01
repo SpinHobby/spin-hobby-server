@@ -143,7 +143,12 @@ describe('checkout', () => {
         'select event_type from public.order_events where order_id = $1 order by id',
         [intent.body.orderId],
       );
-      expect(events.rows.map((e) => e.event_type)).toEqual(['created', 'paid']);
+      // the mail provider does not answer here, so the one receipt waits in the queue
+      expect(events.rows.map((e) => e.event_type)).toEqual([
+        'created',
+        'paid',
+        'confirmation_emailed',
+      ]);
       const mine = await http.get('/orders').set('Authorization', shopper.auth).expect(200);
       expect(mine.body.items.map((o: any) => o.id)).toContain(intent.body.orderId);
       await http.get(`/orders/${intent.body.orderId}`).set('Authorization', staff.auth).expect(200);
@@ -157,7 +162,6 @@ describe('checkout', () => {
            ($1, null, 'check_stock', '{"lines":[{"name":"Miku Prize Figure","before":3,"after":2}]}'),
            ($1, null, 'code_over_limit', '{"code":"STAFF50"}'),
            ($1, null, 'payment_recovered', '{"paymentId":"CAP-1","by":"sweep"}'),
-           ($1, null, 'confirmation_emailed', '{}'),
            ($1, $2, 'refunded', '{"amount_cents":500,"refund":1}')`,
         [id, staff.id],
       );

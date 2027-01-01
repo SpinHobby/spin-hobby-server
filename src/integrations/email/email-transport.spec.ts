@@ -73,7 +73,7 @@ describe('sending', () => {
     });
     const email = new EmailService();
     expect(email.configured).toBe(true);
-    expect(await email.send('hana@example.com', 'Hello', '<p>Hi</p>')).toBe(true);
+    expect(await email.send('hana@example.com', 'Hello', '<p>Hi</p>', 'order')).toBe(true);
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe('http://localhost:9999/api/v1/send');
     expect(calls[0].body).toMatchObject({
@@ -89,7 +89,9 @@ describe('sending', () => {
     vi.stubGlobal('fetch', async () => {
       throw new Error('ECONNREFUSED');
     });
-    expect(await new EmailService().send('hana@example.com', 'Hello', '<p>Hi</p>')).toBe(false);
+    expect(await new EmailService().send('hana@example.com', 'Hello', '<p>Hi</p>', 'order')).toBe(
+      false,
+    );
   });
 
   it('holds back email outside EMAIL_ALLOWLIST and sends to the team', async () => {
@@ -103,9 +105,9 @@ describe('sending', () => {
       return new Response('{}', { status: 200 });
     });
     const email = new EmailService();
-    expect(await email.send('customer@gmail.com', 'Your order', '<p>x</p>')).toBe(true);
+    expect(await email.send('customer@gmail.com', 'Your order', '<p>x</p>', 'order')).toBe(true);
     expect(urls).toEqual([]);
-    expect(await email.send('jay@spinhobby.com', 'Your order', '<p>x</p>')).toBe(true);
+    expect(await email.send('jay@spinhobby.com', 'Your order', '<p>x</p>', 'order')).toBe(true);
     expect(urls).toEqual(['https://api.resend.com/emails']);
   });
 

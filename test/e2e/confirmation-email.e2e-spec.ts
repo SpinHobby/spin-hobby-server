@@ -52,6 +52,15 @@ const events = async (orderId: number) =>
     )
   ).rows.map((r) => r.event_type);
 
+/** This order's receipt in the queue, not sent yet. */
+const waiting = async (orderId: number) =>
+  (
+    await pglite.query(
+      "select 1 from public.email_queue where to_email = 'fan@example.com' and subject like $1 and sent_at is null",
+      [`%#${orderId} is confirmed`],
+    )
+  ).rows;
+
 const unique = () => Math.random().toString(36).slice(2);
 const square = (resend: () => unknown) =>
   mockFetch({
@@ -165,7 +174,9 @@ describe('order confirmation email', () => {
       const res = await pay(orderId).expect(200);
       expect(res.body.status).toBe('paid');
       expect(emails(mail)).toHaveLength(1);
-      expect(await events(orderId)).toEqual(['created', 'paid']); // no confirmation recorded
+      // the receipt waits for the next round
+      expect(await events(orderId)).toEqual(['created', 'paid', 'confirmation_emailed']);
+      expect(await waiting(orderId)).toHaveLength(1);
     } finally {
       mail.restore();
     }
@@ -178,7 +189,8 @@ describe('order confirmation email', () => {
     try {
       const orderId = await checkout('FIG1_V');
       expect((await pay(orderId).expect(200)).body.status).toBe('paid');
-      expect(await events(orderId)).toEqual(['created', 'paid']);
+      expect(await events(orderId)).toEqual(['created', 'paid', 'confirmation_emailed']);
+      expect(await waiting(orderId)).toHaveLength(1);
     } finally {
       mail.restore();
     }

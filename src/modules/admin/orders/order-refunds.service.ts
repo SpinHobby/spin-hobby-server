@@ -867,7 +867,7 @@ export class OrderRefundsService {
       part: `A refund of ${moneyText(cents)} on your Spin Hobby order #${order.id}`,
     }[kind];
     return this.email
-      .send(order.billing_email, subject, this.email.refundedHtml(order.id, cents, kind))
+      .send(order.billing_email, subject, this.email.refundedHtml(order.id, cents, kind), 'order')
       .catch((e) => {
         this.logger.warn(`Refund email for #${order.id} failed: ${e}`);
         return false;

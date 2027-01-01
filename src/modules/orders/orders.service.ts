@@ -915,6 +915,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
           localPickupInstructions(),
           { late },
         ),
+        'order',
       );
       if (sent)
         await this.db.exec(

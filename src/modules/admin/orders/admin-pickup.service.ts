@@ -130,6 +130,7 @@ export class AdminPickupService {
         step.email,
         `Your Spin Hobby order #${orderId} is ready to pick up`,
         this.email.pickupReadyHtml(orderId, localPickupInstructions()),
+        'order',
       )
       .catch((e) => {
         this.logger.warn(`Pickup-ready email for #${orderId} failed: ${e}`);

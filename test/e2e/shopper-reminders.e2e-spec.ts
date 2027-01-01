@@ -1,6 +1,7 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { EmailService } from '../../src/integrations/email/email.service.js';
 import { RemindersScheduler } from '../../src/modules/reminders/reminders.scheduler.js';
-import { mockFetch, seedProduct } from '../support/harness.js';
+import { mockFetch, seedProduct, signUp } from '../support/harness.js';
 import { address, startShop } from '../support/shop.js';
 
 const shop = await startShop();
@@ -192,6 +193,230 @@ describe('cart reminders (opt-in at checkout)', () => {
     ).toHaveLength(0);
   });
 
+  const line = [{ variationId: 'NIP1_V', quantity: 1 }];
+  const later = (days: number) => new Date(Date.now() + days * 86_400_000);
+  const one = async <T extends object>(sql: string) => (await pglite.query<T>(sql)).rows[0];
+  const stopped = async (email: string) =>
+    (await pglite.query('select 1 from public.email_opt_outs where email = $1', [email])).rows
+      .length === 1;
+
+  it('sends one address at most one reminder a week, however often the cart is saved', async () => {
+    const mail = resend();
+    try {
+      await save('weekly@example.com', line).expect(200);
+      await age('weekly@example.com', 4);
+      expect((await scheduler.run()).carts).toBe(1);
+      await save('weekly@example.com', line).expect(200);
+      await age('weekly@example.com', 4);
+      expect((await scheduler.run()).carts).toBe(0);
+      await pglite.query(
+        "update public.cart_reminder_links set sent_at = now() - interval '8 days' where email = 'weekly@example.com'",
+      );
+      expect((await scheduler.run()).carts).toBe(1);
+    } finally {
+      mail.restore();
+    }
+  });
+
+  it("keeps a stop until the address's own confirmed account ticks the box again", async () => {
+    await pglite.query("insert into public.email_opt_outs (email) values ('kept@example.com')");
+    const saved = async () =>
+      (await pglite.query("select 1 from public.cart_reminders where email = 'kept@example.com'"))
+        .rows.length;
+    const own = await signUp(pglite, 'kept@example.com', undefined, { fresh: true });
+    const other = await signUp(pglite, 'someone-else@example.com');
+    for (const auth of [undefined, other.auth, own.auth]) {
+      const ask = save('kept@example.com', line);
+      if (auth) ask.set('Authorization', auth);
+      expect((await ask.expect(200)).body).toEqual({ success: true, saved: true });
+      expect(await stopped('kept@example.com')).toBe(true);
+      expect(await saved()).toBe(0);
+    }
+    await pglite.query('update public.profiles set email_verified_at = now() where id = $1', [
+      own.id,
+    ]);
+    await save('Kept@example.com', line).set('Authorization', own.auth).expect(200);
+    expect(await stopped('kept@example.com')).toBe(false);
+    expect(await saved()).toBe(1);
+    await save('kept@example.com', []).expect(200);
+  });
+
+  describe('the stop link once the cart is gone', () => {
+    /** Saves a cart, sends its reminder and returns the token in it. */
+    const remind = async (email: string) => {
+      await save(email, line).expect(200);
+      await age(email, 4);
+      const mail = resend();
+      try {
+        expect((await scheduler.run()).carts).toBe(1);
+      } finally {
+        mail.restore();
+      }
+      return /reminders\/stop\?token=([0-9a-f-]{36})/.exec(sent(mail)[0].html)![1];
+    };
+    const marketingStop = async (email: string) =>
+      (await pglite.query('select 1 from public.marketing_stops where email = $1', [email])).rows
+        .length === 1;
+    const quietRound = async () => {
+      const mail = resend();
+      try {
+        await scheduler.run();
+      } finally {
+        mail.restore();
+      }
+    };
+    /** Eight days on: the next round forgets the cart. */
+    const forget = async (email: string) => {
+      await age(email, 8 * 24);
+      await quietRound();
+      expect(
+        await one(`select 1 from public.cart_reminders where email = '${email}'`),
+      ).toBeUndefined();
+    };
+
+    it('still records the stop, from the page and again on a second click', async () => {
+      const token = await remind('day8@example.com');
+      await forget('day8@example.com');
+      await http.get(`/checkout/cart-reminder/${token}`).expect(404);
+      for (let i = 0; i < 2; i++) {
+        const done = await http.get(`/reminders/stop?token=${token}&confirm=1`).expect(200);
+        expect(done.text).toContain('Done.');
+      }
+      expect(await stopped('day8@example.com')).toBe(true);
+      expect(await marketingStop('day8@example.com')).toBe(true);
+    });
+
+    it("still records the stop from the mail app's own button", async () => {
+      const token = await remind('day8click@example.com');
+      await forget('day8click@example.com');
+      await http.post(`/reminders/stop?token=${token}`).expect(200, { success: true });
+      expect(await stopped('day8click@example.com')).toBe(true);
+      expect(await marketingStop('day8click@example.com')).toBe(true);
+    });
+
+    it('still records the stop after the box was unticked', async () => {
+      const token = await remind('untick@example.com');
+      await save('untick@example.com', []).expect(200);
+      await http.get(`/reminders/stop?token=${token}&confirm=1`).expect(200);
+      expect(await stopped('untick@example.com')).toBe(true);
+    });
+
+    it('says so when it does not know the link, and records nothing', async () => {
+      const before = (await pglite.query('select 1 from public.email_opt_outs')).rows.length;
+      const res = await http
+        .get('/reminders/stop?token=00000000-0000-4000-8000-000000000000&confirm=1')
+        .expect(404);
+      expect(res.text).toContain('Link not recognised');
+      expect(res.text).not.toContain('Done');
+      expect((await pglite.query('select 1 from public.email_opt_outs')).rows).toHaveLength(before);
+    });
+
+    it('forgets the address 90 days after the reminder', async () => {
+      await pglite.query(
+        `insert into public.cart_reminder_links (token, email, sent_at) values
+           (gen_random_uuid(), 'd89@example.com', now() - interval '89 days'),
+           (gen_random_uuid(), 'd91@example.com', now() - interval '91 days')`,
+      );
+      await quietRound();
+      const { rows } = await pglite.query<{ email: string }>(
+        "select email from public.cart_reminder_links where email in ('d89@example.com', 'd91@example.com')",
+      );
+      expect(rows).toEqual([{ email: 'd89@example.com' }]);
+    });
+  });
+
+  it('sends at most 30 reminders a day from the whole shop', async () => {
+    await pglite.query('delete from public.cart_reminder_links');
+    await pglite.query(
+      `insert into public.cart_reminder_links (token, email)
+       select gen_random_uuid(), 'past' || n || '@example.com' from generate_series(1, 29) n`,
+    );
+    for (const email of ['cap1@example.com', 'cap2@example.com']) {
+      await save(email, line).expect(200);
+      await age(email, 4);
+    }
+    const mail = resend();
+    try {
+      expect((await scheduler.run()).carts).toBe(1);
+      expect((await scheduler.run()).carts).toBe(0);
+      expect((await scheduler.run(later(1.1))).carts).toBe(1);
+    } finally {
+      mail.restore();
+      await pglite.query('delete from public.cart_reminder_links');
+    }
+  });
+
+  describe('near the email limit', () => {
+    const limit = async (usedToday: number) => {
+      process.env.RESEND_DAILY_LIMIT = '10';
+      await pglite.query(
+        `insert into public.email_usage (day, sent) values ((now() at time zone 'utc')::date, $1)
+         on conflict (day) do update set sent = excluded.sent`,
+        [usedToday],
+      );
+    };
+    const reminder = (email: string) =>
+      one<{ reminded_at: string | null }>(
+        `select reminded_at from public.cart_reminders where email = '${email}'`,
+      );
+    const queued = async () => (await pglite.query('select 1 from public.email_queue')).rows.length;
+    afterEach(async () => {
+      process.env.RESEND_DAILY_LIMIT = '0';
+      await pglite.query('delete from public.email_usage');
+    });
+
+    it('waits without queueing, and checks the cart again before a later round sends it', async () => {
+      for (const email of ['wait@example.com', 'waitpaid@example.com', 'waitstop@example.com']) {
+        await save(email, line).expect(200);
+        await age(email, 4);
+      }
+      await limit(8); // news stops at 80%
+      const mail = resend();
+      try {
+        expect((await scheduler.run()).carts).toBe(0);
+        expect(sent(mail)).toHaveLength(0);
+        expect(await queued()).toBe(0);
+        expect((await reminder('wait@example.com')).reminded_at).toBeNull();
+        await paidOrder(['NIP1'], 'waitpaid@example.com', 1);
+        const { token } = await one<{ token: string }>(
+          "select token from public.cart_reminders where email = 'waitstop@example.com'",
+        );
+        await http.post(`/reminders/stop?token=${token}`).expect(200);
+        await limit(0);
+        expect((await scheduler.run()).carts).toBe(1);
+        expect(sent(mail).map((m) => m.to[0])).toEqual(['wait@example.com']);
+      } finally {
+        mail.restore();
+      }
+    });
+
+    it('tries again after "wait" (429) from the mail provider, and never after a failure', async () => {
+      const email = 'busy@example.com';
+      await save(email, line).expect(200);
+      await age(email, 4);
+      let answer: () => unknown = () => new Response('{}', { status: 429 });
+      const mail = mockFetch({ 'api.resend.com': () => answer() });
+      try {
+        expect((await scheduler.run()).carts).toBe(0);
+        expect((await reminder(email)).reminded_at).toBeNull();
+        expect(
+          await one(`select 1 from public.cart_reminder_links where email = '${email}'`),
+        ).toBeUndefined();
+        answer = () => {
+          throw new Error('socket hang up');
+        };
+        expect((await scheduler.run()).carts).toBe(0);
+        expect((await reminder(email)).reminded_at).not.toBeNull();
+        answer = () => ({ id: 'mail' });
+        expect((await scheduler.run()).carts).toBe(0);
+        expect(sent(mail)).toHaveLength(2);
+        expect(await queued()).toBe(0);
+      } finally {
+        mail.restore();
+      }
+    });
+  });
+
   it('checks what it is sent', async () => {
     await save('not-an-email', [{ variationId: 'NIP1_V', quantity: 1 }]).expect(400);
     await save('a@example.com', [{ variationId: 'NIP1_V', quantity: 0 }]).expect(400);
@@ -297,6 +522,133 @@ describe('weekly digest of every new pre-order', () => {
     expect(digest.html).not.toContain('Emilia'); // announced before they signed up
     expect(digest.html).toContain('Stop news about every new pre-order');
   });
+
+  describe('near the email limit', () => {
+    const due = async (...emails: string[]) => {
+      await pglite.query("delete from public.follows where kind = 'all'");
+      for (const [i, email] of emails.entries())
+        await pglite.query(
+          `insert into public.follows (email, kind, name, created_at)
+           values ($1, 'all', 'every new pre-order', now() - make_interval(days => $2))`,
+          [email, 20 - i], // the first one has waited longest
+        );
+    };
+    const usedToday = (n: number) =>
+      pglite.query(
+        `insert into public.email_usage (day, sent) values ((now() at time zone 'utc')::date, $1)
+         on conflict (day) do update set sent = excluded.sent`,
+        [n],
+      );
+    const lastSent = async () =>
+      (
+        await pglite.query<{ email: string; done: boolean }>(
+          "select email, last_sent_at is not null as done from public.follows where kind = 'all' order by created_at",
+        )
+      ).rows.map((f) => f.done);
+    const digests = (m: ReturnType<typeof mockFetch>) => sent(m).map((e) => e.to[0]);
+    const queued = async () => (await pglite.query('select 1 from public.email_queue')).rows.length;
+
+    beforeEach(() => {
+      process.env.RESEND_DAILY_LIMIT = '10';
+    });
+    afterEach(async () => {
+      process.env.RESEND_DAILY_LIMIT = '0';
+      await pglite.query('delete from public.email_usage');
+    });
+
+    it('leaves the last places to order emails and goes out once there is room, longest waiting first', async () => {
+      await due('first@example.com', 'second@example.com');
+      await usedToday(8); // news stops at 80%
+      const mail = resend();
+      try {
+        expect((await scheduler.run()).digests).toBe(0);
+        expect(sent(mail)).toHaveLength(0);
+        expect(await queued()).toBe(0);
+        expect(await lastSent()).toEqual([false, false]);
+        expect(
+          await app.get(EmailService).deliver('buyer@example.com', 'Order', '<p>x</p>', 'order'),
+        ).toBe('sent');
+
+        await usedToday(7); // room for one
+        mail.calls.length = 0;
+        expect((await scheduler.run()).digests).toBe(1);
+        expect(digests(mail)).toEqual(['first@example.com']);
+        expect(await lastSent()).toEqual([true, false]);
+
+        await usedToday(0);
+        expect((await scheduler.run()).digests).toBe(1);
+        expect(digests(mail)).toEqual(['first@example.com', 'second@example.com']);
+        expect(await queued()).toBe(0);
+      } finally {
+        mail.restore();
+      }
+    });
+
+    it('keeps the week and stops the round when Resend is down (5xx), then sends each digest once', async () => {
+      await due('first@example.com', 'second@example.com');
+      const keys: string[] = [];
+      let down = true;
+      const mail = mockFetch({
+        'api.resend.com': (init) => {
+          keys.push((init?.headers as Record<string, string>)['Idempotency-Key']);
+          return down ? new Response('down', { status: 503 }) : { id: 'mail' };
+        },
+      });
+      try {
+        expect((await scheduler.run()).digests).toBe(0);
+        expect(digests(mail)).toEqual(['first@example.com']);
+        expect(await lastSent()).toEqual([false, false]);
+        expect(await queued()).toBe(0);
+        down = false;
+        expect((await scheduler.run()).digests).toBe(2);
+        expect((await scheduler.run()).digests).toBe(0);
+        expect(digests(mail).slice(1)).toEqual(['first@example.com', 'second@example.com']);
+        // the second try is the same email to Resend, in case the first was taken after all
+        expect(keys[0]).toBeTruthy();
+        expect(keys[1]).toBe(keys[0]);
+        expect(keys[2]).not.toBe(keys[0]);
+      } finally {
+        mail.restore();
+      }
+    });
+
+    it('goes on to the next follower when Resend refuses one address', async () => {
+      await due('refused@example.com', 'next@example.com');
+      const mail = mockFetch({
+        'api.resend.com': (init) =>
+          String(init?.body).includes('refused@')
+            ? new Response('{}', { status: 422 })
+            : { id: 'mail' },
+      });
+      try {
+        expect((await scheduler.run()).digests).toBe(1);
+        expect(await lastSent()).toEqual([true, true]);
+      } finally {
+        mail.restore();
+      }
+    });
+
+    it('keeps the week when Resend says wait (429), and never repeats one whose answer was lost', async () => {
+      await due('answer@example.com');
+      let answer: () => unknown = () => new Response('{}', { status: 429 });
+      const mail = mockFetch({ 'api.resend.com': () => answer() });
+      try {
+        expect((await scheduler.run()).digests).toBe(0);
+        expect(await lastSent()).toEqual([false]);
+        answer = () => {
+          throw new Error('The operation was aborted due to timeout');
+        };
+        expect((await scheduler.run()).digests).toBe(0);
+        expect(await lastSent()).toEqual([true]);
+        answer = () => ({ id: 'mail' });
+        expect((await scheduler.run()).digests).toBe(0);
+        expect(sent(mail)).toHaveLength(2);
+        expect(await queued()).toBe(0);
+      } finally {
+        mail.restore();
+      }
+    });
+  });
 });
 
 describe('asking for a review after an order shipped', () => {
@@ -367,6 +719,53 @@ describe('asking for a review after an order shipped', () => {
         expect(sent(mail).filter((m) => m.to[0] === 'happy@example.com')).toHaveLength(1);
       });
     } finally {
+      mail.restore();
+    }
+  });
+
+  it('near the email limit it waits without queueing, and checks again before it asks', async () => {
+    const order = await shippedOrder('limited@example.com', ['NIP1'], 12);
+    const gone = await shippedOrder('limitedstop@example.com', ['NIP1'], 12);
+    const asked = async () =>
+      (
+        await pglite.query<{ at: string | null }>(
+          'select review_request_at as at from public.orders where id = $1',
+          [order.id],
+        )
+      ).rows[0].at;
+    let answer: () => unknown = () => ({ id: 'mail' });
+    const mail = mockFetch({ 'api.resend.com': () => answer() });
+    const mine = () => sent(mail).filter((m) => m.to[0].startsWith('limited'));
+    try {
+      await withAddress(async () => {
+        process.env.RESEND_DAILY_LIMIT = '10';
+        await pglite.query(
+          `insert into public.email_usage (day, sent) values ((now() at time zone 'utc')::date, 8)
+           on conflict (day) do update set sent = excluded.sent`,
+        );
+        expect((await scheduler.run()).reviews).toBe(0);
+        expect(mine()).toHaveLength(0);
+        expect(await asked()).toBeNull();
+
+        process.env.RESEND_DAILY_LIMIT = '0';
+        answer = () => new Response('{}', { status: 429 });
+        expect((await scheduler.run()).reviews).toBe(0);
+        expect(await asked()).toBeNull();
+        expect((await pglite.query('select 1 from public.email_queue')).rows).toHaveLength(0);
+
+        await http.post(`/reviews/stop?token=${gone.review_token}`).expect(200);
+        mail.calls.length = 0;
+        answer = () => {
+          throw new Error('socket hang up');
+        };
+        expect((await scheduler.run()).reviews).toBe(0);
+        expect(await asked()).not.toBeNull(); // it may have left: not asked again
+        await scheduler.run();
+        expect(mine().map((m) => m.to[0])).toEqual(['limited@example.com']);
+      });
+    } finally {
+      process.env.RESEND_DAILY_LIMIT = '0';
+      await pglite.query('delete from public.email_usage');
       mail.restore();
     }
   });

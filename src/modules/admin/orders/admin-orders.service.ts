@@ -234,6 +234,7 @@ export class AdminOrdersService {
         order.billing_email,
         `Your Spin Hobby order #${orderId} has shipped`,
         this.email.shippedHtml(orderId, dto.carrier, dto.trackingNumber),
+        'order',
       )
       .catch((e) => {
         this.logger.warn(`Shipping email for #${orderId} failed: ${e}`);

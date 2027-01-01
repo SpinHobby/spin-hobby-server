@@ -97,16 +97,27 @@ before it ships; if staff do, the email is a false alarm, and it says so.
 Resend's free plan allows about 100 emails a day and 3,000 a month (check resend.com/pricing). The API counts every email it sends
 (`email_usage`, per UTC day) and, near a limit, keeps emails in a queue (`email_queue`) instead of losing them:
 
-- news and reminders (restock alerts, cart reminders, pre-order news) stop at 80% of the limit, leaving the rest for what matters;
+- news and reminders (restock alerts, cart reminders, pre-order news and its weekly digest) stop at 80% of the limit, leaving the rest for what matters;
 - the owner's emails to the list (Send news) stop at 60%, leaving a part for the emails shoppers asked for;
 - sign-up codes and order emails (receipts, shipped, refunds) keep going until the limit itself;
 - anything Resend turns away with 429 is queued too;
+- an order email (receipt, shipped, refund, pickup, the shop's "New order") that Resend could not take because it was down (5xx) or
+  gave no answer in 8 seconds is queued as well, and goes out at a later round with the same `Idempotency-Key` as its first try, so
+  it does not arrive twice. The same goes for one Resend turned away because of the shop's key or sending domain: it goes out once the
+  settings are right. A sign-up code is not kept: the customer asks for a new one. The order's history and the admin count a
+  waiting email as emailed;
 - the emails about money that need a person ("Payment unanswered", "Paid after it was cancelled", "Payment to settle", for a
   cancelled order the provider still holds money for, and "Refund did not go through", for a refund the provider accepted and then
   ended unpaid, found by the refund check every `REFUND_CHECK_INTERVAL_MINUTES`, default 5) are never queued: until one is really
   sent it counts as not delivered, and it is written again from the order as it is at the next try;
 - every 10 minutes (`EMAIL_QUEUE_INTERVAL_MINUTES`) waiting emails go out while there is room: codes first, then orders, welcome
   emails, news; oldest first within each.
+
+Each waiting email is taken by one server before it is sent, so two servers during a deploy never send the same one, and every try uses
+one `Idempotency-Key`. After a failed try it waits 10 minutes, then 20, 40 and so on up to 6 hours. An email Resend refuses for itself
+(an address it does not accept) is given up at once (`failed_at`) and holds up nothing; `GET /admin/email-usage` counts these as
+`failed` for 30 days. When Resend refuses the shop instead (the key, the sending domain), nothing is given up: the whole queue waits
+until the settings are right, and the server log says so.
 
 A sign-up code that has to wait lasts 2 days instead of 30 minutes (its email says so), and the website tells the new customer
 their code is in line and they can shop meanwhile.
@@ -204,6 +215,14 @@ of 300 takes about five days: a longer list needs a paid plan and higher `RESEND
 
 To try it on your computer: `EMAIL_BROADCASTS=on SHOP_MAILING_ADDRESS="1 Example St, Calgary" npm run dev:local`, with Mailpit running.
 
+## The weekly pre-order digest
+
+Someone who follows "every new pre-order" gets one email a week with what was announced since their last one
+(`FollowService.digestDue`). It is news, so it stops at 80% of Resend's limit. It never queues: at the limit, or when Resend answers
+"wait" (429) or is down (5xx), the round stops and everyone left is picked up in a later round, longest waiting first, at most 50 a
+round. The week is taken before sending and given back when the round stops that way. When Resend refuses the email or gives no answer,
+a warning is logged and that digest is not tried again.
+
 ## New arrivals of a series, maker or character
 
 A shopper can follow a series, a maker or a character from a product's page for products newly listed and in stock
@@ -259,6 +278,20 @@ With `RESTOCK_EMAILS=on` it also goes out by itself (`restock-news.service.ts`, 
 - **Switching it on writes to people already waiting** whose item is in stock now, if they asked in the last 180 days. Older alerts are
   left for staff to send. Look at the waiting alerts in Admin > Products first.
 
+## Cart reminders
+
+A box at checkout, never ticked for the shopper, asks for one email about a cart left unpaid for 3 hours (`cart-reminder.service.ts`, run
+by the reminders scheduler every 15 minutes; tables `cart_reminders` and `cart_reminder_links`).
+
+- At most one reminder a week to an address, however often its cart is saved again, and at most 30 from the whole shop in any 24 hours.
+  Carts past that wait for a later round, or are forgotten 7 days after they were last saved.
+- Never after the same email has paid for an order, and never to an address that said stop. A guest who ticks the box again after a
+  stop gets no reminder; signed in with that address confirmed, ticking it is a new yes.
+- The stop link works for 90 days after the reminder, although the cart is deleted 7 days after it was last saved: `cart_reminder_links`
+  keeps the address and the link's token that long, never the cart. A link we do not know says so instead of "Done".
+- It never queues (`queue: false`): near Resend's limit for news, or when Resend answers "wait" (429), the round stops and the cart is
+  checked again (paid, stopped, sold) before a later round sends it. If sending fails outright, it is not tried again.
+
 ## Asking for a review
 
 Ten days after an order ships (`REVIEW_REQUEST_DAYS`; `0` turns it off), its shopper gets one email, "How is your Spin Hobby
@@ -269,7 +302,8 @@ order?": the items with a link to each one's reviews, the order number (a guest 
   address on it. The server's start-up log says whether requests are on, and why not.
 - Never twice for an order (`orders.review_request_at`), never for an item that order already reviewed, never to an address that
   said stop, and never for an order that shipped more than 45 days ago (so turning it on does not write to last year's customers).
-- At most 20 a round, and it waits behind order emails when Resend's limit is near, like the other opted-in emails.
+- At most 20 a round. It never queues (`queue: false`): near Resend's limit for news, or when Resend answers "wait" (429), the round
+  stops, and the order is checked again before a later round asks. If sending fails outright, it is not tried again.
 - Its stop link (`/reviews/stop`) stops these and cart reminders for that address. Emails about an order still come.
 
 There is no "delivered" email: the shop does not hear from the carrier when a parcel arrives, so this email is also the one that
@@ -291,8 +325,9 @@ link to New arrivals (`win-back.service.ts`, run by the reminders scheduler ever
 - A signed-in customer's addresses count as one person: an open or recent order, a win-back email, or a stop under any address of the
   same account counts for all of them.
 - A stop is for good. Every stop link (cart reminder `/reminders/stop`, review request `/reviews/stop`, win-back `/win-back/stop`)
-  writes the address and the time to `marketing_stops`, which nothing clears. Ticking the cart-reminder box later clears
-  `email_opt_outs` (cart reminders and review requests come again: a new yes to those) but never brings this email back. The
+  writes the address and the time to `marketing_stops`, which nothing clears. Ticking the cart-reminder box later, signed in to the
+  address's own confirmed account, clears `email_opt_outs` (cart reminders and review requests come again: a new yes to those) but
+  never brings this email back. Ticked by a guest, the box does not undo a stop. The
   migration copies everyone in `email_opt_outs` into `marketing_stops`. That copy cannot reach anyone who said stop and then ticked the cart box before this
   shipped: the cart box already took them out of `email_opt_outs`, so their stop is not carried over. The win-back stop link
   also stops review requests and cart reminders. Emails about an order
