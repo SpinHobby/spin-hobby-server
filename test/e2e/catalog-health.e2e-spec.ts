@@ -272,3 +272,64 @@ describe('accepting suggested series', () => {
     expect(batches.rows).toHaveLength(1);
   });
 });
+
+// Last in this file: it adds items of its own, so the counts above stay as they are.
+describe('the Google Shopping part of the report', () => {
+  const google = async () => (await report()).google;
+  const itemIn = async (key: string, id: string) =>
+    (await google()).problems
+      .find((p: Problem) => p.key === key)
+      .items.find((i: Item) => i.id === id);
+
+  beforeAll(async () => {
+    const goods = { category: 'Figures', priceCents: 9000, stock: 1, image: 'https://img/g.jpg' };
+    await seedProduct(pglite, { id: 'GOK1', name: 'Good figure', jan: '4580416940252', ...goods });
+    // the shop's own code comes before the one Square holds, good or not, as in the feed
+    await seedProduct(pglite, { id: 'GBAD1', name: 'Bad code', jan: '4580416940253', ...goods });
+    await seedProduct(pglite, { id: 'GUPC1', name: 'Square code', ...goods });
+    await seedProduct(pglite, { id: 'GNONE1', name: 'No code', ...goods });
+    await seedProduct(pglite, { id: 'GBOX1', name: 'Figure open box', ...goods });
+    await seedProduct(pglite, { id: 'GBOX2', name: 'Figure open box, seen', ...goods });
+    await seedProduct(pglite, { id: 'GDEAR1', name: 'Dear figure', ...goods, priceCents: 30000 });
+    await pglite.query(`update public.catalog_variations set upc = '012345678905'
+                         where square_item_id in ('GBAD1', 'GUPC1')`);
+    await pglite.query(`update public.product_metadata set manufacturer = 'SEGA', box_condition = case
+                          when square_item_id = 'GBOX2' then 'opened' end
+                         where square_item_id in ('GOK1', 'GBOX2')`);
+  });
+
+  it('lists barcodes, makers, thin valuable items and guessed conditions', async () => {
+    expect(await itemIn('noBarcode', 'GNONE1')).toBeDefined();
+    for (const id of ['GOK1', 'GBAD1', 'GUPC1'])
+      expect(await itemIn('noBarcode', id)).toBeUndefined();
+    expect(await itemIn('badBarcode', 'GBAD1')).toMatchObject({
+      barcode: '4580416940253',
+      barcodeIssue: 'checkDigit',
+    });
+    expect(await itemIn('badBarcode', 'GUPC1')).toBeUndefined();
+    expect(await itemIn('noMaker', 'GOK1')).toBeUndefined();
+    expect(await itemIn('noMaker', 'GNONE1')).toBeDefined();
+    expect(await itemIn('valuableThin', 'GDEAR1')).toMatchObject({
+      thin: ['photos', 'description'],
+      descriptionLength: 0,
+    });
+    expect(await itemIn('conditionGuess', 'GBOX1')).toMatchObject({
+      conditionGuess: { label: 'Open box', matched: 'open box', field: 'boxCondition' },
+    });
+    expect(await itemIn('conditionGuess', 'GBOX2')).toBeUndefined();
+  });
+
+  it('counts what reaches Google as the feed does', async () => {
+    const feed = (await http.get('/products/feed').expect(200)).body.items as {
+      status: string;
+      images: string[];
+      priceCents: number;
+    }[];
+    const forSale = feed.filter((p) => ['in', 'low', 'pre'].includes(p.status));
+    const sent = forSale.filter((p) => p.images.length > 0 && p.priceCents > 0);
+    const g = await google();
+    expect(g).toMatchObject({ reach: sent.length, leftOut: forSale.length - sent.length });
+    expect(g.leftOut).toBe(g.noPhoto + g.noPrice - g.neither);
+    expect(g.leftOut).toBeGreaterThan(0);
+  });
+});

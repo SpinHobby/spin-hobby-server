@@ -1,4 +1,6 @@
+import { validGtin } from '../../../common/barcode.js';
 import { seriesKey } from '../../../common/series-key.js';
+import { guessedCondition } from '../../catalog/item-condition.js';
 
 /**
  * Catalog health: what stops an item that is for sale from selling as it is (no photo, no series, a misspelled name...), worked out
@@ -32,6 +34,14 @@ export interface HealthProduct {
   inMenu: boolean;
   /** Sold as a pre-order: it counts as at least one unit, since every pre-order taken is a sale even with nothing in stock yet. */
   preorder?: boolean;
+  /** The barcode Google's feed reads: the shop's own JAN code, else the one Square holds (CatalogService.feed). */
+  barcode?: string | null;
+  manufacturer?: string | null;
+  /** The shop category with its parents, "Figures › Open Box". */
+  categoryPath?: string | null;
+  /** What staff chose for the piece and for its box (product-condition.ts); null when they chose nothing. */
+  condition?: string | null;
+  boxCondition?: string | null;
 }
 
 /** A series from the shop's list, with its other spellings. */
@@ -50,6 +60,10 @@ export type ProblemKey =
   | 'noMenuSection'
   | 'zeroPrice'
   | 'misspelling';
+
+/** What keeps an item that is for sale from doing well on Google Shopping. */
+export type GoogleProblemKey =
+  'noBarcode' | 'badBarcode' | 'noMaker' | 'valuableThin' | 'conditionGuess';
 
 /** Who can fix a problem: the shop's own data (fixed here or elsewhere in the admin) or Square (a to-do list). */
 export type Owner = 'shop' | 'square';
@@ -89,10 +103,18 @@ export interface HealthItem {
   suggestion?: SeriesSuggestion | null;
   /** misspelling: each suspect word. */
   misspellings?: Misspelling[];
+  /** badBarcode: the code as stored, and whether it is no barcode at all or has a wrong last digit. */
+  barcode?: string;
+  barcodeIssue?: BarcodeIssue;
+  /** valuableThin: what there is too little of, and how long the description is. */
+  thin?: ('photos' | 'description')[];
+  descriptionLength?: number;
+  /** conditionGuess: what Google is told, and the words in the item's text it comes from. */
+  conditionGuess?: { label: string; matched: string; field: 'condition' | 'boxCondition' };
 }
 
-export interface HealthProblem {
-  key: ProblemKey;
+export interface HealthProblem<K extends string = ProblemKey> {
+  key: K;
   owner: Owner;
   count: number;
   units: number;
@@ -105,6 +127,24 @@ export interface CatalogHealthReport {
   units: number;
   valueCents: number;
   problems: HealthProblem[];
+  /**
+   * Google Shopping. Its problems are apart from `problems` on purpose: a website released before them has no words for these keys and
+   * would fail on one in its list, and the API is released first.
+   */
+  google: GoogleHealth;
+}
+
+export interface GoogleHealth {
+  /** For-sale items in the Google feed: those with a photo and a price (the website's generate-seo.mjs, `feedable`). */
+  reach: number;
+  /** For-sale items left out of it, and why; an item with neither a photo nor a price is in both counts, and in `neither`. */
+  leftOut: number;
+  noPhoto: number;
+  noPrice: number;
+  neither: number;
+  /** Of those that reach it, how many are sent without a barcode: none stored, or one that is not valid. */
+  withoutBarcode: number;
+  problems: HealthProblem<GoogleProblemKey>[];
 }
 
 /** A description shorter than this says nothing a shopper can use (the same bar as Admin > Descriptions' MIN_DESCRIPTION). */
@@ -117,16 +157,44 @@ export const MIN_DESCRIPTION = 40;
 export const unitsOf = (stock: number | null, preorder = false) =>
   stock == null ? 1 : Math.max(preorder ? 1 : 0, stock);
 
-/** Why a description does not count as one, or null when it is fine. HTML tags and entities are not counted. */
-export function descriptionIssue(description: string | null): 'none' | 'code' | 'short' | null {
-  const text = (description ?? '')
+/** A description's words alone: HTML tags and entities are not counted. */
+const plainText = (description: string | null) =>
+  (description ?? '')
     .replace(/<[^>]*>/g, ' ')
     .replace(/&[a-z#0-9]+;/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+
+/** Why a description does not count as one, or null when it is fine. HTML tags and entities are not counted. */
+export function descriptionIssue(description: string | null): 'none' | 'code' | 'short' | null {
+  const text = plainText(description);
   if (!text) return 'none';
   if (text.length >= MIN_DESCRIPTION) return null;
   return /\s/.test(text) ? 'short' : 'code';
+}
+
+export type BarcodeIssue = 'notBarcode' | 'checkDigit';
+
+/** What is wrong with a stored barcode, by the rule Google's feed uses (validGtin): 'none' when there is none, null when it is fine. */
+export function barcodeIssue(code: string | null | undefined): 'none' | BarcodeIssue | null {
+  const digits = (code ?? '').replace(/[\s-]/g, '');
+  if (!digits) return 'none';
+  if (validGtin(digits)) return null;
+  return /^(\d{8}|\d{12,14})$/.test(digits) && !/^0+$/.test(digits) ? 'checkDigit' : 'notBarcode';
+}
+
+/** Over this price an item is worth at least this many photos and this long a description. */
+export const VALUABLE_CENTS = 15000;
+export const VALUABLE_PHOTOS = 3;
+export const VALUABLE_DESCRIPTION = 200;
+
+/** What a valuable item has too little of; empty when it has enough or is not over VALUABLE_CENTS. */
+export function valuableThin(p: Pick<HealthProduct, 'priceCents' | 'photos' | 'description'>) {
+  const thin: ('photos' | 'description')[] = [];
+  if (p.priceCents <= VALUABLE_CENTS) return thin;
+  if (p.photos < VALUABLE_PHOTOS) thin.push('photos');
+  if (plainText(p.description).length < VALUABLE_DESCRIPTION) thin.push('description');
+  return thin;
 }
 
 /**
@@ -455,6 +523,37 @@ export const PROBLEMS: { key: ProblemKey; owner: Owner }[] = [
   { key: 'onePhoto', owner: 'square' },
 ];
 
+/** The Google Shopping problems in the order the screen lists them. Photos and descriptions are Square's, the rest is the shop's own. */
+export const GOOGLE_PROBLEMS: { key: GoogleProblemKey; owner: Owner }[] = [
+  { key: 'valuableThin', owner: 'square' },
+  { key: 'noBarcode', owner: 'shop' },
+  { key: 'badBarcode', owner: 'shop' },
+  { key: 'noMaker', owner: 'shop' },
+  { key: 'conditionGuess', owner: 'shop' },
+];
+
+/** Each problem with its items, the largest stock value first, and their totals. */
+function listProblems<K extends string>(
+  problems: { key: K; owner: Owner }[],
+  lists: Map<K, HealthItem[]>,
+): HealthProblem<K>[] {
+  return problems.map(({ key, owner }) => {
+    const items = lists
+      .get(key)!
+      .sort(
+        (a, b) => b.valueCents - a.valueCents || b.units - a.units || a.name.localeCompare(b.name),
+      );
+    return {
+      key,
+      owner,
+      count: items.length,
+      units: items.reduce((n, i) => n + i.units, 0),
+      valueCents: items.reduce((n, i) => n + i.valueCents, 0),
+      items,
+    };
+  });
+}
+
 /** The whole report: every for-sale product checked for every problem, each list sorted by the stock value it holds back. */
 export function buildCatalogHealth(
   products: HealthProduct[],
@@ -462,6 +561,10 @@ export function buildCatalogHealth(
   vocab: Vocabulary,
 ): CatalogHealthReport {
   const lists = new Map<ProblemKey, HealthItem[]>(PROBLEMS.map((p) => [p.key, []]));
+  const googleLists = new Map<GoogleProblemKey, HealthItem[]>(
+    GOOGLE_PROBLEMS.map((p) => [p.key, []]),
+  );
+  const google = { leftOut: 0, noPhoto: 0, noPrice: 0, neither: 0, withoutBarcode: 0 };
   let units = 0;
   let valueCents = 0;
   for (const p of products) {
@@ -494,21 +597,39 @@ export function buildCatalogHealth(
       ...findMisspellings('category', p.squareCategory, vocab),
     ];
     if (misspellings.length) add('misspelling', { misspellings });
+
+    const addGoogle = (key: GoogleProblemKey, extra: Partial<HealthItem> = {}) =>
+      googleLists.get(key)!.push({ ...base, ...extra });
+    const noPhoto = p.photos === 0;
+    const noPrice = p.priceCents <= 0;
+    if (noPhoto) google.noPhoto++;
+    if (noPrice) google.noPrice++;
+    if (noPhoto && noPrice) google.neither++;
+    const barcode = barcodeIssue(p.barcode);
+    if (noPhoto || noPrice) google.leftOut++;
+    else if (barcode) google.withoutBarcode++;
+    if (barcode === 'none') addGoogle('noBarcode');
+    else if (barcode)
+      addGoogle('badBarcode', { barcode: p.barcode!.trim(), barcodeIssue: barcode });
+    if (!p.manufacturer?.trim()) addGoogle('noMaker');
+    const thin = valuableThin(p);
+    if (thin.length)
+      addGoogle('valuableThin', { thin, descriptionLength: plainText(p.description).length });
+    const guess = guessedCondition(p);
+    if (guess)
+      addGoogle('conditionGuess', {
+        conditionGuess: { label: guess.label, matched: guess.matched!, field: guess.field },
+      });
   }
-  const problems = PROBLEMS.map(({ key, owner }) => {
-    const items = lists
-      .get(key)!
-      .sort(
-        (a, b) => b.valueCents - a.valueCents || b.units - a.units || a.name.localeCompare(b.name),
-      );
-    return {
-      key,
-      owner,
-      count: items.length,
-      units: items.reduce((n, i) => n + i.units, 0),
-      valueCents: items.reduce((n, i) => n + i.valueCents, 0),
-      items,
-    };
-  });
-  return { products: products.length, units, valueCents, problems };
+  return {
+    products: products.length,
+    units,
+    valueCents,
+    problems: listProblems(PROBLEMS, lists),
+    google: {
+      reach: products.length - google.leftOut,
+      ...google,
+      problems: listProblems(GOOGLE_PROBLEMS, googleLists),
+    },
+  };
 }
