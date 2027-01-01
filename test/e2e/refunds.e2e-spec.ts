@@ -1,6 +1,8 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { mockFetch, seedProduct } from '../support/harness.js';
 import { address, future, startShop } from '../support/shop.js';
+import { SquareCatalogClient } from '../../src/integrations/square/square-catalog.client.js';
+import { SquareSyncService } from '../../src/modules/square-sync/square-sync.service.js';
 import { OrderAlertsService } from '../../src/modules/orders/order-alerts.service.js';
 import { RefundCheckService } from '../../src/modules/admin/orders/refund-check.service.js';
 
@@ -398,6 +400,233 @@ describe('a full refund puts the items back on sale', () => {
         .expect(200);
       expect((await refund(paid.id, { restock: true }).expect(200)).body.restocked).toBe(true);
       expect(await stock(KEY)).toBe(1);
+    } finally {
+      fake.restore();
+    }
+  });
+});
+
+describe('items of a product that was moved to Square since the order', () => {
+  /** A hand-entered product with this many units; `moved` is its variation in Square once moveToSquare has run. */
+  const handEntered = async (stockCount: number) => {
+    const id = `manual-MV-${unique()}`;
+    const name = `Moved Figure ${id}`;
+    const variation = await seedProduct(pglite, {
+      id,
+      name,
+      category: 'Other',
+      priceCents: 2000,
+      stock: stockCount,
+    });
+    await pglite.query(
+      "update public.catalog_products set source = 'manual' where square_item_id = $1",
+      [id],
+    );
+    return { id, name, variation, squareId: `SQ-${id}`, moved: `SQ-${id}_V` };
+  };
+  /** Presses Move to Square, with Square's side and the sync that brings the new item back faked. */
+  const moveToSquare = async (product: Awaited<ReturnType<typeof handEntered>>) => {
+    const catalog = shop.app.get(SquareCatalogClient);
+    const item = { id: product.squareId };
+    const spies = [
+      vi.spyOn(catalog, 'getOrCreateCategoryId').mockResolvedValue('CAT'),
+      vi.spyOn(catalog, 'createLocationItem').mockResolvedValue(item),
+      vi.spyOn(catalog, 'getItem').mockResolvedValue({
+        item: { ...item, type: 'ITEM', itemData: { variations: [{ id: product.moved }] } },
+        relatedObjects: [],
+      } as never),
+      vi.spyOn(catalog, 'setInitialInventoryCount').mockResolvedValue(null),
+      vi.spyOn(shop.app.get(SquareSyncService), 'syncItems').mockImplementation(async () => {
+        await seedProduct(pglite, {
+          id: product.squareId,
+          name: product.name,
+          category: 'Other',
+          priceCents: 2000,
+          stock: await stock(product.variation),
+        });
+        return undefined as never;
+      }),
+    ];
+    try {
+      await http
+        .post(`/admin/products/${product.id}/transfer-to-square`)
+        .set('Authorization', owner.auth)
+        .expect(200);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  };
+  const adjustments = (m: Fake) =>
+    callsTo(m, '/v2/inventory/changes/batch-create').map((c) => ({
+      key: c.body.idempotency_key,
+      variation: c.body.changes[0].adjustment.catalog_object_id,
+      quantity: c.body.changes[0].adjustment.quantity,
+    }));
+  const restock = (id: number) =>
+    http.post(`/admin/orders/${id}/restock`).set('Authorization', owner.auth);
+
+  it('go back into Square’s count once, and those of one still ours into our own', async () => {
+    await setStock(KEY, 1);
+    const figure = await handEntered(1);
+    const paid = await buy([figure.variation, KEY], 'square');
+    await moveToSquare(figure);
+    const fake = providers();
+    try {
+      const body = { requestKey: `moved-${paid.id}` };
+      expect((await cancel(paid.id, body).expect(200)).body).toMatchObject({ restocked: true });
+      await cancel(paid.id, body).expect(200);
+      expect(adjustments(fake)).toEqual([
+        {
+          key: `spin-hobby-restock-${paid.id}-${figure.moved}`,
+          variation: figure.moved,
+          quantity: '1',
+        },
+      ]);
+      expect(await stock(KEY)).toBe(1);
+    } finally {
+      fake.restore();
+    }
+  });
+
+  it('do so for a PayPal order too, and a retry after Square failed sends the same request', async () => {
+    const figure = await handEntered(1);
+    const paid = await buy([figure.variation], 'paypal');
+    await moveToSquare(figure);
+    let squareDown = true;
+    const fake = providers({
+      inventory: () =>
+        squareDown
+          ? new Response(JSON.stringify({ errors: [{ detail: 'Bad request' }] }), { status: 400 })
+          : { counts: [] },
+    });
+    try {
+      const first = await cancel(paid.id).expect(200);
+      expect(first.body).toMatchObject({ restocked: false, restockError: expect.any(String) });
+      expect(first.body).not.toHaveProperty('handCount'); // trying again is enough
+      expect((await order(paid.id)).restocked_at).toBeNull();
+      squareDown = false;
+      expect((await restock(paid.id).expect(200)).body).toMatchObject({ restocked: true });
+      const calls = callsTo(fake, '/v2/inventory/changes/batch-create');
+      expect(calls).toHaveLength(2);
+      expect(calls[1].body).toEqual(calls[0].body);
+      expect(adjustments(fake)[0]).toMatchObject({ variation: figure.moved, quantity: '1' });
+    } finally {
+      fake.restore();
+    }
+  });
+
+  it('go first to a paid order that was short of one, and to Square only once that order is refunded too', async () => {
+    const figure = await handEntered(3);
+    const sold = await buy([figure.variation], 'paypal');
+    const late = await buy([figure.variation], 'paypal');
+    const short = await buy([figure.variation], 'paypal');
+    // the shop had none left when this payment was recorded
+    await pglite.query(
+      "insert into public.order_events (order_id, event_type, data) values ($1, 'check_stock', $2)",
+      [
+        short.id,
+        JSON.stringify({
+          source: 'paid',
+          items: [{ variation_id: figure.variation, quantity: 1, in_stock: 0 }],
+        }),
+      ],
+    );
+    await moveToSquare(figure);
+    const { rows } = await pglite.query(
+      'select 1 from public.catalog_products where square_item_id = $1',
+      [figure.id],
+    );
+    expect(rows).toEqual([]);
+    await pglite.query(
+      `update public.orders o
+          set provider_metadata = provider_metadata || jsonb_build_object('payment_recorded_at', m.moved_at + interval '1 minute')
+         from public.moved_products m where o.id = $1 and m.old_item_id = $2`,
+      [late.id, figure.id],
+    );
+    const fake = providers();
+    try {
+      // nothing was taken off for a payment recorded after the move, so it has no unit to give
+      expect((await cancel(late.id).expect(200)).body).not.toHaveProperty('unitsWent');
+      expect((await cancel(sold.id).expect(200)).body).toMatchObject({
+        restocked: true,
+        unitsWent: { toOrders: [{ orderId: short.id, quantity: 1 }], onSale: 0 },
+      });
+      expect(adjustments(fake)).toEqual([]);
+      expect((await cancel(short.id).expect(200)).body).toMatchObject({ restocked: true });
+      expect(adjustments(fake)).toEqual([
+        {
+          key: `spin-hobby-restock-${short.id}-${figure.moved}`,
+          variation: figure.moved,
+          quantity: '1',
+        },
+      ]);
+    } finally {
+      fake.restore();
+    }
+  });
+
+  it('are never said to be back when nobody knows where the product went', async () => {
+    await setStock(SQR, 1);
+    const figure = await handEntered(1);
+    const paid = await buy([figure.variation, SQR], 'square');
+    await moveToSquare(figure);
+    await pglite.query('delete from public.moved_products where old_item_id = $1', [figure.id]);
+    const fake = providers();
+    try {
+      const restockError = `${figure.name} is no longer in our own stock list, so trying again can't add it. Correct its count in Square or Admin > Products.`;
+      expect((await cancel(paid.id).expect(200)).body).toMatchObject({
+        restocked: false,
+        restockError,
+        handCount: { items: [figure.name], othersBack: true },
+      });
+      expect((await order(paid.id)).restocked_at).toBeNull();
+      // pressing the button again says the same, and does not add the other item to Square's count again
+      expect((await restock(paid.id).expect(200)).body).toMatchObject({
+        restocked: false,
+        restockError,
+        handCount: { items: [figure.name], othersBack: true },
+      });
+      expect(adjustments(fake).map((a) => a.variation)).toEqual([SQR]);
+    } finally {
+      fake.restore();
+    }
+  });
+
+  it('add nothing when the payment was recorded after the move, or our own count had them back before it', async () => {
+    const late = await handEntered(1);
+    const lateOrder = await buy([late.variation], 'paypal');
+    await moveToSquare(late);
+    // taken by PayPal before the move, recorded by the shop after it
+    await pglite.query(
+      `update public.orders o
+          set provider_metadata = provider_metadata || jsonb_build_object('payment_recorded_at', m.moved_at + interval '1 minute')
+         from public.moved_products m where o.id = $1 and m.old_item_id = $2`,
+      [lateOrder.id, late.id],
+    );
+
+    await setStock(SQR, 1);
+    const back = await handEntered(1);
+    const backOrder = await buy([back.variation, SQR], 'square');
+    let squareDown = true;
+    const fake = providers({
+      inventory: () =>
+        squareDown
+          ? new Response(JSON.stringify({ errors: [{ detail: 'Bad request' }] }), { status: 400 })
+          : { counts: [] },
+    });
+    try {
+      expect((await cancel(backOrder.id).expect(200)).body).toMatchObject({ restocked: false });
+      expect(await stock(back.variation)).toBe(1);
+      await moveToSquare(back); // Square is given that unit with the product
+      squareDown = false;
+      const before = adjustments(fake).length;
+      expect((await restock(backOrder.id).expect(200)).body).toMatchObject({ restocked: true });
+      expect((await cancel(lateOrder.id).expect(200)).body).toMatchObject({ restocked: true });
+      expect(
+        adjustments(fake)
+          .slice(before)
+          .map((a) => a.variation),
+      ).toEqual([SQR]);
     } finally {
       fake.restore();
     }

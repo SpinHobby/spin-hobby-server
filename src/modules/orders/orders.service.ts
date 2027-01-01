@@ -18,6 +18,7 @@ import { FREE_SHIPPING_CODE } from '../discounts/free-shipping-code.js';
 import { OrderAlertsService, type StockIssue } from './order-alerts.service.js';
 import { pickupContact, type OrderDeliveryColumns } from './delivery.js';
 import { localPickupInstructions } from '../../config/pickup.config.js';
+import { lockStock } from './lock-stock.js';
 import { HOLD_TOKEN_HASH, OWN_CHECKING_MESSAGE, holdTokenHash, newHoldToken } from './own-hold.js';
 import { SHORT_AT_PAYMENT, SHORT_MANUAL_ITEMS, type ShortManualItem } from './short-stock.js';
 import {
@@ -207,7 +208,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       // Shoppers competing for the same variations queue up here. Locks are taken in sorted order so two
       // carts can never deadlock, and are released when this transaction commits.
       const variationIds = input.items.map((i) => i.variationId).sort();
-      await this.lockStock(variationIds, tx);
+      await lockStock(this.db, variationIds, tx);
       // Checkouts using the same code queue up too (after the stock locks, always in this order), so two can't both take its last use.
       const code = input.discountCode?.trim() ? normalizeCode(input.discountCode) : null;
       if (code)
@@ -403,12 +404,6 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     throw new AppError(SOLD_OUT_MESSAGE, 409, 'ORDER_EXPIRED');
   }
 
-  /** Makes checkouts and charges for the same variations take turns until `tx` ends. `variationIds` are sorted: see createFromQuote. */
-  private async lockStock(variationIds: string[], tx: Queryable) {
-    for (const id of variationIds)
-      await this.db.exec('select pg_advisory_xact_lock(hashtext($1))', [`stock:${id}`], tx);
-  }
-
   /** The first stock-tracked variation the order no longer fits (the snapshot minus everyone else's holds), or null. */
   private async shortItem(orderId: number, tx?: Queryable): Promise<string | null> {
     const items = await this.db.many<Pick<OrderItemRow, 'square_variation_id'> & { qty: number }>(
@@ -457,7 +452,11 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         [orderId],
         tx,
       );
-      await this.lockStock(items.map((i) => i.square_variation_id).sort(), tx);
+      await lockStock(
+        this.db,
+        items.map((i) => i.square_variation_id),
+        tx,
+      );
       const order = await this.db.one<
         Pick<
           OrderRow,
