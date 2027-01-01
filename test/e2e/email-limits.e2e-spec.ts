@@ -146,6 +146,42 @@ describe("Resend's plan limits", () => {
     }
   });
 
+  it.each([
+    [401, '{"name":"missing_api_key","message":"Missing API key."}'],
+    [403, '{"name":"validation_error","message":"The example.com domain is not verified."}'],
+  ])(
+    'keeps an order email when Resend does not take email from the shop (%i), until the settings are right',
+    async (status, answer) => {
+      const keys: string[] = [];
+      let wrong = true;
+      const mail = mockFetch({
+        'api.resend.com': (init) => {
+          keys.push(keyOf(init));
+          return wrong ? new Response(answer, { status }) : { id: 'e' };
+        },
+      });
+      try {
+        expect(await email.deliver('h@gmail.com', 'Your order', '<p>x</p>', 'order')).toBe(
+          'queued',
+        );
+        expect(await queue()).toEqual([
+          { to_email: 'h@gmail.com', last_error: expect.stringContaining(`Resend ${status}`) },
+        ]);
+        // other kinds, and callers that try again themselves, keep nothing
+        expect(await email.deliver('h@gmail.com', 'Your code', '<p>x</p>', 'code')).toBe('failed');
+        expect(
+          await email.deliver('h@gmail.com', 'Alert', '<p>x</p>', 'order', { queue: false }),
+        ).toBe('failed');
+        expect(await queue()).toHaveLength(1);
+        wrong = false;
+        expect(await email.drain()).toBe(1);
+        expect(keys.at(-1)).toBe(keys[0]);
+      } finally {
+        mail.restore();
+      }
+    },
+  );
+
   it('keeps nothing when Resend refuses the email itself, for other kinds, or when the caller retries by itself', async () => {
     let status = 422;
     const mail = mockFetch({ 'api.resend.com': () => new Response('{}', { status }) });

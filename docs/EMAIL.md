@@ -103,7 +103,8 @@ Resend's free plan allows about 100 emails a day and 3,000 a month (check resend
 - anything Resend turns away with 429 is queued too;
 - an order email (receipt, shipped, refund, pickup, the shop's "New order") that Resend could not take because it was down (5xx) or
   gave no answer in 8 seconds is queued as well, and goes out at a later round with the same `Idempotency-Key` as its first try, so
-  it does not arrive twice. A sign-up code is not kept: the customer asks for a new one. The order's history and the admin count a
+  it does not arrive twice. The same goes for one Resend turned away because of the shop's key or sending domain: it goes out once the
+  settings are right. A sign-up code is not kept: the customer asks for a new one. The order's history and the admin count a
   waiting email as emailed;
 - the emails about money that need a person ("Payment unanswered", "Paid after it was cancelled", "Payment to settle", for a
   cancelled order the provider still holds money for, and "Refund did not go through", for a refund the provider accepted and then

@@ -192,7 +192,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     clearInterval(this.timer);
   }
 
-  /** `kind` is always said, never assumed: it decides who waits near the limit. Sends now, or queues it (near Resend's limit, or an order email while Resend is down): true either way; false when it could not be sent or queued. */
+  /** `kind` is always said, never assumed: it decides who waits near the limit. Sends now, or queues it (near Resend's limit, or an order email while Resend is down or refuses the shop): true either way; false when it could not be sent or queued. */
   async send(to: string, subject: string, html: string, kind: EmailKind): Promise<boolean> {
     return (await this.deliver(to, subject, html, kind)) !== 'failed';
   }
@@ -202,8 +202,9 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
    * limit; codes and order emails go until the limit itself). Queued emails go out later, most important first (`drain`).
    * With `queue: false` nothing is ever queued: where it would be, the answer is 'no-room' and the email is not kept (for an email
    * that must be checked again before it goes, such as the win-back email).
-   * An order email that may be queued also waits there when Resend is down (5xx) or gives no answer, so a receipt is not lost to a
-   * short outage. A sign-up code does not: the customer asks for a new one, and an old one arriving late would only confuse.
+   * An order email that may be queued also waits there when Resend is down (5xx), gives no answer or does not take email from the
+   * shop (the key or the sending domain), so a receipt is not lost to an outage or a wrong setting. A sign-up code does
+   * not: the customer asks for a new one, and an old one arriving late would only confuse.
    * With `waitOnOutage` (and `queue: false`) a 5xx answers 'no-room' too, for a caller that tries again in a later round.
    * `idempotencyKey` names this one email to Resend, which for a day does not send a second email with the same key.
    */
@@ -237,15 +238,16 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const keepOnOutage = queue && kind === 'order' && Boolean(this.quota);
     // the first try and the ones from the queue share one key: an email whose answer was lost is not sent twice
     const key = options.idempotencyKey ?? (keepOnOutage ? randomUUID() : undefined);
-    let status: number;
+    let answer: ResendAnswer;
     let problem = '';
     try {
-      ({ status } = await this.toResend(to, subject, page, key));
+      answer = await this.toResend(to, subject, page, key);
     } catch (e) {
       if (!keepOnOutage) throw e;
-      status = 0; // no answer (a timeout or the network)
+      answer = { status: 0 }; // no answer (a timeout or the network)
       problem = `No answer from Resend: ${e instanceof Error ? e.message : String(e)}`;
     }
+    const { status } = answer;
     if (status === 200) {
       await this.quota?.count();
       return 'sent';
@@ -256,10 +258,12 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       await this.quota.enqueue(to, subject, page, kind, 'Resend 429', key);
       return 'queued';
     }
-    if (keepOnOutage && (status === 0 || status >= 500)) {
-      await this.quota!.enqueue(to, subject, page, kind, problem || `Resend ${status}`, key);
+    const shopRefused = refusalOf(answer) === 'account';
+    if (keepOnOutage && (status === 0 || status >= 500 || shopRefused)) {
+      const error = problem || describeAnswer(answer);
+      await this.quota!.enqueue(to, subject, page, kind, error, key);
       this.logger.warn(
-        `Resend is not answering: "${subject}" to ${masked(to)} waits in the queue.`,
+        `${shopRefused ? `Resend does not take email from this shop (${error})` : 'Resend is not answering'}: "${subject}" to ${masked(to)} waits in the queue.`,
       );
       return 'queued';
     }
