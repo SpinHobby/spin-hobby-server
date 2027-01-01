@@ -1,7 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CASHIER_CATEGORY_ID } from '../../src/config/square.config.js';
 import { SquareCatalogClient } from '../../src/integrations/square/square-catalog.client.js';
-import { seedProduct } from '../support/harness.js';
+import { SquareSyncService } from '../../src/modules/square-sync/square-sync.service.js';
+import { mockFetch, seedProduct } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
 
 // "Zero & hide": one button that takes a product off sale everywhere (stock 0, off the website, archived in Square).
@@ -194,6 +195,62 @@ describe('POST /admin/products/:id/unarchive-and-show', () => {
       [id],
     );
     expect(log.rows.map((r) => r.action)).toContain('product.unarchived_and_shown');
+  });
+
+  it('still works after Square has been synced since', async () => {
+    const id = await seed(4);
+    const square = {
+      id,
+      type: 'ITEM',
+      item_data: {
+        name: 'Zero hide synced',
+        is_archived: false,
+        categories: [] as { id: string }[],
+        variations: [
+          {
+            id: `${id}_V`,
+            type: 'ITEM_VARIATION',
+            item_variation_data: { name: 'Regular', price_money: { amount: 2500 } },
+          },
+        ],
+      },
+    };
+    // nothing else in this shop is in this pretend Square, so the rest may not retire
+    process.env.SQUARE_SYNC_RETIRE_MAX_RATIO = '1';
+    const net = mockFetch({
+      '/v2/catalog/search-catalog-items': (init) => ({
+        items:
+          square.item_data.is_archived &&
+          JSON.parse(String(init?.body)).archived_state !== 'ARCHIVED_STATE_ALL'
+            ? [{ ...square, id: 'OTHER', item_data: { ...square.item_data, variations: [] } }]
+            : [square],
+      }),
+      '/v2/catalog/search': () => ({ objects: [] }),
+      '/v2/catalog/batch-retrieve': () => ({ objects: [square] }),
+      '/v2/catalog/batch-upsert': (init) => {
+        square.item_data = JSON.parse(String(init?.body)).batches[0].objects[0].item_data;
+        return { objects: [square] };
+      },
+      '/v2/inventory/changes/batch-create': () => ({ counts: [] }),
+      '/v2/inventory/counts/batch-retrieve': () => ({ counts: [] }),
+    });
+    const sync = shop.app.get(SquareSyncService);
+    try {
+      await http.post(`/admin/products/${id}/zero-and-hide`).set(as(staff)).expect(200);
+      await sync.run();
+      await sync.run();
+      expect(await onShop(id)).toEqual([]);
+      const res = await http
+        .post(`/admin/products/${id}/unarchive-and-show`)
+        .set(as(staff))
+        .expect(200);
+      expect(res.body).toMatchObject({ visible: true, warning: null });
+      await sync.run();
+      expect(await onShop(id)).toEqual([id]);
+    } finally {
+      delete process.env.SQUARE_SYNC_RETIRE_MAX_RATIO;
+      net.restore();
+    }
   });
 
   it('keeps it hidden and says what to change when Square itself still hides it', async () => {

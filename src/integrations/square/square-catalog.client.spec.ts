@@ -582,6 +582,19 @@ describe('SquareCatalogClient.setItemHidden', () => {
     await client.setItemHidden('ITEM1', true);
   });
 
+  it('refuses to show an archived item, and says what does', async () => {
+    const archived = {
+      ...stored([CASHIER_CATEGORY_ID]),
+      item_data: { ...stored([CASHIER_CATEGORY_ID]).item_data, is_archived: true },
+    };
+    fetchMock.mockResolvedValueOnce(json({ objects: [archived] }));
+    await expect(client.setItemHidden('ITEM1', false)).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('Unarchive & show'),
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1); // nothing was written
+  });
+
   it('makes no write when the item is already in the wanted state', async () => {
     fetchMock.mockResolvedValueOnce(json({ objects: [stored(['CAT1', CASHIER_CATEGORY_ID])] }));
     await client.setItemHidden('ITEM1', true);

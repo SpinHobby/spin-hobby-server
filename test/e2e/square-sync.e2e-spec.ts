@@ -24,6 +24,7 @@ type CatalogItem = {
   variations: Variation[];
   images?: string[];
   deleted?: boolean;
+  archived?: boolean;
   /** Square category ids; defaults to the one ordinary category. */
   categories?: string[];
 };
@@ -37,6 +38,7 @@ const item = (i: CatalogItem) => ({
     name: i.name,
     categories: (i.categories ?? ['CAT1']).map((id) => ({ id })),
     image_ids: i.images ?? [],
+    ...(i.archived === undefined ? {} : { is_archived: i.archived }),
     variations: i.variations.map((v) => ({
       id: v.id,
       type: 'ITEM_VARIATION',
@@ -60,10 +62,13 @@ function squareCatalog(pages: CatalogItem[][]) {
   return mockFetch({
     // The real item search returns only items (with image ids). It has no related_objects.
     '/v2/catalog/search-catalog-items': (init) => {
-      const cursor = JSON.parse(String(init?.body)).cursor as string | undefined;
+      const { cursor, archived_state } = JSON.parse(String(init?.body));
       const page = cursor ? Number(cursor) : 0;
       return {
-        items: pages[page].map(item),
+        // unless asked for them, Square leaves archived items out
+        items: pages[page]
+          .filter((i) => !i.archived || archived_state === 'ARCHIVED_STATE_ALL')
+          .map(item),
         ...(page + 1 < pages.length ? { cursor: String(page + 1) } : {}),
       };
     },
@@ -276,6 +281,15 @@ describe('square catalog sync', () => {
     expect(result.retired).toBe(0);
     expect((await product('ITEM_C')).is_active).toBe(true);
     expect((await variation('A2')).is_sellable).toBe(true);
+  });
+
+  it('keeps an item archived in Square, off the shop, until it is unarchived there', async () => {
+    const { result } = await run([[A, B, { ...C, archived: true }]]);
+    expect(result.retired).toBe(0);
+    expect(await product('ITEM_C')).toMatchObject({ is_active: true, is_visible: false });
+    expect((await http.get('/products?ids=ITEM_C')).body.items).toEqual([]);
+    await run([[A, B, { ...C, archived: false }]]);
+    expect(await product('ITEM_C')).toMatchObject({ is_active: true, is_visible: true });
   });
 
   it('refuses to retire most of the catalog from one suspicious read', async () => {

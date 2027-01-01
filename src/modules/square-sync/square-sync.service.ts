@@ -99,6 +99,8 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
     do {
       const data = await this.square.request('/v2/catalog/search-catalog-items', {
         product_types: ['REGULAR'],
+        // left out, Square leaves archived items out, and one we archived (Zero & hide) would look deleted
+        archived_state: 'ARCHIVED_STATE_ALL',
         limit: 100,
         ...(cursor ? { cursor } : {}),
       });

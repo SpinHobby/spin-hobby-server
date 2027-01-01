@@ -12,7 +12,7 @@ import {
 } from '../../config/square.config.js';
 import type { ExternalJson } from '../../common/external-json.js';
 import type { PhotoSide } from '../../common/photo-side.js';
-import { isHiddenInSquareItself } from './visibility.js';
+import { isArchived, isHiddenInSquareItself } from './visibility.js';
 import { AppError, errorText } from '../../common/errors.js';
 import { escapeHtml } from '../../common/html.js';
 
@@ -580,6 +580,11 @@ export class SquareCatalogClient {
     if (!hidden && isHiddenInSquareItself(existing))
       throw new AppError(
         'This product is hidden in Square itself (its online visibility or location availability). Show it in the Square Dashboard, then try again.',
+        409,
+      );
+    if (!hidden && isArchived(existing))
+      throw new AppError(
+        'This product is archived in Square. Use "Unarchive & show" to put it back on the website.',
         409,
       );
     const categories = ((existing.item_data.categories ?? []) as { id: string }[]).filter(Boolean);
