@@ -519,6 +519,6 @@ export interface EbayOrder {
   creationDate?: string;
   lastModifiedDate?: string;
   orderPaymentStatus?: string;
-  cancelStatus?: { cancelState?: string };
+  cancelStatus?: { cancelState?: string; cancelledDate?: string };
   lineItems?: { lineItemId: string; sku?: string; quantity: number; title?: string }[];
 }

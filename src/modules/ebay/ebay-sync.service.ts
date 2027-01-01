@@ -108,6 +108,7 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
       const from = new Date(Date.parse(c.orders_read_until ?? c.connected_at) - OVERLAP_MS);
       const orders = await this.ebay.ordersChangedSince(from);
       const touched = new Set<string>();
+      let notPutBack = 0;
       for (const order of orders) {
         for (const line of order.lineItems ?? []) {
           const outcome = await this.applyLine(order, line).catch(async (e: unknown) => {
@@ -116,8 +117,9 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
           });
           if (outcome === 'applied') result.applied++;
           if (outcome === 'restocked') result.restocked++;
-          if (outcome === 'failed') result.failed++;
-          if (outcome !== 'none' && outcome !== 'failed' && line.sku) touched.add(line.sku);
+          if (outcome === 'failed' || outcome === 'restock_failed') result.failed++;
+          if (outcome === 'restock_failed') notPutBack++;
+          if ((outcome === 'applied' || outcome === 'restocked') && line.sku) touched.add(line.sku);
         }
       }
       // lines that failed before (Square was down) are tried again even if their order did not change
@@ -127,9 +129,10 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
         const again = orders.find((o) => o.orderId === retry.order_id);
         if (!again) result.failed += await this.retryFailed(retry.order_id);
       }
+      // a cancelled order whose units Square did not take back must be read again: the next check starts from the same place
       await this.db.exec(
-        `update public.ebay_connection set orders_read_until = $1, last_order_check_at = now()${result.failed ? '' : ', last_error = null, last_error_at = null'} where id = 1`,
-        [startedAt.toISOString()],
+        `update public.ebay_connection set orders_read_until = coalesce($1, orders_read_until), last_order_check_at = now()${result.failed ? '' : ', last_error = null, last_error_at = null'} where id = 1`,
+        [notPutBack ? null : startedAt.toISOString()],
       );
       // the listings of what sold: eBay already took its own unit; they get Square's new count (one unit may have sold on both at once)
       if (touched.size) {
@@ -153,7 +156,7 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
   private async applyLine(
     order: EbayOrder,
     line: NonNullable<EbayOrder['lineItems']>[number],
-  ): Promise<'applied' | 'restocked' | 'failed' | 'none'> {
+  ): Promise<'applied' | 'restocked' | 'failed' | 'restock_failed' | 'none'> {
     const cancelled = order.cancelStatus?.cancelState === 'CANCELED';
     const seen = await this.db.one<{ status: string }>(
       'select status from public.ebay_order_lines where order_id = $1 and line_item_id = $2',
@@ -173,11 +176,20 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
     }
     const quantity = Math.max(1, Math.round(Number(line.quantity) || 1));
     if (seen?.status === 'applied' && cancelled) {
-      await this.square.adjustStock(
-        listing.variation_id,
-        quantity,
-        `ebay-restock-${order.orderId}-${line.lineItemId}`,
-      );
+      try {
+        await this.square.adjustStock(
+          listing.variation_id,
+          quantity,
+          `ebay-restock-${order.orderId}-${line.lineItemId}`,
+          // a time that stays the same, so a later try is known as the same change
+          order.cancelStatus?.cancelledDate ?? order.lastModifiedDate ?? order.creationDate,
+        );
+      } catch (error) {
+        await this.noteError(
+          new Error(`Square did not take back a cancelled sale: ${errorText(error)}`),
+        );
+        return 'restock_failed';
+      }
       await this.record(order, line, listing, 'restocked', null);
       return 'restocked';
     }
