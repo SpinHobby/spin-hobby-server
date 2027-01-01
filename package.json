@@ -73,6 +73,9 @@
   },
   "overrides": {
     "multer": "$multer",
+    "@sentry/bundler-plugins": {
+      "glob": "^15.0.14"
+    },
     "@nestjs/cli": {
       "minimatch": "^11.0.25"
     },
