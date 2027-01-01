@@ -16,7 +16,7 @@ import {
 } from '../categories/category-paths.js';
 import { AdminLog } from '../admin-log.service.js';
 import type { QuickAddDto } from '../products/dto/quick-add.dto.js';
-import { cropToProduct, receivedCrop } from '../products/compose-photo.js';
+import { cropToProduct, receivedCrop, receivedTransparent } from '../products/compose-photo.js';
 import { downloadPhoto } from '../products/download-photo.js';
 import { PhotoBackgroundsService } from '../products/photo-backgrounds.service.js';
 import { QuickAddService } from '../products/quick-add.service.js';
@@ -52,6 +52,8 @@ interface ImportRow {
   details: Record<string, unknown>;
   image_url: string | null;
   cutout_url: string | null;
+  /** The cut-out on its transparent square, finished, when the photo computer sent it: made here when it is used otherwise. */
+  transparent_url: string | null;
   /** The clean product photo: the figure alone, no box print, drawn by the photo computer's model. */
   clean_url: string | null;
   original_url: string | null;
@@ -74,7 +76,7 @@ const NOT_ON_THE_CARD = [
 /** The columns a draft's card is made from. */
 const CARD_COLUMNS =
   'id, status, title, description, category, series, image_url, cutout_url, clean_url, original_url, cropped_url, edited_photos, square_item_id, reject_reason, created_at, decided_at';
-type CardRow = Omit<ImportRow, 'source_key'>;
+type CardRow = Omit<ImportRow, 'source_key' | 'transparent_url'>;
 /** All that is shown of a draft that was added or rejected. */
 type HandledRow = Pick<
   ImportRow,
@@ -339,10 +341,13 @@ export class ImportsService {
       photoSide?: PhotoSide;
       /** The original cropped to the product, when the app made it: the server makes it otherwise. */
       cropped?: { buffer: Buffer; mimetype: string } | null;
+      /** The cut-out on its transparent square, when the app made it: the server makes it when the draft is added otherwise. */
+      transparent?: { buffer: Buffer; mimetype: string } | null;
     } = {},
     clean: { buffer: Buffer; mimetype: string } | null = null,
   ): Promise<{ id: string; created: boolean; status: ImportStatus; keptOriginal: boolean }> {
     const draft: DraftInput = parseDraft(rawDraft);
+    const finished = await receivedTransparent(source.transparent ?? null, cutout);
     if (!IMAGE_TYPES[image.mimetype])
       throw new AppError('The photo must be a WebP, JPEG or PNG image.');
     await checkCutout(cutout);
@@ -358,6 +363,9 @@ export class ImportsService {
     const stored = await this.storage.uploadImage(image.buffer, image.mimetype, 'imports');
     const storedCutout = cutout
       ? (await this.storage.uploadImage(cutout.buffer, cutout.mimetype, 'imports')).url
+      : null;
+    const storedTransparent = finished
+      ? (await this.storage.uploadImage(finished, 'image/png', 'imports')).url
       : null;
     const storedClean = clean
       ? (await this.storage.uploadImage(clean.buffer, clean.mimetype, 'imports')).url
@@ -383,7 +391,7 @@ export class ImportsService {
     });
     if (existing) {
       await this.db.exec(
-        'update public.product_imports set title = $2, description = $3, category = $4, series = $5, details = $6, image_url = $7, token_id = $8, cutout_url = $9, original_url = $10, cropped_url = $11, clean_url = $12 where id = $1',
+        'update public.product_imports set title = $2, description = $3, category = $4, series = $5, details = $6, image_url = $7, token_id = $8, cutout_url = $9, original_url = $10, cropped_url = $11, clean_url = $12, transparent_url = $13 where id = $1',
         [
           existing.id,
           draft.title,
@@ -397,6 +405,7 @@ export class ImportsService {
           originalUrl,
           croppedUrl,
           storedClean,
+          storedTransparent,
         ],
       );
       await this.storage
@@ -404,6 +413,7 @@ export class ImportsService {
           [
             existing.image_url,
             existing.cutout_url,
+            existing.transparent_url,
             existing.original_url,
             existing.cropped_url,
             existing.clean_url,
@@ -418,7 +428,7 @@ export class ImportsService {
       };
     }
     const row = await this.db.one<{ id: string }>(
-      'insert into public.product_imports (source_key, title, description, category, series, details, image_url, token_id, cutout_url, original_url, cropped_url, clean_url) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) returning id',
+      'insert into public.product_imports (source_key, title, description, category, series, details, image_url, token_id, cutout_url, original_url, cropped_url, clean_url, transparent_url) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning id',
       [
         draft.sourceKey,
         draft.title,
@@ -432,6 +442,7 @@ export class ImportsService {
         originalUrl,
         croppedUrl,
         storedClean,
+        storedTransparent,
       ],
     );
     return { id: row!.id, created: true, status: 'draft' as const, keptOriginal: !!originalUrl };
@@ -649,13 +660,18 @@ export class ImportsService {
       const stockCount = await this.quickAdd.addStock(adminId, productId, quantity);
       await this.storage
         .deleteImages(
-          [row.image_url, row.cutout_url, row.original_url, row.cropped_url, row.clean_url].filter(
-            (u): u is string => !!u,
-          ),
+          [
+            row.image_url,
+            row.cutout_url,
+            row.transparent_url,
+            row.original_url,
+            row.cropped_url,
+            row.clean_url,
+          ].filter((u): u is string => !!u),
         )
         .catch(() => undefined);
       await this.db.exec(
-        "update public.product_imports set image_url = null, cutout_url = null, original_url = null, cropped_url = null, clean_url = null, edited_photos = '{}'::jsonb where id = $1",
+        "update public.product_imports set image_url = null, cutout_url = null, transparent_url = null, original_url = null, cropped_url = null, clean_url = null, edited_photos = '{}'::jsonb where id = $1",
         [id],
       );
       await this.log.write(adminId, 'imports.restocked', id, { productId, quantity, stockCount });
@@ -754,6 +770,9 @@ export class ImportsService {
           const copy = await this.copyOfficialPhoto(offered);
           made.push(copy);
           urls.set(c.key, copy);
+        } else if (row.transparent_url) {
+          // the cut-out on its transparent square, already finished by the photo computer: goes as it is
+          urls.set(c.key, row.transparent_url);
         } else {
           // the cut-out: the product on a transparent square, shown on the shop background
           const transparent = (
@@ -800,7 +819,7 @@ export class ImportsService {
           )
         : await this.merch.create(adminId, dto);
       await this.db.exec(
-        "update public.product_imports set square_item_id = $2, image_url = null, cutout_url = null, original_url = null, cropped_url = null, clean_url = null, edited_photos = '{}'::jsonb where id = $1",
+        "update public.product_imports set square_item_id = $2, image_url = null, cutout_url = null, transparent_url = null, original_url = null, cropped_url = null, clean_url = null, edited_photos = '{}'::jsonb where id = $1",
         [id, product.id],
       );
       for (const [i, e] of ebay.entries())
@@ -815,6 +834,7 @@ export class ImportsService {
         row.original_url,
         row.cropped_url,
         row.clean_url,
+        row.transparent_url,
         ...Object.values(editsOf(row)),
         ...made.filter((u) => !ebay.some((e) => e.url === u)),
       ].filter((u): u is string => !!u && !sent.has(u));
@@ -1002,13 +1022,18 @@ export class ImportsService {
     }
     await this.storage
       .deleteImages(
-        [row.image_url, row.cutout_url, row.original_url, row.cropped_url, row.clean_url].filter(
-          (u): u is string => !!u,
-        ),
+        [
+          row.image_url,
+          row.cutout_url,
+          row.transparent_url,
+          row.original_url,
+          row.cropped_url,
+          row.clean_url,
+        ].filter((u): u is string => !!u),
       )
       .catch(() => undefined);
     await this.db.exec(
-      "update public.product_imports set image_url = null, cutout_url = null, original_url = null, cropped_url = null, clean_url = null, edited_photos = '{}'::jsonb where id = $1",
+      "update public.product_imports set image_url = null, cutout_url = null, transparent_url = null, original_url = null, cropped_url = null, clean_url = null, edited_photos = '{}'::jsonb where id = $1",
       [id],
     );
     await this.log.write(adminId, 'imports.rejected', id, { reason });

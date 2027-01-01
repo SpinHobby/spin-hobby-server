@@ -4,7 +4,7 @@ import { Db } from '../../../database/db.service.js';
 import { IMAGE_TYPES, StorageService } from '../../../integrations/storage/storage.service.js';
 import { AdminLog } from '../admin-log.service.js';
 import { downloadPhoto } from '../products/download-photo.js';
-import { hasTransparency } from '../products/compose-photo.js';
+import { hasTransparency, receivedTransparent } from '../products/compose-photo.js';
 import { PhotoBackgroundsService } from '../products/photo-backgrounds.service.js';
 import { SquarePhotosService } from '../products/square-photos.service.js';
 import {
@@ -43,6 +43,8 @@ interface JobRow {
   attempts: number;
   result_url: string | null;
   cutout_url: string | null;
+  /** The finished transparent photo, when the photo computer sent it. */
+  transparent_url: string | null;
   details: Partial<PhotoJobDetails>;
   error: string | null;
   created_at: string;
@@ -253,7 +255,9 @@ export class PhotoJobsService {
     if (!claimed) throw new AppError('Someone else just handled this photo.', 409);
     try {
       const photo = transparent
-        ? await this.backgrounds.transparent(job.cutout_url!)
+        ? job.transparent_url
+          ? await downloadPhoto(job.transparent_url)
+          : await this.backgrounds.transparent(job.cutout_url!)
         : await downloadPhoto(job.result_url);
       const { created } = await this.photos.add(adminId, job.square_item_id, photo, job.image_id);
       if (job.cutout_url)
@@ -265,10 +269,12 @@ export class PhotoJobsService {
       );
       throw error;
     }
-    await this.storage.deleteImages([job.result_url]).catch(() => undefined);
+    await this.storage
+      .deleteImages([job.result_url, job.transparent_url].filter((u): u is string => !!u))
+      .catch(() => undefined);
     // the cut-out now belongs to the product (product_cutouts), not to the job
     await this.db.exec(
-      'update public.photo_jobs set result_url = null, cutout_url = null where id = $1',
+      'update public.photo_jobs set result_url = null, cutout_url = null, transparent_url = null where id = $1',
       [jobId],
     );
     await this.log.write(adminId, 'photos.job_applied', job.square_item_id, {
@@ -318,10 +324,12 @@ export class PhotoJobsService {
       throw new AppError('This photo cannot be rejected now.', 409);
     }
     await this.storage
-      .deleteImages([job.result_url, job.cutout_url].filter((u): u is string => !!u))
+      .deleteImages(
+        [job.result_url, job.cutout_url, job.transparent_url].filter((u): u is string => !!u),
+      )
       .catch(() => undefined);
     await this.db.exec(
-      'update public.photo_jobs set result_url = null, cutout_url = null where id = $1',
+      'update public.photo_jobs set result_url = null, cutout_url = null, transparent_url = null where id = $1',
       [jobId],
     );
     await this.log.write(adminId, 'photos.job_rejected', job.square_item_id, { jobId });
@@ -330,7 +338,7 @@ export class PhotoJobsService {
   /** Puts a failed or rejected photo back in the queue. */
   async retry(adminId: string, jobId: string) {
     const job = await this.db.one<{ square_item_id: string }>(
-      "update public.photo_jobs set status = 'queued', attempts = 0, error = null, lease_until = null, worker_id = null, result_url = null, cutout_url = null, decided_by = null, decided_at = null where id = $1 and status in ('failed', 'rejected') returning square_item_id",
+      "update public.photo_jobs set status = 'queued', attempts = 0, error = null, lease_until = null, worker_id = null, result_url = null, cutout_url = null, transparent_url = null, decided_by = null, decided_at = null where id = $1 and status in ('failed', 'rejected') returning square_item_id",
       [jobId],
     );
     if (!job) {
@@ -428,9 +436,12 @@ export class PhotoJobsService {
     rawDetails: unknown,
     image: { buffer: Buffer; mimetype: string },
     cutout: { buffer: Buffer; mimetype: string } | null = null,
+    /** The transparent photo made from that cut-out, when the photo computer made it: the server makes it otherwise. */
+    transparent: { buffer: Buffer; mimetype: string } | null = null,
   ) {
     if (!IMAGE_TYPES[image.mimetype])
       throw new AppError('The photo must be a WebP, JPEG or PNG image.');
+    const finished = await receivedTransparent(transparent, cutout);
     await checkCutout(cutout);
     const job = await this.db.one<JobRow & { worker_id: string | null }>(
       'select * from public.photo_jobs where id = $1',
@@ -446,19 +457,25 @@ export class PhotoJobsService {
     const storedCutout = cutout
       ? await this.storage.uploadImage(cutout.buffer, cutout.mimetype, 'imports')
       : null;
+    const storedTransparent = finished
+      ? await this.storage.uploadImage(finished, 'image/png', 'imports')
+      : null;
     const done = await this.db.one<{ id: string }>(
-      "update public.photo_jobs set status = 'done', result_url = $2, details = $3, error = null, lease_until = null, cutout_url = $5 where id = $1 and status = 'running' and worker_id = $4 returning id",
+      "update public.photo_jobs set status = 'done', result_url = $2, details = $3, error = null, lease_until = null, cutout_url = $5, transparent_url = $6 where id = $1 and status = 'running' and worker_id = $4 returning id",
       [
         jobId,
         stored.url,
         JSON.stringify(parseJobDetails(rawDetails)),
         tokenId,
         storedCutout?.url ?? null,
+        storedTransparent?.url ?? null,
       ],
     );
     if (!done) {
       await this.storage
-        .deleteImages([stored.url, storedCutout?.url].filter((u): u is string => !!u))
+        .deleteImages(
+          [stored.url, storedCutout?.url, storedTransparent?.url].filter((u): u is string => !!u),
+        )
         .catch(() => undefined);
       throw new AppError('This job is not yours any more.', 409);
     }
