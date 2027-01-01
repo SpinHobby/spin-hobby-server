@@ -19,14 +19,10 @@ const isoDate = (value: unknown) => {
 
 /** The event's own website: an https:// address, by the same rule as a banner ad's link but never a path on this site. */
 const eventLink = (value: unknown) => {
-  const link = lineLink(
-    'event link',
-    typeof value === 'string' ? value.trim().replace(/ /g, '%20') : value,
-    1000,
-  );
-  if (link?.startsWith('/'))
+  const text = typeof value === 'string' ? value.trim().replace(/ /g, '%20') : value;
+  if (typeof text === 'string' && text && !/^https:\/\//i.test(text))
     throw new AppError('Invalid event link: the link must be an https:// address.');
-  return link;
+  return lineLink('event link', text, 1000);
 };
 
 /** A convention or pop-up. Shoppers see it once it is confirmed and has a start date (GET /events). Used for create and for replace. */
