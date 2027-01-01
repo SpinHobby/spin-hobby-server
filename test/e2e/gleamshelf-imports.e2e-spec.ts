@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { Db } from '../../src/database/db.service.js';
 import { SquareCatalogClient } from '../../src/integrations/square/square-catalog.client.js';
 import { QuickAddService } from '../../src/modules/admin/products/quick-add.service.js';
+import { SquareSyncService } from '../../src/modules/square-sync/square-sync.service.js';
 import { mockFetch, seedProduct } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
 
@@ -188,7 +189,7 @@ describe('a product the shop already has', () => {
       .send({ productId: 'REM_AP', quantity: 3 })
       .expect(200);
     expect(done.body).toMatchObject({ productId: 'REM_AP', stockCount: 5 });
-    expect(addStock.mock.calls[0].slice(1)).toEqual(['REM_AP', 3]);
+    expect(addStock.mock.calls[0].slice(1)).toEqual(['REM_AP', 3, `draft-${id}`]);
     const after = (await http.get(`/admin/imports/${id}`).set({ Authorization: staff.auth })).body
       .draft;
     expect(after).toMatchObject({ status: 'added', productId: 'REM_AP', imageUrl: null });
@@ -220,6 +221,42 @@ describe('a product the shop already has', () => {
       .draft;
     expect(after).toMatchObject({ status: 'draft', productId: null });
     addStock.mockRestore();
+  });
+
+  it('adds a draft’s units once, also when it is tried again after an error', async () => {
+    const { token } = await connectedApp();
+    const id = (
+      await send(
+        token,
+        draft({ sourceKey: 'restock-again-1', title: 'Rem Animal Parade Figure (Re:Zero)' }),
+      ).expect(200)
+    ).body.id as string;
+    const restock = () =>
+      http
+        .post(`/admin/imports/${id}/restock`)
+        .set({ Authorization: staff.auth })
+        .send({ productId: 'REM_AP', quantity: 1 });
+    const status = async () =>
+      (await http.get(`/admin/imports/${id}`).set({ Authorization: staff.auth })).body.draft.status;
+    const adjust = vi
+      .spyOn(square, 'adjustStock')
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValue(3);
+    const sync = vi
+      .spyOn(shop.app.get(SquareSyncService), 'syncItems')
+      .mockRejectedValue(new Error('Too many requests'));
+    try {
+      await restock().expect(502);
+      expect(await status()).toBe('draft');
+      // Square has the units now: the draft is done, although reading the product back fails
+      await restock().expect(200);
+      expect(await status()).toBe('added');
+      expect(adjust).toHaveBeenCalledTimes(2);
+      expect(adjust.mock.calls[1]).toEqual(adjust.mock.calls[0]);
+    } finally {
+      adjust.mockRestore();
+      sync.mockRestore();
+    }
   });
 });
 

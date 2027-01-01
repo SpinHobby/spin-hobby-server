@@ -76,6 +76,21 @@ const chunks = <T>(list: T[], size: number): T[][] =>
     list.slice(i * size, (i + 1) * size),
   );
 
+/** The in-stock count of a variation in Square's answer to a stock change, or null when it has none. */
+function inStockCount(
+  counts: {
+    catalogObjectId?: string | null;
+    state?: string | null;
+    quantity?: string | null;
+  }[] = [],
+  variationId: string,
+): number | null {
+  const counted = counts.find(
+    (c) => c.catalogObjectId === variationId && (c.state ?? 'IN_STOCK') === 'IN_STOCK',
+  );
+  return counted?.quantity != null ? Number(counted.quantity) : null;
+}
+
 /**
  * Square catalog calls for the cashier tool: searching items, creating and editing them, and stock counts.
  * (Checkout, refunds and the catalog sync use `SquareHttpClient` instead.)
@@ -884,26 +899,24 @@ export class SquareCatalogClient {
         },
       ],
     });
-    const counted = (answer?.counts ?? []).find(
-      (c) => c.catalogObjectId === variationId && (c.state ?? 'IN_STOCK') === 'IN_STOCK',
-    );
-    return counted?.quantity != null ? Number(counted.quantity) : null;
+    return inStockCount(answer?.counts, variationId);
   }
 
   /**
    * Changes a variation's stock by `delta` units as one Square adjustment (not an absolute count, so a sale at the till at the same moment is
    * not overwritten): a sale elsewhere moves units from IN_STOCK to SOLD, units coming back move from NONE to IN_STOCK. `idempotencyKey`
-   * makes a retry of the same change count once (Square keeps it for 24 hours or more).
+   * makes a retry of the same change count once (Square keeps it for 24 hours or more). Returns the in-stock count Square reports in its
+   * answer, or null when it reports none.
    */
   async adjustStock(
     variationId: string,
     delta: number,
     idempotencyKey: string,
     occurredAt = new Date().toISOString(),
-  ): Promise<void> {
-    if (!delta) return;
+  ): Promise<number | null> {
+    if (!delta) return null;
     const locationId = squareLocationId();
-    await this.client.inventory.batchCreateChanges({
+    const answer = await this.client.inventory.batchCreateChanges({
       idempotencyKey: idempotencyKey.slice(0, 128),
       changes: [
         {
@@ -920,5 +933,6 @@ export class SquareCatalogClient {
         },
       ],
     });
+    return inStockCount(answer?.counts, variationId);
   }
 }

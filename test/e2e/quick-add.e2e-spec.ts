@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { SquareCatalogClient } from '../../src/integrations/square/square-catalog.client.js';
 import { QuickAddDto } from '../../src/modules/admin/products/dto/quick-add.dto.js';
 import { QuickAddService } from '../../src/modules/admin/products/quick-add.service.js';
+import { SquareSyncService } from '../../src/modules/square-sync/square-sync.service.js';
 import { mockFetch } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
 
@@ -350,21 +351,103 @@ describe('barcode lookup and restock', () => {
       ).toBeNull();
       await http.get('/admin/products/by-barcode/123').set(as).expect(400);
 
-      // Restock: adds to what Square holds, then re-reads it.
-      const counts = vi.spyOn(square, 'getInventoryCounts').mockResolvedValue({ SQ_QA_V: 3 });
-      const res = await http
-        .post('/admin/products/SQ_QA/add-stock')
-        .set(as)
-        .send({ quantity: 4 })
-        .expect(200);
-      expect(res.body).toEqual({ success: true, stockCount: 7 });
-      expect(s.stock).toHaveBeenLastCalledWith('SQ_QA_V', 7);
-      counts.mockRestore();
       await http.post('/admin/products/SQ_QA/add-stock').set(as).send({ quantity: 0 }).expect(400);
       await http.post('/admin/products/NOPE/add-stock').set(as).send({ quantity: 1 }).expect(404);
     } finally {
       restore(s, net);
     }
+  });
+
+  describe('adding to the stock of a listed product', () => {
+    const add = (body: object) =>
+      http
+        .post('/admin/products/SQ_QA/add-stock')
+        .set(as)
+        .send({ quantity: 4, ...body });
+    const ourCount = async () =>
+      (
+        await pglite.query<{ quantity: number | null }>(
+          "select quantity from public.inventory_snapshots where square_variation_id = 'SQ_QA_V'",
+        )
+      ).rows[0].quantity;
+    const spyAll = () => ({
+      ...spies(),
+      adjust: vi.spyOn(square, 'adjustStock').mockResolvedValue(6),
+    });
+
+    it('adds the units to Square’s own count, so one sold meanwhile stays sold', async () => {
+      const s = spyAll();
+      const net = fakes();
+      try {
+        // ours says 3; one was sold at the till since, so Square answers 6
+        const res = await add({}).expect(200);
+        expect(res.body).toEqual({ success: true, stockCount: 6 });
+        expect(s.adjust).toHaveBeenCalledExactlyOnceWith(
+          'SQ_QA_V',
+          4,
+          expect.stringMatching(/^spin-hobby-add-/),
+          expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
+        );
+        expect(s.stock).not.toHaveBeenCalled();
+        expect(await ourCount()).toBe(6);
+      } finally {
+        restore(s, net);
+      }
+    });
+
+    it('says the units were added when only reading the product back from Square failed', async () => {
+      const s = spyAll();
+      const net = fakes();
+      const sync = vi
+        .spyOn(shop.app.get(SquareSyncService), 'syncItems')
+        .mockRejectedValue(new Error('Too many requests'));
+      try {
+        s.adjust.mockResolvedValueOnce(10);
+        expect((await add({}).expect(200)).body.stockCount).toBe(10);
+        // and when Square's answer had no count, ours goes up by what was added
+        s.adjust.mockResolvedValueOnce(null);
+        expect((await add({}).expect(200)).body.stockCount).toBe(14);
+        expect(await ourCount()).toBe(14);
+      } finally {
+        sync.mockRestore();
+        restore(s, net);
+      }
+    });
+
+    it('repeats the very same request to Square when one addition is tried again', async () => {
+      const s = spyAll();
+      const net = fakes();
+      try {
+        s.adjust.mockRejectedValueOnce(new Error('timeout'));
+        await add({ requestKey: 'one-press-1' }).expect(502);
+        await add({ requestKey: 'one-press-1' }).expect(200);
+        expect(s.adjust.mock.calls[1]).toEqual(s.adjust.mock.calls[0]);
+        // another press, or another quantity, is another addition
+        await add({ requestKey: 'one-press-2' }).expect(200);
+        await add({ requestKey: 'one-press-2', quantity: 5 }).expect(200);
+        expect(new Set(s.adjust.mock.calls.map(([, , key]) => key)).size).toBe(3);
+        await add({ requestKey: 'no' }).expect(400);
+      } finally {
+        restore(s, net);
+      }
+    });
+
+    it('gives a product whose stock was not tracked its first count', async () => {
+      const s = spyAll();
+      const net = fakes();
+      const counts = vi.spyOn(square, 'getInventoryCounts').mockResolvedValue({});
+      try {
+        await pglite.query(
+          "update public.inventory_snapshots set quantity = null where square_variation_id = 'SQ_QA_V'",
+        );
+        expect((await add({}).expect(200)).body.stockCount).toBe(4);
+        expect(s.stock).toHaveBeenLastCalledWith('SQ_QA_V', 4);
+        expect(s.adjust).not.toHaveBeenCalled();
+      } finally {
+        counts.mockRestore();
+        restore(s, net);
+      }
+    });
   });
 });
 void owner;

@@ -167,9 +167,10 @@ afterAll(() => {
 let stock = 3;
 const keys = new Set<string>();
 const adjust = vi.spyOn(square, 'adjustStock').mockImplementation(async (_v, delta, key) => {
-  if (keys.has(key)) return; // Square counts a repeated idempotency key once
+  // Square counts a repeated idempotency key once
+  if (!keys.has(key)) stock += delta;
   keys.add(key);
-  stock += delta;
+  return stock;
 });
 vi.spyOn(square, 'getInventoryCounts').mockImplementation(async (ids) =>
   Object.fromEntries(ids.map((id) => [id, stock])),

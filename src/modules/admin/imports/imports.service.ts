@@ -1,7 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import sharp from 'sharp';
 import { createHash, randomBytes, randomInt } from 'node:crypto';
-import { AppError, notFound } from '../../../common/errors.js';
+import { AppError, errorText, notFound } from '../../../common/errors.js';
 import type { PhotoSide } from '../../../common/photo-side.js';
 import { Db } from '../../../database/db.service.js';
 import { IMAGE_TYPES, StorageService } from '../../../integrations/storage/storage.service.js';
@@ -179,6 +179,7 @@ const present = (r: CardRow, categories: LabelledCategory[]) => ({
  */
 @Injectable()
 export class ImportsService {
+  private readonly logger = new Logger(ImportsService.name);
   /** When wrong pairing codes were tried (by anyone): after too many in ten minutes nothing is accepted, so a code cannot be found by trying them all. */
   private pairingMisses: number[] = [];
 
@@ -645,8 +646,19 @@ export class ImportsService {
       [id, adminId, productId],
     );
     if (!claimed) throw new AppError('Someone else just handled this draft.', 409);
+    let stockCount: number;
     try {
-      const stockCount = await this.quickAdd.addStock(adminId, productId, quantity);
+      // (named after the draft: when this fails and is tried again, units Square already took are not added twice)
+      stockCount = await this.quickAdd.addStock(adminId, productId, quantity, `draft-${id}`);
+    } catch (error) {
+      await this.db.exec(
+        "update public.product_imports set status = 'draft', decided_by = null, decided_at = null, square_item_id = null where id = $1",
+        [id],
+      );
+      throw error;
+    }
+    // the units are in: from here on the draft stays handled, whatever happens to its photos
+    try {
       await this.storage
         .deleteImages(
           [row.image_url, row.cutout_url, row.original_url, row.cropped_url, row.clean_url].filter(
@@ -659,14 +671,10 @@ export class ImportsService {
         [id],
       );
       await this.log.write(adminId, 'imports.restocked', id, { productId, quantity, stockCount });
-      return { productId, stockCount };
     } catch (error) {
-      await this.db.exec(
-        "update public.product_imports set status = 'draft', decided_by = null, decided_at = null, square_item_id = null where id = $1",
-        [id],
-      );
-      throw error;
+      this.logger.warn(`Draft ${id} was added to stock, but not tidied up: ${errorText(error)}`);
     }
+    return { productId, stockCount };
   }
 
   async get(id: string) {

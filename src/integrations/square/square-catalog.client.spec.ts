@@ -24,6 +24,27 @@ const json = (body: unknown, status = 200) =>
 /** What the last batch-upsert call sent, parsed. */
 const sentObject = () => JSON.parse(fetchMock.mock.calls.at(-1)![1].body).batches[0].objects[0];
 
+describe('SquareCatalogClient.adjustStock', () => {
+  it('sends one adjustment and returns the in-stock count Square answers with', async () => {
+    const client = new SquareCatalogClient();
+    fetchMock.mockResolvedValue(
+      json({ counts: [{ catalog_object_id: 'V1', state: 'IN_STOCK', quantity: '5' }] }),
+    );
+    expect(await client.adjustStock('V1', 2, 'key-1', '2027-01-02T10:00:00.000Z')).toBe(5);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      idempotency_key: 'key-1',
+      changes: [
+        {
+          type: 'ADJUSTMENT',
+          adjustment: { from_state: 'NONE', to_state: 'IN_STOCK', quantity: '2' },
+        },
+      ],
+    });
+    fetchMock.mockResolvedValue(json({}));
+    expect(await client.adjustStock('V1', 2, 'key-2')).toBeNull();
+  });
+});
+
 describe('SquareCatalogClient.createLocationItem', () => {
   const client = new SquareCatalogClient();
   const item = { name: 'Rem figure', description: 'Mint', price: 3900, hidden: false };
