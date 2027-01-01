@@ -910,6 +910,12 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       handling.days_min === handling.days_max
         ? `${handling.days_min}`
         : `${handling.days_min}–${handling.days_max}`;
+    // the packing days hold for goods in stock only: an order with a pre-order in it names no day, and its own line below says when those ship
+    const packing = !hasPreorder
+      ? `<p>We'll pack your order within ${handling_} business days and email you tracking once it ships.</p>`
+      : items.every((i) => i.is_preorder)
+        ? ''
+        : `<p>We'll email you tracking when your order ships.</p>`;
     return tagged(
       'order',
       mascotImage('clover-thank-you.png', 'Thank you!', 140) +
@@ -927,10 +933,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
             pickupBox(pickupInstructions)
           : (address
               ? `<p>${doodle('heart-red', 16)}&nbsp; <strong>Shipping to</strong><br>${address}</p>`
-              : '') +
-            (options.late
-              ? ''
-              : `<p>We'll pack your order within ${handling_} business days and email you tracking once it ships.</p>`)) +
+              : '') + (options.late ? '' : packing)) +
         (order.gift_message
           ? `<p><strong>Your gift note</strong><br>${multiline(order.gift_message)}</p>`
           : '') +
