@@ -28,8 +28,9 @@ export const normalizeCode = (raw: string) => raw.trim().toUpperCase().replace(/
 /**
  * What a code takes off a cart with this goods subtotal (cents), or why it can't be used. Never more than the goods: shipping and
  * tax aren't discounted. A `shipping` code that works takes 0 off: the caller makes the shipping free (shipping-math.ts), and since an
- * order picked up has no shipping, the code is refused there (`pickup`) instead of being used up for nothing. `usedByBuyer`: it is once
- * per customer and this buyer has used it. `now` is a parameter so tests can fix it.
+ * order picked up has no shipping, the code is refused there (`pickup`) instead of being used up for nothing. So is a code that covers
+ * all of a pickup order's goods: no payment can be taken for it. `usedByBuyer`: it is once per customer and this buyer has used it.
+ * `now` is a parameter so tests can fix it.
  */
 export function applyDiscount(
   rule: DiscountRule | null,
@@ -63,6 +64,16 @@ export function applyDiscount(
     rule.kind === 'percent'
       ? Math.round((subtotalCents * rule.value) / 100)
       : Math.min(rule.value, subtotalCents);
+  // nothing is left to pay on a pickup order then (it has no shipping), and a payment of $0.00 can't be taken
+  if (pickup && subtotalCents > 0 && cents >= subtotalCents)
+    return {
+      cents: 0,
+      message:
+        "This code covers the whole order, and an order of $0.00 can't be placed online yet. " +
+        // another item leaves something to pay after an amount, never after 100%
+        (rule.kind === 'amount' ? 'Add another item, or contact us' : 'Please contact us') +
+        " and we'll set it up for you.",
+    };
   return { cents, message: null };
 }
 

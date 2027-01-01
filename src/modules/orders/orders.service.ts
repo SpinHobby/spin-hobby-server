@@ -47,6 +47,8 @@ export type CreatedOrder =
 const EXPIRED_MESSAGE = 'This checkout expired. Please check out again.';
 const SOLD_OUT_MESSAGE =
   'Sorry, an item in your order has just sold. You have not been charged. Please review your cart and check out again.';
+const NOTHING_TO_PAY_MESSAGE =
+  "An order of $0.00 can't be placed online yet. Please contact us and we'll set it up for you.";
 const CHECKING_MESSAGE =
   "An item in your order may have just sold, and we're still checking whether your earlier payment attempt went through. Please don't pay again yet. The check usually takes 5 to 10 minutes, but it can take longer: if it went through, we'll email your receipt; if it didn't, you haven't been charged and the order will be cancelled.";
 /** The same status as PaymentsService's "couldn't confirm your payment in time": the outcome of an earlier attempt is not known yet. */
@@ -276,6 +278,8 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         alreadyBought
       )
         return { changed: quote };
+      // no payment can be taken for nothing, so no such order is made (free shipping prices and a code for all the goods, say)
+      if (quote.totalCents <= 0) throw new AppError(NOTHING_TO_PAY_MESSAGE);
       await this.cancelPending(tx, mine, 'superseded', {});
       const settings = await this.store.settings(tx);
       // The tab keeps one token for all its checkouts: a token the server handed out before is kept for this order too, so a tab
