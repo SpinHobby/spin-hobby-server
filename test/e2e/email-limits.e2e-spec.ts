@@ -104,6 +104,65 @@ describe("Resend's plan limits", () => {
     expect(q.rows).toEqual([{ last_error: 'Resend 429' }]);
   });
 
+  const keyOf = (init: RequestInit | undefined) =>
+    (init?.headers as Record<string, string>)['Idempotency-Key'];
+  const queue = async () =>
+    (
+      await pglite.query<{ to_email: string; last_error: string | null }>(
+        'select to_email, last_error from public.email_queue order by id',
+      )
+    ).rows;
+
+  it.each([
+    ['answers with a server error', () => new Response('down', { status: 500 })],
+    [
+      'does not answer',
+      () => {
+        throw new Error('socket hang up');
+      },
+    ],
+  ])('keeps an order email when Resend %s, and sends it once later', async (_, fail) => {
+    const keys: string[] = [];
+    let down = true;
+    const mail = mockFetch({
+      'api.resend.com': (init) => {
+        keys.push(keyOf(init));
+        return down ? fail() : { id: 'e' };
+      },
+    });
+    try {
+      expect(await email.deliver('f@gmail.com', 'Your order', '<p>x</p>', 'order')).toBe('queued');
+      expect(await queue()).toEqual([
+        { to_email: 'f@gmail.com', last_error: expect.stringContaining('Resend') },
+      ]);
+      down = false;
+      expect(await email.drain()).toBe(1);
+      expect(await email.drain()).toBe(0);
+      expect(keys).toHaveLength(2);
+      expect(keys[0]).toBeTruthy();
+      expect(keys[1]).toBe(keys[0]);
+    } finally {
+      mail.restore();
+    }
+  });
+
+  it('keeps nothing when Resend refuses the email itself, for other kinds, or when the caller retries by itself', async () => {
+    let status = 422;
+    const mail = mockFetch({ 'api.resend.com': () => new Response('{}', { status }) });
+    try {
+      expect(await email.deliver('g@gmail.com', 'Your order', '<p>x</p>', 'order')).toBe('failed');
+      status = 500;
+      expect(await email.deliver('g@gmail.com', 'Your code', '<p>x</p>', 'code')).toBe('failed');
+      expect(await email.deliver('g@gmail.com', 'News', '<p>x</p>', 'news')).toBe('failed');
+      expect(
+        await email.deliver('g@gmail.com', 'Alert', '<p>x</p>', 'order', { queue: false }),
+      ).toBe('failed');
+      expect(await queue()).toEqual([]);
+    } finally {
+      mail.restore();
+    }
+  });
+
   it('tells a new customer their code is on its way later, and makes it last until it arrives', async () => {
     process.env.RESEND_DAILY_LIMIT = '5';
     await sentToday(5);

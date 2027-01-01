@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { AppError } from '../../common/errors.js';
 import { escapeHtml as escape } from '../../common/html.js';
@@ -190,7 +191,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     clearInterval(this.timer);
   }
 
-  /** Sends now, or queues it (near Resend's limit): true either way; false when it could not be sent or queued. */
+  /** Sends now, or queues it (near Resend's limit, or an order email while Resend is down): true either way; false when it could not be sent or queued. */
   async send(
     to: string,
     subject: string,
@@ -205,6 +206,8 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
    * limit; codes and order emails go until the limit itself). Queued emails go out later, most important first (`drain`).
    * With `queue: false` nothing is ever queued: where it would be, the answer is 'no-room' and the email is not kept (for an email
    * that must be checked again before it goes, such as the win-back email).
+   * An order email that may be queued also waits there when Resend is down (5xx) or gives no answer, so a receipt is not lost to a
+   * short outage. A sign-up code does not: the customer asks for a new one, and an old one arriving late would only confuse.
    * `idempotencyKey` names this one email to Resend, which for a day does not send a second email with the same key.
    */
   async deliver(
@@ -230,11 +233,22 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     }
     if (this.quota && (await this.quota.room(kind)) <= 0) {
       if (!queue) return 'no-room';
-      await this.quota.enqueue(to, subject, page, kind);
+      await this.quota.enqueue(to, subject, page, kind, undefined, options.idempotencyKey);
       this.logger.warn(`Resend limit reached: "${subject}" to ${masked(to)} waits in the queue.`);
       return 'queued';
     }
-    const status = await this.toResend(to, subject, page, options.idempotencyKey);
+    const keepOnOutage = queue && kind === 'order' && Boolean(this.quota);
+    // the first try and the ones from the queue share one key: an email whose answer was lost is not sent twice
+    const key = options.idempotencyKey ?? (keepOnOutage ? randomUUID() : undefined);
+    let status: number;
+    let problem = '';
+    try {
+      status = await this.toResend(to, subject, page, key);
+    } catch (e) {
+      if (!keepOnOutage) throw e;
+      status = 0; // no answer (a timeout or the network)
+      problem = `No answer from Resend: ${e instanceof Error ? e.message : String(e)}`;
+    }
     if (status === 200) {
       await this.quota?.count();
       return 'sent';
@@ -242,7 +256,14 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     // 429: Resend's own limit (rate or quota): keep it for later instead of losing it
     if (status === 429 && this.quota) {
       if (!queue) return 'no-room';
-      await this.quota.enqueue(to, subject, page, kind, 'Resend 429');
+      await this.quota.enqueue(to, subject, page, kind, 'Resend 429', key);
+      return 'queued';
+    }
+    if (keepOnOutage && (status === 0 || status >= 500)) {
+      await this.quota!.enqueue(to, subject, page, kind, problem || `Resend ${status}`, key);
+      this.logger.warn(
+        `Resend is not answering: "${subject}" to ${masked(to)} waits in the queue.`,
+      );
       return 'queued';
     }
     return 'failed';
@@ -293,7 +314,8 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     let sent = 0;
     for (const e of batch) {
       if ((await quota.room(e.kind)) <= 0) continue;
-      const status = await this.toResend(e.to_email, e.subject, e.html).catch(() => 0);
+      const key = e.idempotency_key ?? `email-queue-${e.id}`;
+      const status = await this.toResend(e.to_email, e.subject, e.html, key).catch(() => 0);
       if (status === 200) {
         await quota.count();
         await quota.markSent(e.id);

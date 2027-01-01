@@ -19,6 +19,8 @@ export interface QueuedEmail {
   subject: string;
   html: string;
   kind: EmailKind;
+  /** The key its first try was sent with, if it was tried. */
+  idempotency_key: string | null;
 }
 
 /** Counts real emails sent (per UTC day) and keeps the ones that would go over Resend's limits until they reset. */
@@ -66,18 +68,33 @@ export class EmailQuotaService {
     );
   }
 
-  async enqueue(to: string, subject: string, html: string, kind: EmailKind, error?: string) {
+  async enqueue(
+    to: string,
+    subject: string,
+    html: string,
+    kind: EmailKind,
+    error?: string,
+    idempotencyKey?: string,
+  ) {
     await this.db.exec(
-      `insert into public.email_queue (to_email, subject, html, kind, priority, last_error)
-       values ($1, $2, $3, $4, $5, $6)`,
-      [to, subject, html, kind, PRIORITY[kind], error ?? null],
+      `insert into public.email_queue (to_email, subject, html, kind, priority, last_error, idempotency_key)
+       values ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        to,
+        subject,
+        html,
+        kind,
+        PRIORITY[kind],
+        error?.slice(0, 300) ?? null,
+        idempotencyKey ?? null,
+      ],
     );
   }
 
   /** Waiting emails, most important and oldest first. */
   waiting(limit: number) {
     return this.db.many<QueuedEmail>(
-      `select id, to_email, subject, html, kind from public.email_queue
+      `select id, to_email, subject, html, kind, idempotency_key from public.email_queue
         where sent_at is null order by priority, created_at limit $1`,
       [limit],
     );
