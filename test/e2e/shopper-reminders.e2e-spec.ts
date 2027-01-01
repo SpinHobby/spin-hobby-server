@@ -584,6 +584,50 @@ describe('weekly digest of every new pre-order', () => {
       }
     });
 
+    it('keeps the week and stops the round when Resend is down (5xx), then sends each digest once', async () => {
+      await due('first@example.com', 'second@example.com');
+      const keys: string[] = [];
+      let down = true;
+      const mail = mockFetch({
+        'api.resend.com': (init) => {
+          keys.push((init?.headers as Record<string, string>)['Idempotency-Key']);
+          return down ? new Response('down', { status: 503 }) : { id: 'mail' };
+        },
+      });
+      try {
+        expect((await scheduler.run()).digests).toBe(0);
+        expect(digests(mail)).toEqual(['first@example.com']);
+        expect(await lastSent()).toEqual([false, false]);
+        expect(await queued()).toBe(0);
+        down = false;
+        expect((await scheduler.run()).digests).toBe(2);
+        expect((await scheduler.run()).digests).toBe(0);
+        expect(digests(mail).slice(1)).toEqual(['first@example.com', 'second@example.com']);
+        // the second try is the same email to Resend, in case the first was taken after all
+        expect(keys[0]).toBeTruthy();
+        expect(keys[1]).toBe(keys[0]);
+        expect(keys[2]).not.toBe(keys[0]);
+      } finally {
+        mail.restore();
+      }
+    });
+
+    it('goes on to the next follower when Resend refuses one address', async () => {
+      await due('refused@example.com', 'next@example.com');
+      const mail = mockFetch({
+        'api.resend.com': (init) =>
+          String(init?.body).includes('refused@')
+            ? new Response('{}', { status: 422 })
+            : { id: 'mail' },
+      });
+      try {
+        expect((await scheduler.run()).digests).toBe(1);
+        expect(await lastSent()).toEqual([true, true]);
+      } finally {
+        mail.restore();
+      }
+    });
+
     it('keeps the week when Resend says wait (429), and never repeats one whose answer was lost', async () => {
       await due('answer@example.com');
       let answer: () => unknown = () => new Response('{}', { status: 429 });

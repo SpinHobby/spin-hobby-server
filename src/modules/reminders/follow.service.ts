@@ -154,8 +154,8 @@ export class FollowService {
   /**
    * The weekly digest: each "every new pre-order" follower whose last digest (or sign-up) is a week old gets the pre-orders announced
    * since then that are still open, in one email, longest waiting first. Nothing new: nothing sent, and they're checked again next
-   * time. Never queues: when Resend's limit for news is near, or Resend says wait, the round stops and everyone left is picked up in a
-   * later one. Returns how many emails went out.
+   * time. Never queues: when Resend's limit for news is near, or Resend says wait or is down (5xx), the round stops and everyone left
+   * is picked up in a later one. Returns how many emails went out.
    */
   async digestDue(now = new Date()) {
     if (!this.email.configured) return 0;
@@ -210,7 +210,12 @@ export class FollowService {
           subject.slice(0, 150),
           this.email.preorderNewsHtml(products, [{ ...f, kind: 'all' }]),
           'news',
-          { queue: false },
+          {
+            queue: false,
+            waitOnOutage: true,
+            // the same key for the same week: a second try after an outage never arrives twice
+            idempotencyKey: `digest-${f.id}-${new Date(f.since).getTime()}`,
+          },
         )
         .catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
       if (result === 'sent') {

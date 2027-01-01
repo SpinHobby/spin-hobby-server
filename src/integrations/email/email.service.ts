@@ -204,6 +204,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
    * that must be checked again before it goes, such as the win-back email).
    * An order email that may be queued also waits there when Resend is down (5xx) or gives no answer, so a receipt is not lost to a
    * short outage. A sign-up code does not: the customer asks for a new one, and an old one arriving late would only confuse.
+   * With `waitOnOutage` (and `queue: false`) a 5xx answers 'no-room' too, for a caller that tries again in a later round.
    * `idempotencyKey` names this one email to Resend, which for a day does not send a second email with the same key.
    */
   async deliver(
@@ -211,7 +212,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     subject: string,
     html: string,
     kind: EmailKind,
-    options: { queue?: boolean; idempotencyKey?: string } = {},
+    options: { queue?: boolean; waitOnOutage?: boolean; idempotencyKey?: string } = {},
   ): Promise<'sent' | 'queued' | 'failed' | 'no-room'> {
     const queue = options.queue ?? true;
     const transport = mailTransport();
@@ -262,6 +263,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       );
       return 'queued';
     }
+    if (!queue && options.waitOnOutage && status >= 500) return 'no-room';
     return 'failed';
   }
 
