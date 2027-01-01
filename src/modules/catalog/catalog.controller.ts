@@ -32,6 +32,12 @@ export class CatalogController {
     return this.catalog.suggest(q);
   }
 
+  /** The conventions staff confirmed, past and coming, in date order, for the website's Events page. */
+  @Get('events')
+  async events() {
+    return { success: true, events: await this.catalog.publicEvents() };
+  }
+
   @Get('products/facets')
   facets() {
     return this.catalog.facets();
