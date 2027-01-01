@@ -12,7 +12,7 @@ import {
 import { FREE_SHIPPING_CODE, withFreeShippingCode } from '../../discounts/free-shipping-code.js';
 import { EVENTS_AS_JSON, ITEMS_AS_JSON } from '../../orders/order-history.service.js';
 import { AdminLog } from '../admin-log.service.js';
-import type { AdminOrdersQuery, ShipOrderDto } from './dto/orders.dto.js';
+import type { AdminOrdersQuery, CorrectTrackingDto, ShipOrderDto } from './dto/orders.dto.js';
 import { REFUND_TOTALS_AS_JSON, STAGE_FACTS_AS_JSON } from './order-refunds.service.js';
 import { REFUNDING_MESSAGE, refundingRest, withStage } from './order-stage.js';
 import { lockStock } from '../../orders/lock-stock.js';
@@ -72,6 +72,8 @@ const TAKE_OWN_PREORDERS = `update public.inventory_snapshots s
     set quantity = greatest(s.quantity - sent.qty, 0)
    from (${OWN_PREORDERS}) sent
   where s.square_variation_id = sent.variation_id and s.quantity is not null`;
+
+const shippedSubject = (orderId: number) => `Your Spin Hobby order #${orderId} has shipped`;
 
 /** How far back the "new" badge looks past its last read, for a payment that commits just after it (see newPaid). */
 const PAYMENT_GRACE = '30 seconds';
@@ -262,14 +264,97 @@ export class AdminOrdersService {
       );
       return current;
     });
+    return this.emailTracking(
+      order.billing_email,
+      orderId,
+      shippedSubject(orderId),
+      dto.carrier,
+      dto.trackingNumber,
+    );
+  }
+
+  /**
+   * Corrects the carrier and tracking number of an order already marked shipped. Nothing else moves: not when it shipped, its rewards
+   * or its review request. With the same values again nothing is written, and only the email is sent (one that never went out, say).
+   */
+  async correctTracking(adminId: string, orderId: number, dto: CorrectTrackingDto) {
+    const saved = await this.db.transaction(async (tx) => {
+      const current = await this.db.one<
+        Pick<OrderRow, 'status' | 'billing_email' | 'tracking_number' | 'carrier'> &
+          OrderDeliveryColumns
+      >(
+        `select o.status, o.billing_email, o.tracking_number, o.carrier, o.delivery_method
+           from public.orders o where o.id = $1 for update`,
+        [orderId],
+        tx,
+      );
+      if (!current) throw notFound('Order');
+      if (isPickup(current))
+        throw new AppError('This order is picked up in Calgary, so it has no tracking to correct.');
+      if (current.status !== 'shipped')
+        throw new AppError('Only the tracking of a shipped order can be corrected.');
+      const trackingNumber = dto.trackingNumber;
+      const carrier = dto.carrier === undefined ? current.carrier : dto.carrier;
+      const changed = trackingNumber !== current.tracking_number || carrier !== current.carrier;
+      if (changed) {
+        await this.db.exec(
+          'update public.orders set tracking_number = $2, carrier = $3 where id = $1',
+          [orderId, trackingNumber, carrier],
+          tx,
+        );
+        const change = {
+          from: { tracking_number: current.tracking_number, carrier: current.carrier },
+          to: { tracking_number: trackingNumber, carrier },
+        };
+        await this.db.exec(
+          "insert into public.order_events (order_id, actor_id, event_type, data) values ($1, $2, 'tracking_corrected', $3)",
+          [orderId, adminId, JSON.stringify(change)],
+          tx,
+        );
+        await this.log.write(adminId, 'order.tracking_corrected', String(orderId), change, tx);
+      }
+      // now or in an earlier save whose email never went out: either way the buyer is told of an update
+      const numberCorrected = await this.db.one(
+        `select 1 from public.order_events
+          where order_id = $1 and event_type = 'tracking_corrected'
+            and data->'from'->>'tracking_number' is distinct from data->'to'->>'tracking_number'
+          limit 1`,
+        [orderId],
+        tx,
+      );
+      return {
+        email: current.billing_email,
+        trackingNumber,
+        carrier,
+        changed,
+        numberCorrected: !!numberCorrected,
+      };
+    });
+    const customerEmailed =
+      dto.emailCustomer === true &&
+      (await this.emailTracking(
+        saved.email,
+        orderId,
+        saved.numberCorrected
+          ? `Updated tracking for your Spin Hobby order #${orderId}`
+          : shippedSubject(orderId),
+        saved.carrier,
+        saved.trackingNumber,
+      ));
+    return { changed: saved.changed, customerEmailed };
+  }
+
+  /** Emails the buyer their tracking, best-effort: a mail problem is logged and answers false. */
+  private async emailTracking(
+    to: string,
+    orderId: number,
+    subject: string,
+    carrier: string | null,
+    trackingNumber: string,
+  ) {
     if (!this.email.configured) return false;
     return this.email
-      .send(
-        order.billing_email,
-        `Your Spin Hobby order #${orderId} has shipped`,
-        this.email.shippedHtml(orderId, dto.carrier, dto.trackingNumber),
-        'order',
-      )
+      .send(to, subject, this.email.shippedHtml(orderId, carrier, trackingNumber), 'order')
       .catch((e) => {
         this.logger.warn(`Shipping email for #${orderId} failed: ${e}`);
         return false;

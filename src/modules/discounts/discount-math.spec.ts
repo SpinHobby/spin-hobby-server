@@ -87,6 +87,38 @@ describe('applyDiscount', () => {
     });
   });
 
+  describe('for a code worth the whole of a pickup order', () => {
+    const message = (next: string) =>
+      `This code covers the whole order, and an order of $0.00 can't be placed online yet. ${next} and we'll set it up for you.`;
+    const off = (value: number) => rule({ kind: 'amount', value });
+
+    it.each([
+      ['an amount above the goods', off(5000), 'Add another item, or contact us'],
+      ['an amount equal to the goods', off(4000), 'Add another item, or contact us'],
+      ['100%', rule({ value: 100 }), 'Please contact us'],
+    ])('refuses %s, and still takes it when the order is shipped', (_what, r, next) => {
+      expect(applyDiscount(r, 4000, { pickup: true, now: NOW })).toEqual({
+        cents: 0,
+        message: message(next),
+      });
+      expect(applyDiscount(r, 4000, { now: NOW })).toEqual({ cents: 4000, message: null });
+    });
+
+    it('takes a code that leaves a cent to pay', () => {
+      expect(applyDiscount(off(3999), 4000, { pickup: true, now: NOW })).toEqual({
+        cents: 3999,
+        message: null,
+      });
+    });
+
+    it('says nothing of it for an empty cart', () => {
+      expect(applyDiscount(off(500), 0, { pickup: true, now: NOW })).toEqual({
+        cents: 0,
+        message: null,
+      });
+    });
+  });
+
   it('reads codes however they are typed', () => {
     expect(normalizeCode('  spring 10 ')).toBe('SPRING10');
   });
