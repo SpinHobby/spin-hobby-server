@@ -482,6 +482,56 @@ describe('items of a product that was moved to Square since the order', () => {
     }
   });
 
+  it('go first to a paid order that was short of one, and to Square only once that order is refunded too', async () => {
+    const figure = await handEntered(3);
+    const sold = await buy([figure.variation], 'paypal');
+    const late = await buy([figure.variation], 'paypal');
+    const short = await buy([figure.variation], 'paypal');
+    // the shop had none left when this payment was recorded
+    await pglite.query(
+      "insert into public.order_events (order_id, event_type, data) values ($1, 'check_stock', $2)",
+      [
+        short.id,
+        JSON.stringify({
+          source: 'paid',
+          items: [{ variation_id: figure.variation, quantity: 1, in_stock: 0 }],
+        }),
+      ],
+    );
+    await moveToSquare(figure);
+    const { rows } = await pglite.query(
+      'select 1 from public.catalog_products where square_item_id = $1',
+      [figure.id],
+    );
+    expect(rows).toEqual([]);
+    await pglite.query(
+      `update public.orders o
+          set provider_metadata = provider_metadata || jsonb_build_object('payment_recorded_at', m.moved_at + interval '1 minute')
+         from public.moved_products m where o.id = $1 and m.old_item_id = $2`,
+      [late.id, figure.id],
+    );
+    const fake = providers();
+    try {
+      // nothing was taken off for a payment recorded after the move, so it has no unit to give
+      expect((await cancel(late.id).expect(200)).body).not.toHaveProperty('unitsWent');
+      expect((await cancel(sold.id).expect(200)).body).toMatchObject({
+        restocked: true,
+        unitsWent: { toOrders: [{ orderId: short.id, quantity: 1 }], onSale: 0 },
+      });
+      expect(adjustments(fake)).toEqual([]);
+      expect((await cancel(short.id).expect(200)).body).toMatchObject({ restocked: true });
+      expect(adjustments(fake)).toEqual([
+        {
+          key: `spin-hobby-restock-${short.id}-${figure.moved}`,
+          variation: figure.moved,
+          quantity: '1',
+        },
+      ]);
+    } finally {
+      fake.restore();
+    }
+  });
+
   it('are never said to be back when nobody knows where the product went', async () => {
     await setStock(SQR, 1);
     const figure = await handEntered(1);

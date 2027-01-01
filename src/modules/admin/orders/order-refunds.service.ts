@@ -15,7 +15,14 @@ import { isManualId, MANUAL_ID_PREFIX } from '../../catalog/manual-id.js';
 import { OrderAlertsService } from '../../orders/order-alerts.service.js';
 import { OrdersService } from '../../orders/orders.service.js';
 import { AWAITING_DECISION } from '../../orders/paid-after-cancel.js';
-import { LOCK_STOCK_OF, MOVE_TO_WAITING, MOVED_FROM, UNITS_OF } from '../../orders/short-stock.js';
+import {
+  LOCK_MOVED_OF,
+  LOCK_STOCK_OF,
+  MOVE_TO_WAITING,
+  MOVED_FROM,
+  TAKEN_BEFORE_MOVE,
+  UNITS_OF,
+} from '../../orders/short-stock.js';
 import { STUCK_AFTER_MINUTES } from '../../orders/unsure-charge.js';
 import { formatShopTime } from '../../../common/shop-time.js';
 import type { ExternalJson } from '../../../common/external-json.js';
@@ -89,8 +96,7 @@ const GONE_UNITS = `select min(it.name) as name, m.square_variation_id as moved_
       where it.order_id = $1 and not it.is_preorder and starts_with(it.square_item_id, '${MANUAL_ID_PREFIX}')
         and case when m.old_item_id is null
                  then not exists (select 1 from public.catalog_products p where p.square_item_id = it.square_item_id)
-                 else m.stock_tracked and m.moved_at <= o.shop_restocked_at
-                      and coalesce((o.provider_metadata ->> 'payment_recorded_at')::timestamptz, o.paid_at, o.created_at) < m.moved_at
+                 else ${TAKEN_BEFORE_MOVE} and m.moved_at <= o.shop_restocked_at
             end
       group by it.square_variation_id, m.square_variation_id
      having ${UNITS_OF('$1')} > 0
@@ -746,6 +752,7 @@ export class OrderRefundsService {
       if (!at) {
         // with the stock locked, so a product moving to Square right now is clearly moved before or after this (GONE_UNITS)
         await this.db.exec(LOCK_STOCK_OF, [order.id], tx);
+        await this.db.exec(LOCK_MOVED_OF, [order.id], tx);
         at = (await this.db.one<{ at: string }>(
           `update public.orders set shop_restocked_at = clock_timestamp() where id = $1 returning ${ISO('shop_restocked_at')} as at`,
           [order.id],
