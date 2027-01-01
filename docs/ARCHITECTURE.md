@@ -358,6 +358,14 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
 
 ### Discount and points codes
 
+- **Kinds** (`discount_codes.kind`): `percent` and `amount` take money off the goods. `shipping` ("Free shipping") takes nothing off
+  them: the order's cheapest shipping option is free and dearer ones cost only the difference, exactly as when the goods reach the
+  free-shipping amount (`shippingOptions`), and tax is on the goods plus the shipping really charged. Such a code has no value of
+  its own: the server stores 1. Minimum order, dates, use limit, once per customer and on/off work as for the other kinds.
+- An order with a free-shipping code keeps it in `discount_code` with `discount_cents` 0, so **never read "a code was used" from
+  `discount_cents`**. Order answers and receipts that show the code ask for `free_shipping_code` (`free-shipping-code.ts`; sent
+  only when true) and show "Free shipping" beside the code; a quote says it as `discount.freeShipping`.
+- On a **pickup** order a free-shipping code is refused with a plain message (pickup is already free), so it is not used up for nothing.
 - A code's `uses` never passes `max_uses`. **Creating a checkout** with a code takes a per-code lock (after the stock
   locks) and counts open checkouts that carry the code, inside their hold, toward its limit. A shopper whose code is
   taken that way gets `CART_CHANGED` with the quote saying "That code has been used up." and sees the new price before
