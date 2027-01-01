@@ -42,22 +42,10 @@ export class AdminProductsService {
           : filter === 'pre'
             ? 'pre'
             : query.status;
-    const page = await this.catalog.productPage({ ...query, status });
+    const page = await this.catalog.productPage({ ...query, status }, false, filter === 'featured');
     let items: PublicProduct[] = page.items;
-    let total = page.total;
-    if (filter === 'featured') {
-      const featured = new Set(
-        (
-          await this.db.many<Pick<ProductMetadataRow, 'square_item_id'>>(
-            'select square_item_id from public.product_metadata where is_featured',
-          )
-        ).map((r) => r.square_item_id),
-      );
-      items = items.filter((i) => featured.has(i.id));
-      total = items.length;
-    }
     if (items.length) items = await this.withAdminFields(items);
-    return { ...page, items, total };
+    return { ...page, items };
   }
 
   private async withAdminFields(items: PublicProduct[]) {

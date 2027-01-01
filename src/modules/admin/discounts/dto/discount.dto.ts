@@ -44,8 +44,14 @@ export class CreateDiscountDto {
   })
   value?: number;
 
-  /** The goods must come to at least this (cents) for the code to work. */
-  @Rule((v) => (v == null || v === '' ? 0 : Math.max(0, Math.round(Number(v)) || 0)))
+  /** The goods must come to at least this (a whole number of cents, 0 or left out: no minimum) for the code to work. */
+  @Rule((v) => {
+    if (v == null || v === '') return 0;
+    const n = typeof v === 'number' || typeof v === 'string' ? Number(v) : NaN;
+    if (!Number.isInteger(n) || n < 0 || n > 10_000_000)
+      throw new AppError('minSubtotalCents must be a whole number of 0 or more.');
+    return n;
+  })
   minSubtotalCents = 0;
 
   @Rule(date('startsAt'))

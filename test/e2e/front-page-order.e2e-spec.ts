@@ -1,10 +1,11 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { SquareCatalogClient } from '../../src/integrations/square/square-catalog.client.js';
+import { seedProduct } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
 
 const shop = await startShop();
 afterAll(shop.close);
-const { http, staff, shopper } = shop;
+const { http, pglite, staff, shopper } = shop;
 const as = { Authorization: staff.auth };
 const square = shop.app.get(SquareCatalogClient);
 
@@ -55,6 +56,33 @@ describe('front page order', () => {
     expect(await rankOf('CHB1')).toBe(2); // the ranks follow what shoppers really see
     await http.put('/admin/products/PRZ1/visibility').set(as).send({ visible: true }).expect(200);
     hide.mockRestore();
+  });
+
+  it('lists every featured product in the admin, in home page order, however old it is', async () => {
+    for (let i = 0; i < 65; i++)
+      await seedProduct(pglite, {
+        id: `NEWER${i}`,
+        name: `Newer item ${i}`,
+        category: 'Goods',
+        priceCents: 1000,
+        stock: 1,
+      });
+    await pglite.query(
+      "update public.catalog_products set created_at = now() - interval '1 year' where square_item_id not like 'NEWER%'",
+    );
+    const listed = async (query: string) =>
+      (await http.get(`/admin/products?filter=featured&${query}`).set(as).expect(200)).body;
+    const all = await listed('limit=60');
+    expect(all.items.map((i: { id: string }) => i.id)).toEqual(['BDG1', 'PRZ1', 'CHB1', 'FIG1']);
+    expect(all.total).toBe(4);
+    const second = await listed('limit=2&cursor=2');
+    expect(second.items.map((i: { id: string }) => i.id)).toEqual(['CHB1', 'FIG1']);
+    expect(second.total).toBe(4);
+
+    // the shop's own list takes no such filter
+    const shopList = (await http.get('/products?limit=60&filter=featured').expect(200)).body;
+    expect(shopList.total).toBeGreaterThan(65);
+    expect(shopList.items[0].id).toMatch(/^NEWER/);
   });
 
   it('checks who is asking and what was asked', async () => {
