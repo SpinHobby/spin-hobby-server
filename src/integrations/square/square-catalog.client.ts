@@ -840,9 +840,10 @@ export class SquareCatalogClient {
     return updatedItem;
   }
 
-  // Current tracked counts for the given item VARIATION ids at this location.
-  // A variation missing from the returned map is untracked in Square - treat
-  // that as unlimited stock, not zero.
+  // Current IN_STOCK counts for the given item VARIATION ids at this location.
+  // Square keeps one count per state (damaged, sold, reserved ...), so only the
+  // in-stock one is asked for and read. A variation missing from the returned
+  // map has no in-stock count: untracked in Square, or never counted in.
   async getInventoryCounts(variationIds: string[]): Promise<Record<string, number>> {
     if (variationIds.length === 0) return {};
 
@@ -850,10 +851,12 @@ export class SquareCatalogClient {
     const page = await this.client.inventory.batchGetCounts({
       catalogObjectIds: variationIds,
       locationIds: locationId ? [locationId] : undefined,
+      states: ['IN_STOCK'],
     });
 
     const counts: Record<string, number> = {};
     for await (const count of page) {
+      if (count.state && count.state !== 'IN_STOCK') continue;
       if (count.catalogObjectId && count.quantity != null) {
         counts[count.catalogObjectId] = Number(count.quantity);
       }
