@@ -256,6 +256,39 @@ describe('storefront catalog', () => {
     expect(home.promos).toEqual({ closingSoon: 1, maxDiscountPct: 19 }); // FIG1 closes in 20 days; CHB1 $64 vs $79
   });
 
+  it("counts only what can be bought now in the home page's biggest reduction", async () => {
+    const maxOff = async () =>
+      (await http.get('/homepage').expect(200)).body.promos.maxDiscountPct as number;
+    const price = async (item: string, cents: number, compareAt: number | null) => {
+      await pglite.query(
+        'update public.catalog_variations set price_cents = $2 where square_item_id = $1',
+        [item, cents],
+      );
+      await pglite.query(
+        'update public.product_metadata set compare_at_cents = $2 where square_item_id = $1',
+        [item, compareAt],
+      );
+    };
+    const PRICES: [string, number][] = (
+      await pglite.query<{ item: string; cents: number }>(
+        "select square_item_id as item, price_cents as cents from public.catalog_variations where square_item_id in ('BDG1', 'PRZ1', 'FIG1', 'CHB1')",
+      )
+    ).rows.map((r) => [r.item, r.cents]);
+    try {
+      await price('BDG1', 1500, 3000); // sold out, half price
+      expect(await maxOff()).toBe(19);
+      await price('PRZ1', 0, 3900); // in stock, no online price
+      expect(await maxOff()).toBe(19);
+      await price('CHB1', 6400, null);
+      expect(await maxOff()).toBe(0);
+      await price('FIG1', 17175, 22900); // a pre-order can be bought
+      expect(await maxOff()).toBe(25);
+    } finally {
+      for (const [item, cents] of PRICES) await price(item, cents, item === 'CHB1' ? 7900 : null);
+    }
+    expect(await maxOff()).toBe(19);
+  });
+
   it('writes a free shipping amount of a thousand dollars or more with a comma', async () => {
     const setTo = (cents: number) =>
       pglite.query('update public.store_settings set free_shipping_threshold_cents = $1', [cents]);
