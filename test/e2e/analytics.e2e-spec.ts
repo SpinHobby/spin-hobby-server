@@ -1,10 +1,13 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { shopDayOf } from '../../src/common/shop-time.js';
 import { HOME_CLICK_EVENTS } from '../../src/modules/analytics/analytics.service.js';
+import { CspReportsService } from '../../src/modules/analytics/csp-reports.service.js';
+import { createApp, createDatabase } from '../support/harness.js';
 import { placeSampleOrders, startShop } from '../support/shop.js';
 
 const shop = await startShop();
 afterAll(shop.close);
-const { http, pglite, staff, shopper } = shop;
+const { http, pglite, owner, staff, shopper } = shop;
 await placeSampleOrders(shop); // two paid orders today
 
 const send = (events: unknown) => http.post('/analytics/events').send({ events });
@@ -257,4 +260,157 @@ describe('site analytics', () => {
       .expect(204);
     await http.post('/csp-reports').send({ message: 'not a report' }).expect(400);
   });
+});
+
+describe('the security policy reports, for the owner', () => {
+  const csp = shop.app.get(CspReportsService);
+  const report = async (days = 7) =>
+    (await http.get(`/admin/ops/csp?days=${days}`).set('Authorization', owner.auth).expect(200))
+      .body;
+  const violation = (n: number, page = '/checkout') => ({
+    directive: 'img-src',
+    blocked: `https://x${n}.example/a.png`,
+    page,
+    source: null,
+    reportOnly: true,
+  });
+  const stored = async (where = 'true') =>
+    (
+      await pglite.query<{ rows: number; reports: number }>(
+        `select count(*)::int as rows, coalesce(sum(count), 0)::int as reports from public.csp_reports_daily where ${where}`,
+      )
+    ).rows[0];
+
+  it('is counted from both shapes of report, and only the owner reads it', async () => {
+    await csp.flush(); // the two reports of the test above
+    const body = await report();
+    expect(body).toMatchObject({
+      success: true,
+      days: 7,
+      countingFrom: shopDayOf(Date.now()),
+      verdict: { kind: 'look', clean: false },
+      unlisted: 0,
+      visitDays: [shopDayOf(Date.now())],
+      paidOrders: { square: 1, paypal: 1 },
+    });
+    expect(body.groups.map((g: { blocked: string }) => g.blocked).sort()).toEqual([
+      'https://evil.example/x.js',
+      'https://x.example/a.png',
+    ]);
+    expect(body.groups[0]).toEqual({
+      directive: expect.any(String),
+      blocked: expect.any(String),
+      page: expect.any(String),
+      source: '',
+      reportOnly: true,
+      count: 1,
+      firstSeen: expect.any(String),
+      lastSeen: expect.any(String),
+      known: false,
+      other: false,
+    });
+    await http.get('/admin/ops/csp').set('Authorization', staff.auth).expect(403);
+    await http.get('/admin/ops/csp').set('Authorization', shopper.auth).expect(403);
+    await http.get('/admin/ops/csp').expect(401);
+    await http.get('/admin/ops/csp?days=61').set('Authorization', owner.auth).expect(400);
+  });
+
+  it('adds to the same row when the same thing is reported again', async () => {
+    csp.record([violation(1), violation(1)]);
+    await csp.flush();
+    csp.record([violation(1)]);
+    await csp.flush();
+    expect(await stored("blocked = 'https://x1.example/a.png'")).toEqual({ rows: 1, reports: 3 });
+  });
+
+  it('keeps the counts when the database refuses, and the request still succeeds', async () => {
+    const before = await stored();
+    await pglite.exec('alter table public.csp_reports_daily rename to csp_away');
+    try {
+      await http
+        .post('/csp-reports')
+        .send({
+          'csp-report': {
+            'document-uri': 'https://spinhobby.com/support',
+            'violated-directive': 'img-src',
+            // half a character: PostgreSQL has no way to store it
+            'blocked-uri': 'late\ud800',
+          },
+        })
+        .expect(204);
+      await csp.flush();
+    } finally {
+      await pglite.exec('alter table public.csp_away rename to csp_reports_daily');
+    }
+    await csp.flush();
+    expect((await stored()).reports).toBe(before.reports + 1);
+  });
+
+  it('cannot be flooded: 300 different rows a day and one for the rest', async () => {
+    const before = await stored();
+    for (let n = 0; n < 10_000; n++) {
+      csp.record([violation(1000 + n)]);
+      if (n % 2500 === 0) await csp.flush(); // more than one write: the limit is the table's, not only the memory's
+    }
+    await csp.flush();
+    expect(await stored()).toEqual({ rows: 301, reports: before.reports + 10_000 });
+    const body = await report();
+    expect(body.groups).toHaveLength(200);
+    expect(body.unlisted).toBe(101);
+    expect(body.verdict).toMatchObject({
+      kind: 'look',
+      reason: expect.stringContaining('more kinds of report than can be listed'),
+    });
+  }, 60_000);
+
+  it('deletes rows older than 60 days', async () => {
+    await pglite.query(
+      `insert into public.csp_reports_daily (day, directive, blocked, page, report_only, count, first_seen, last_seen)
+       select day, 'img-src', 'https://old.example/', '/', true, 1, now(), now()
+         from unnest(array[$1::date - 60, $1::date - 61]) as day`,
+      [shopDayOf(Date.now())],
+    );
+    csp.record([violation(1)]);
+    await csp.flush();
+    expect((await stored("blocked = 'https://old.example/'")).rows).toBe(1);
+  });
+
+  it('calls a quiet, visited week clean', async () => {
+    await pglite.exec(`delete from public.csp_reports_daily;
+      update public.csp_reports_counting set since = now() - interval '9 days';`);
+    expect((await report()).verdict).toMatchObject({ kind: 'nothing', clean: false }); // visits on one day only
+    await pglite.query(
+      `insert into public.analytics_daily (day, event, product_id, count)
+       select $1::date - n, 'visit', '', 1 from generate_series(1, 6) as n`,
+      [shopDayOf(Date.now())],
+    );
+    expect((await report()).verdict).toEqual({
+      kind: 'nothing',
+      reason: 'Clean: nothing was reported in the last 7 days.',
+      clean: true,
+    });
+  });
+
+  it('writes what it has counted before the database closes on shutdown', async () => {
+    const db = await createDatabase();
+    let closed = false;
+    const late = vi.fn();
+    const app = await createApp({
+      ...db.driver,
+      transaction: (fn) => {
+        if (closed) late();
+        return db.driver.transaction(fn);
+      },
+      close: async () => {
+        closed = true;
+      },
+    });
+    app.get(CspReportsService).record([violation(1)]);
+    await app.close();
+    expect(closed).toBe(true);
+    expect(late).not.toHaveBeenCalled();
+    const { rows } = await db.pglite.query('select count from public.csp_reports_daily');
+    expect(rows).toEqual([{ count: 1 }]);
+    await db.pglite.close();
+  }, 60_000);
 });

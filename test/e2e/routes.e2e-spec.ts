@@ -130,6 +130,7 @@ const EXPECTED: string[] = [
   'GET /admin/listing-jobs/workers [staff]',
   'GET /admin/mailing-list [owner]',
   'GET /admin/mailing-list/export [owner]',
+  'GET /admin/ops/csp [owner]',
   'GET /admin/orders [staff]',
   'GET /admin/orders/:id [staff]',
   'GET /admin/orders/:id/packing-slip [staff]',
