@@ -341,7 +341,7 @@ const EXPECTED: string[] = [
   'POST /admin/series [staff]',
   'POST /admin/square/sync [owner]',
   'POST /admin/uploads [staff]',
-  'POST /alerts [public]',
+  'POST /alerts [public] limit 20/60s',
   'POST /analytics/events [public] limit 60/60s',
   'POST /arrival-follows [public] limit 20/60s',
   'POST /arrival-follows/stop [public] limit 20/60s',
