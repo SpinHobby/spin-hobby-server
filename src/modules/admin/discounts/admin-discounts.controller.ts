@@ -22,13 +22,15 @@ export class AdminDiscountsController {
     return { success: true, codes: await this.discounts.list() };
   }
 
+  /** Make a code: a percentage or an amount off the goods, or free shipping. */
   @Post()
   @HttpCode(200)
   async create(@CurrentUser() admin: AppUser, @Body() dto: CreateDiscountDto) {
     const code = await this.discounts.create(admin.id, dto);
     await this.log.write(admin.id, 'discount.created', code!.code, {
       kind: code!.kind,
-      value: code!.value,
+      // a free-shipping code has no value of its own
+      ...(code!.kind === 'shipping' ? {} : { value: code!.value }),
     });
     return { success: true, code };
   }

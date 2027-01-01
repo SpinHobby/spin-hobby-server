@@ -56,6 +56,37 @@ describe('applyDiscount', () => {
     expect(message(once({ ends_at: '2026-10-29T11:59:59Z' }), true)).toBe('That code has expired.');
   });
 
+  describe('for a free-shipping code', () => {
+    const free = (over: Partial<DiscountRule> = {}) =>
+      rule({ code: 'SHIPFREE', kind: 'shipping', value: 1, ...over });
+
+    it('takes nothing off the goods', () => {
+      expect(applyDiscount(free(), 4000, { now: NOW })).toEqual({ cents: 0, message: null });
+    });
+
+    it('is refused on a pickup order, which the other kinds are not', () => {
+      expect(applyDiscount(free(), 4000, { pickup: true, now: NOW })).toEqual({
+        cents: 0,
+        message: 'That code is for free shipping, and pickup is already free.',
+      });
+      expect(applyDiscount(rule(), 4000, { pickup: true, now: NOW })).toEqual({
+        cents: 400,
+        message: null,
+      });
+    });
+
+    it.each([
+      [free({ active: false }), false, "That code isn't valid."],
+      [free({ starts_at: '2026-11-01T00:00:00Z' }), false, "That code isn't active yet."],
+      [free({ ends_at: '2026-10-29T11:59:59Z' }), false, 'That code has expired.'],
+      [free({ max_uses: 3, uses: 3 }), false, 'That code has been used up.'],
+      [free({ once_per_customer: true }), true, "You've already used this code."],
+      [free({ min_subtotal_cents: 5000 }), false, 'That code needs an order of $50.00 or more.'],
+    ])('keeps every other rule %#', (r, usedByBuyer, message) => {
+      expect(applyDiscount(r, 4000, { usedByBuyer, now: NOW })).toEqual({ cents: 0, message });
+    });
+  });
+
   it('reads codes however they are typed', () => {
     expect(normalizeCode('  spring 10 ')).toBe('SPRING10');
   });
@@ -66,6 +97,7 @@ describe('discountLabel', () => {
     ['percent', 10, '10% off'],
     ['amount', 500, '$5.00 off'],
     ['amount', 123_450, '$1,234.50 off'],
+    ['shipping', 1, 'Free shipping'],
   ] as const)('writes %s %i as %s', (kind, value, label) => {
     expect(discountLabel({ kind, value })).toBe(label);
   });

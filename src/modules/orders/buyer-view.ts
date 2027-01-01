@@ -173,6 +173,8 @@ export function buyerListOrder(order: OrderWithHistory) {
     stage: buyerStage(order),
     refunded_cents: buyerRefundedCents(order.order_events),
     after_cancel: buyerAfterCancel(order),
+    // only on an order with a free-shipping code, whose discount_cents is 0
+    ...(order.free_shipping_code ? { free_shipping_code: true as const } : {}),
   };
 }
 

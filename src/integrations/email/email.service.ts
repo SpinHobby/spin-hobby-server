@@ -900,6 +900,11 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       .join('');
     const total = (label: string, cents: unknown, bold = false) =>
       `<tr><td colspan="3" style="padding:2px 12px 2px 0;text-align:right">${bold ? `<strong>${label}</strong>` : label}</td><td style="padding:2px 0;text-align:right">${bold ? `<strong>${moneyText(cents)}</strong>` : moneyText(cents)}</td></tr>`;
+    // a free-shipping code takes nothing off the goods, so it is named in words, never as an amount of 0
+    const freeShippingCode =
+      order.free_shipping_code && order.discount_code
+        ? `<tr><td colspan="3" style="padding:2px 12px 2px 0;text-align:right">Code (${escape(order.discount_code)})</td><td style="padding:2px 0;text-align:right">Free shipping</td></tr>`
+        : '';
     const hasPreorder = items.some((i) => i.is_preorder);
     const handling_ =
       handling.days_min === handling.days_max
@@ -910,7 +915,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       mascotImage('clover-thank-you.png', 'Thank you!', 140) +
         doodleDivider() +
         `<p>Thanks for your order! We've received your payment for order <strong>#${escape(order.id)}</strong>.</p>` +
-        `<table style="border-collapse:collapse">${rows}${total('Subtotal', order.subtotal_cents)}${Number(order.discount_cents) ? total(`Discount${order.discount_code ? ` (${escape(order.discount_code)})` : ''}`, -Number(order.discount_cents)) : ''}${pickup ? total('Pickup in Calgary', 0) : total(`Shipping (${order.shipping_carrier ? escape(`${order.shipping_carrier} ${order.shipping_service ?? ''}`.trim()) : order.shipping_method === 'express' ? 'express' : 'standard'})`, order.shipping_cents)}` +
+        `<table style="border-collapse:collapse">${rows}${total('Subtotal', order.subtotal_cents)}${Number(order.discount_cents) ? total(`Discount${order.discount_code ? ` (${escape(order.discount_code)})` : ''}`, -Number(order.discount_cents)) : ''}${freeShippingCode}${pickup ? total('Pickup in Calgary', 0) : total(`Shipping (${order.shipping_carrier ? escape(`${order.shipping_carrier} ${order.shipping_service ?? ''}`.trim()) : order.shipping_method === 'express' ? 'express' : 'standard'})`, order.shipping_cents)}` +
         `${total('Tax', order.tax_cents)}${total('Total (CAD)', order.total_cents, true)}</table>` +
         (options.late
           ? `<p><strong>Your payment reached us after this order had been cancelled</strong>, so we're checking that we still have ` +

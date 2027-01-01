@@ -62,11 +62,14 @@ export class ShippingRatesService {
     settings: StoreSettingsRow,
     goodsCents: number,
     tx?: Queryable,
+    /** A free-shipping code applies to the order. */
+    freeByCode = false,
   ): Promise<ShippingQuote> {
     const threshold = Number(settings.free_shipping_threshold_cents);
     const live =
       req.postalCode && this.liveReady(settings) ? await this.liveRates(req, settings, tx) : null;
-    if (live?.length) return { live: true, options: shippingOptions(live, goodsCents, threshold) };
+    if (live?.length)
+      return { live: true, options: shippingOptions(live, goodsCents, threshold, freeByCode) };
     const flat: Rate[] = [
       {
         carrier: 'Spin Hobby',
@@ -81,7 +84,7 @@ export class ShippingRatesService {
         days: null,
       },
     ];
-    return { live: false, options: shippingOptions(flat, goodsCents, threshold) };
+    return { live: false, options: shippingOptions(flat, goodsCents, threshold, freeByCode) };
   }
 
   /** The parcel this cart makes. */

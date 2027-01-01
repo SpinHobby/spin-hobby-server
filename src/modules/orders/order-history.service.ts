@@ -4,6 +4,7 @@ import { Db } from '../../database/db.service.js';
 import type { AppUser } from '../auth/auth.service.js';
 import { atLeast } from '../auth/roles.js';
 import { localPickupInstructions } from '../../config/pickup.config.js';
+import { FREE_SHIPPING_CODE, withFreeShippingCode } from '../discounts/free-shipping-code.js';
 import { isPickup, type OrderDeliveryColumns } from './delivery.js';
 import { withoutHoldHash } from './own-hold.js';
 import type { OrderWithDetails } from '../../database/rows.js';
@@ -34,7 +35,7 @@ export class OrderHistoryService {
   /** All of a customer's orders past checkout, newest first, each with where it stands (buyer-view.ts). */
   async list(userId: string) {
     const orders = await this.db.many<OrderWithHistory>(
-      `select o.*, ${EVENTS_AS_JSON}
+      `select o.*, ${FREE_SHIPPING_CODE}, ${EVENTS_AS_JSON}
          from public.orders o
         where o.user_id = $1 and ${PAST_CHECKOUT}
         order by o.created_at desc`,
@@ -103,7 +104,7 @@ export class OrderHistoryService {
    */
   private async findAsGuest(orderId: number, email: string, recent: boolean) {
     const order = await this.db.one<OrderWithDetails>(
-      `select o.*, ${ITEMS_AS_JSON}, ${EVENTS_AS_JSON}
+      `select o.*, ${FREE_SHIPPING_CODE}, ${ITEMS_AS_JSON}, ${EVENTS_AS_JSON}
          from public.orders o
         where o.id = $1 and lower(o.billing_email) = $2 and ${PAST_CHECKOUT}
           and (not $3::boolean or (o.paid_at is not null and o.created_at > now() - interval '1 day'))`,
@@ -131,6 +132,8 @@ export class OrderHistoryService {
       subtotalCents: Number(order.subtotal_cents),
       discountCode: order.discount_code,
       discountCents: Number(order.discount_cents ?? 0),
+      // the code gave free shipping, not money off (left out for every other order)
+      ...(order.free_shipping_code ? { freeShippingCode: true as const } : {}),
       shippingCents: Number(order.shipping_cents),
       taxCents: Number(order.tax_cents),
       totalCents: Number(order.total_cents),
@@ -165,13 +168,13 @@ export class OrderHistoryService {
    */
   async findFor(user: AppUser, orderId: number) {
     const order = await this.db.one<OrderWithDetails>(
-      `select o.*, ${ITEMS_AS_JSON}, ${EVENTS_AS_JSON}
+      `select o.*, ${FREE_SHIPPING_CODE}, ${ITEMS_AS_JSON}, ${EVENTS_AS_JSON}
          from public.orders o
         where o.id = $1 and ($2::boolean or o.user_id = $3)`,
       [orderId, atLeast(user.role, 'staff'), user.id],
     );
     if (!order) throw notFound('Order');
     if (!atLeast(user.role, 'staff')) return buyerOrder(order);
-    return withoutHoldHash(order);
+    return withFreeShippingCode(withoutHoldHash(order));
   }
 }
