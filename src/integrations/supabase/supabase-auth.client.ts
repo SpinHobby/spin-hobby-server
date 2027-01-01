@@ -125,14 +125,20 @@ export class SupabaseAuthClient {
     throw new AppError('The reset email could not be sent. Try again later.', 502);
   }
 
+  /** Replaces the password and the names typed at sign-up, for the person whose access token this is. This session stays signed in. */
+  replaceSignUpDetails(accessToken: string, password: string) {
+    // Supabase removes a metadata field that is set to null.
+    return this.changeOwnPassword(accessToken, password, { first_name: null, last_name: null });
+  }
+
   /** Sets a new password for the person whose access token this is. */
-  async changeOwnPassword(accessToken: string, password: string) {
+  async changeOwnPassword(accessToken: string, password: string, metadata?: Record<string, unknown>) {
     const sb = this.config();
     if (!sb) throw new AppError('Changing passwords is not available right now.', 503);
     const res = await fetch(`${sb.url}/auth/v1/user`, {
       method: 'PUT',
       headers: { apikey: sb.key, Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, ...(metadata && { data: metadata }) }),
     });
     if (res.ok) return;
     const data = (await res.json().catch(() => ({}))) as Json;
@@ -158,6 +164,16 @@ export class SupabaseAuthClient {
       headers: { Authorization: authorization, apikey: apiKey },
     });
     if (!res.ok && res.status !== 401) throw new Error(`Supabase sign-out failed (${res.status}).`);
+  }
+
+  /** Revokes every session for this person except the one this access token belongs to. */
+  async signOutOthers(accessToken: string) {
+    const sb = this.requireConfig();
+    const res = await fetch(`${sb.url}/auth/v1/logout?scope=others`, {
+      method: 'POST',
+      headers: { apikey: sb.key, Authorization: `Bearer ${accessToken}` },
+    });
+    if (!res.ok) throw new Error(`Supabase sign-out of other sessions failed (${res.status}).`);
   }
 
   /** Where to send the browser to sign in with Google/Discord. Supabase redirects back with tokens in the URL hash. */

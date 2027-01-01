@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AuthService, bootstrapRole, firstNameFrom } from './auth.service.js';
+import { AuthService, bootstrapRole, firstNameFrom, viaTrustedProvider } from './auth.service.js';
 
 const SAVED = { ...process.env };
 beforeEach(() => {
@@ -34,6 +34,30 @@ describe('bootstrapRole (OWNER_EMAILS / STAFF_EMAILS)', () => {
     delete process.env.OWNER_EMAILS;
     delete process.env.STAFF_EMAILS;
     expect(bootstrapRole('boss@shop.com', 'customer')).toBe('customer');
+  });
+});
+
+describe('viaTrustedProvider (this session signed in with Google or Discord)', () => {
+  const via = (providers: string[], amr?: unknown) =>
+    viaTrustedProvider({ app_metadata: { provider: providers[0], providers }, amr });
+  const method = (m: string) => [{ method: m, timestamp: 1_780_000_000 }];
+
+  it('needs both the provider on the account and an OAuth session', () => {
+    expect(via(['google'], method('oauth'))).toBe(true);
+    expect(via(['email', 'discord'], method('oauth'))).toBe(true);
+    expect(via(['google'], ['oauth'])).toBe(true); // entries may be plain strings
+    expect(via(['email'], method('oauth'))).toBe(false);
+  });
+
+  it('does not count a password session on an account that also has Google', () => {
+    expect(via(['email', 'google'], method('password'))).toBe(false);
+    expect(via(['email', 'google'], ['password'])).toBe(false);
+  });
+
+  it('does not count a token that does not say how it signed in', () => {
+    expect(via(['google'])).toBe(false);
+    expect(via(['google'], 'oauth')).toBe(false);
+    expect(via(['google'], [null])).toBe(false);
   });
 });
 

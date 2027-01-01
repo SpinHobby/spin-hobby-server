@@ -52,6 +52,14 @@ Same idea: create an app at discord.com/developers, add the redirect
 `https://zmlltsytckexrmybvnof.supabase.co/auth/v1/callback`, then enable Discord under
 Authentication → Providers.
 
+## Accounts made with a password, then opened with Google or Discord
+
+Supabase joins a Google or Discord sign-in to an existing account with the same email. If that email was
+never confirmed in the shop, the first Google/Discord sign-in confirms it and starts the account fresh:
+the old password and every other session stop working, and the saved name, phone, birthday and addresses are
+removed (orders stay). The customer can choose a new password with "Forgot your password?". An account
+whose email was already confirmed keeps everything.
+
 ## Email notes
 
 Supabase's built-in mailer is rate-limited (a few emails per hour). For launch, add SMTP
