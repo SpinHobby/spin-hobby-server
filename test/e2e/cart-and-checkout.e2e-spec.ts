@@ -82,9 +82,25 @@ describe('cart quote', () => {
       success: false,
       error: 'quantity must be between 1 and 99.',
     });
-    await quote([{ variationId: 'MISSING', quantity: 1 }]).expect(400, {
-      success: false,
-      error: 'One or more products are no longer available.',
+  });
+
+  it('prices the rest of a cart that holds an item gone from the catalog, and warns about that one', async () => {
+    const gone = {
+      variationId: 'MISSING',
+      code: 'OUT_OF_STOCK',
+      message: 'An item in your cart is no longer available.',
+    };
+    const alone = await quote([{ variationId: 'MISSING', quantity: 1 }]).expect(200);
+    expect(alone.body).toMatchObject({ lines: [], warnings: [gone], subtotalCents: 0 });
+    const res = await quote([
+      { variationId: 'MISSING', quantity: 1 },
+      { variationId: 'PRZ1_V', quantity: 1 },
+    ]).expect(200);
+    expect(res.body).toMatchObject({
+      lines: [{ variationId: 'PRZ1_V', quantity: 1 }],
+      warnings: [gone],
+      subtotalCents: 3900,
+      shippingCents: 899,
     });
   });
 });
@@ -209,6 +225,26 @@ describe('checkout', () => {
       "select count(*)::int as n from public.orders where billing_email = 'fan@example.com'",
     );
     expect(count.rows[0].n).toBe(1); // only the PayPal order above
+  });
+
+  it('creates no order for a cart that holds an item gone from the catalog', async () => {
+    const count = async () =>
+      (await pglite.query<any>('select count(*)::int as n from public.orders')).rows[0].n;
+    const before = await count();
+    const res = await http
+      .post('/checkout/intent')
+      .send(
+        body([
+          { variationId: 'PRZ1_V', quantity: 1 },
+          { variationId: 'MISSING', quantity: 1 },
+        ]),
+      )
+      .expect(409);
+    expect(res.body).toMatchObject({
+      code: 'CART_CHANGED',
+      quote: { warnings: [{ variationId: 'MISSING', code: 'OUT_OF_STOCK' }] },
+    });
+    expect(await count()).toBe(before);
   });
 
   it('charges a Square card and reserves pre-orders', async () => {

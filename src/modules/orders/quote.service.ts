@@ -536,8 +536,7 @@ export class QuoteService {
       [ids],
       tx,
     );
-    if (listed.length !== ids.length)
-      throw new AppError('One or more products are no longer available.');
+
     // a live sale event lowers a line's price by the same rule the catalog shows (Admin > Sales); the order keeps that price
     const rows = await this.sales.priceCartRows(listed, tx);
     const typedCode = input.discountCode?.trim() ? normalizeCode(input.discountCode) : null;
@@ -574,7 +573,17 @@ export class QuoteService {
     const lines: QuoteLine[] = [];
     const warnings: QuoteWarning[] = [];
     for (const { variationId, quantity } of input.items) {
-      const priced = priceCartLine(byId.get(variationId)!, quantity, held.get(variationId) ?? 0);
+      const row = byId.get(variationId);
+      // gone from the catalog since it was put in the cart: the rest is priced, and the browser, which knows its name, can take it out
+      if (!row) {
+        warnings.push({
+          variationId,
+          code: 'OUT_OF_STOCK',
+          message: 'An item in your cart is no longer available.',
+        });
+        continue;
+      }
+      const priced = priceCartLine(row, quantity, held.get(variationId) ?? 0);
       warnings.push(...priced.warnings);
       if (priced.line) lines.push(priced.line);
     }
