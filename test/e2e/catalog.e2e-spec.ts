@@ -256,6 +256,29 @@ describe('storefront catalog', () => {
     expect(home.promos).toEqual({ closingSoon: 1, maxDiscountPct: 19 }); // FIG1 closes in 20 days; CHB1 $64 vs $79
   });
 
+  it('lists an item without an online price last from low to high, and in no price range', async () => {
+    const ids = async (q: string) =>
+      (await http.get(`/products?limit=60&${q}`).expect(200)).body.items.map((p: any) => p.id);
+    const setPrice = (cents: number) =>
+      pglite.query(
+        "update public.catalog_variations set price_cents = $1 where square_item_id = 'PRZ1'",
+        [cents],
+      );
+    await setPrice(0);
+    try {
+      const all = await ids('sort=price_asc');
+      expect(all).toHaveLength(5);
+      expect(all.at(-1)).toBe('PRZ1');
+      expect(await ids('sort=new')).toContain('PRZ1');
+      expect(await ids('q=figure')).toContain('PRZ1');
+      for (const q of ['max=25', 'min=0&max=25', 'min=0', 'max=1000', 'q=figure%20under%20%2450'])
+        expect(await ids(q), q).not.toContain('PRZ1');
+      expect(await ids('max=1000')).toHaveLength(4);
+    } finally {
+      await setPrice(3900);
+    }
+  });
+
   it("counts only what can be bought now in the home page's biggest reduction", async () => {
     const maxOff = async () =>
       (await http.get('/homepage').expect(200)).body.promos.maxDiscountPct as number;

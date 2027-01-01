@@ -203,6 +203,23 @@ describe('sale prices: filters, sorts and price ranges', () => {
     });
   });
 
+  it('during a sale an item without an online price still comes last from low to high, and is in no price range', async () => {
+    const setPrice = (cents: number) =>
+      pglite.query(
+        "update public.catalog_variations set price_cents = $1 where square_item_id = 'PRZ1'",
+        [cents],
+      );
+    await setPrice(0);
+    try {
+      await create(sale());
+      const ids = async (q: string) => (await list(q)).items.map((p) => p.id);
+      expect(await ids('sort=price_asc')).toEqual(['BDG1', 'OLD1', 'CHB1', 'FIG1', 'PRZ1']);
+      expect(await ids('min=0&max=25')).toEqual(['BDG1']);
+    } finally {
+      await setPrice(3900);
+    }
+  });
+
   it('with the switch off, or once the sale is over, every answer is what it was before', async () => {
     const live = await create(sale({ percentOff: 50 }));
     process.env.SALE_EVENTS = 'off';

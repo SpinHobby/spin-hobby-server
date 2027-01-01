@@ -39,7 +39,8 @@ const SORTS: Record<string, string> = {
   featured: 'is_featured desc, case when is_featured then sort_order end, created_at desc, id',
   new: 'created_at desc, id',
   release: 'release_month asc nulls last, id',
-  price_asc: 'price_cents asc, id',
+  // an item without an online price (stored as 0, "Ask for price") is not the cheapest: it comes after every priced one
+  price_asc: '(price_cents > 0) desc, price_cents asc, id',
   price_desc: 'price_cents desc, id',
   pop: 'rank asc nulls last, id',
 };
@@ -350,13 +351,16 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       .filter(Boolean)
       .slice(0, 200);
     if (query.ids !== undefined && query.ids !== null) add((n) => `id = any(${n}::text[])`, ids);
+    let bounded = false;
     const min = Number(query.min);
     const max = Number(query.max);
     if (query.min != null && query.min !== '' && Number.isFinite(min) && min >= 0) {
+      bounded = true;
       const p = price();
       add((n) => `${p} >= ${n}`, Math.round(min * 100));
     }
     if (query.max != null && query.max !== '' && Number.isFinite(max) && max >= 0) {
+      bounded = true;
       const p = price();
       add((n) => `${p} < ${n}`, Math.round(max * 100));
     }
@@ -397,13 +401,17 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       );
     }
     if (parsed?.maxCents != null && (query.max == null || query.max === '')) {
+      bounded = true;
       const p = price();
       add((n) => `${p} < ${n}`, parsed.maxCents);
     }
     if (parsed?.minCents != null && (query.min == null || query.min === '')) {
+      bounded = true;
       const p = price();
       add((n) => `${p} >= ${n}`, parsed.minCents);
     }
+    // an item without an online price is in no price range
+    if (bounded) where.push('price_cents > 0');
     if (parsed?.status && !statuses.length && !group?.status)
       add((n) => `status = any(${n}::text[])`, parsed.status === 'in' ? ['in', 'low'] : ['pre']);
 
@@ -426,7 +434,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (sale && (sort === 'price_asc' || sort === 'price_desc')) {
       // only the list sorts: when no filter has added the sale prices, the list's own copy of the values gets them
       const at = saleAt || `$${listParams.push(sale.json)}`;
-      order = `${salePriceSql(at)} ${sort === 'price_asc' ? 'asc' : 'desc'}, id`;
+      const p = salePriceSql(at);
+      order = sort === 'price_asc' ? `(${p} > 0) desc, ${p} asc, id` : `${p} desc, id`;
     }
     let popular = '';
     let joins = '';
