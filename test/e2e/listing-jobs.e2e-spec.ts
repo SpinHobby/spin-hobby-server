@@ -371,8 +371,10 @@ describe('a photo uploaded again after its draft was handled', () => {
     const late = await claimNamed(w, 'handled-3.jpg');
     await reject(second.id);
     const before = (await inbox()).length;
-    await w.submit(late.id, draft({ sourceKey: KEY })).expect(200);
+    const handled = await w.submit(late.id, draft({ sourceKey: KEY })).expect(200);
     expect(await inbox()).toHaveLength(before);
+    // and its job points at the draft that was being made again, not at the first one of that photo
+    expect(handled.body.draftId).toBe(second.id);
   });
 
   it('gives a new draft after the first was added too, but not when the app sends a folder again', async () => {

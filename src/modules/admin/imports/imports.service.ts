@@ -464,7 +464,8 @@ export class ImportsService {
 
   /**
    * What is here already for a photo that is sent: the row with its key. For a listing job a draft still to review comes first: the one that was
-   * made again (it holds the job's photo), or the one a photo uploaded again was given (`keyOfJob`).
+   * made again (it holds the job's photo), or the one a photo uploaded again was given (`keyOfJob`). When all were handled it is the newest:
+   * a handled draft has no photos any more, and a draft being made again was the last one of its photo.
    */
   private async earlierDraft(
     sourceKey: string,
@@ -472,15 +473,13 @@ export class ImportsService {
   ): Promise<ImportRow | null> {
     if (source.job) {
       const own = keyOfJob(sourceKey, source.job.id);
-      const draft = await this.db.one<ImportRow>(
+      return this.db.one<ImportRow>(
         `select * from public.product_imports
-          where status = 'draft'
-            and (original_url = $1::text or source_key = $2
-              or (length(source_key) = length($3::text) and left(source_key, length($3::text) - 36) = left($3::text, -36)))
-          order by coalesce(original_url = $1::text, false) desc, created_at desc limit 1`,
+          where original_url = $1::text or source_key = $2
+            or (length(source_key) = length($3::text) and left(source_key, length($3::text) - 36) = left($3::text, -36))
+          order by status = 'draft' desc, coalesce(original_url = $1::text, false) desc, created_at desc limit 1`,
         [source.originalUrl ?? null, sourceKey, own],
       );
-      if (draft) return draft;
     }
     return this.db.one<ImportRow>('select * from public.product_imports where source_key = $1', [
       sourceKey,
