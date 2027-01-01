@@ -52,6 +52,9 @@ const lookup = async () =>
 
 const NOT_SHIPPED = 'Only the tracking of a shipped order can be corrected.';
 
+const SHIPPED = `Your Spin Hobby order #${orderId} has shipped`;
+const UPDATED = `Updated tracking for your Spin Hobby order #${orderId}`;
+
 describe('correcting the tracking of a shipped order', () => {
   it('is refused before the order has shipped, and for a shopper', async () => {
     const res = await correct({ trackingNumber: 'CP2' }).expect(400);
@@ -75,6 +78,16 @@ describe('correcting the tracking of a shipped order', () => {
     const clock = async () =>
       (await pglite.query('select * from public.reward_entries order by id')).rows;
     const rewards = await clock();
+
+    // sent again before any correction, and after one of the carrier alone, it is still the shipping email
+    mail.calls.length = 0;
+    await correct({ trackingNumber: 'WRONG1', emailCustomer: true }).expect(200);
+    await correct({ trackingNumber: 'WRONG1', carrier: 'FedEx', emailCustomer: true }).expect(200);
+    await correct({ trackingNumber: 'WRONG1', carrier: 'UPS' }).expect(200);
+    expect(sent().map((e) => e.subject)).toEqual([SHIPPED, SHIPPED]);
+    expect(await corrections()).toHaveLength(2);
+    await pglite.query("delete from public.order_events where event_type = 'tracking_corrected'");
+    await pglite.query("delete from public.admin_logs where action = 'order.tracking_corrected'");
     mail.calls.length = 0;
 
     await correct({}).expect(400, { success: false, error: 'trackingNumber is required.' });
@@ -101,7 +114,7 @@ describe('correcting the tracking of a shipped order', () => {
     expect(sent()).toHaveLength(1);
     expect(sent()[0]).toMatchObject({
       to: 'fan@example.com',
-      subject: `Updated tracking for your Spin Hobby order #${orderId}`,
+      subject: UPDATED,
     });
     expect(sent()[0].html).toContain('RIGHT2');
     expect(sent()[0].html).not.toContain('WRONG1');
@@ -112,11 +125,11 @@ describe('correcting the tracking of a shipped order', () => {
     expect(order.events.map((e) => e.type)).not.toContain('tracking_corrected');
   });
 
-  it('sends the shipping email again for the same number, and records no change', async () => {
+  it('sends the corrected number again when asked, and records no change', async () => {
     const before = await row();
     const res = await correct({ trackingNumber: 'RIGHT2', emailCustomer: true }).expect(200);
     expect(res.body).toEqual({ success: true, changed: false, customerEmailed: true });
-    expect(sent().map((e) => e.subject)).toEqual([`Your Spin Hobby order #${orderId} has shipped`]);
+    expect(sent().map((e) => e.subject)).toEqual([UPDATED]);
     expect(await row()).toEqual(before); // the carrier, left out, is kept
     expect(await corrections()).toHaveLength(1);
     expect(await logged()).toHaveLength(1);
@@ -132,6 +145,15 @@ describe('correcting the tracking of a shipped order', () => {
     const failed = await correct({ trackingNumber: 'RIGHT4', emailCustomer: true }).expect(200);
     expect(failed.body).toEqual({ success: true, changed: true, customerEmailed: false });
     expect((await row()).tracking_number).toBe('RIGHT4');
+
+    // saved again once mail works: the buyer is still told that the number was updated
+    mail.restore();
+    mail = mockFetch({ 'api.resend.com': () => ({ id: 'e' }) });
+    const again = await correct({ trackingNumber: 'RIGHT4', emailCustomer: true }).expect(200);
+    expect(again.body).toEqual({ success: true, changed: false, customerEmailed: true });
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0].subject).toBe(UPDATED);
+    expect(sent()[0].html).toContain('RIGHT4');
   });
 
   it('is refused for an order picked up in Calgary and for a refunded one', async () => {

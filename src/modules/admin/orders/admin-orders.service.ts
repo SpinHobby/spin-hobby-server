@@ -261,8 +261,7 @@ export class AdminOrdersService {
         throw new AppError('Only the tracking of a shipped order can be corrected.');
       const trackingNumber = dto.trackingNumber;
       const carrier = dto.carrier === undefined ? current.carrier : dto.carrier;
-      const numberChanged = trackingNumber !== current.tracking_number;
-      const changed = numberChanged || carrier !== current.carrier;
+      const changed = trackingNumber !== current.tracking_number || carrier !== current.carrier;
       if (changed) {
         await this.db.exec(
           'update public.orders set tracking_number = $2, carrier = $3 where id = $1',
@@ -280,14 +279,29 @@ export class AdminOrdersService {
         );
         await this.log.write(adminId, 'order.tracking_corrected', String(orderId), change, tx);
       }
-      return { email: current.billing_email, trackingNumber, carrier, changed, numberChanged };
+      // now or in an earlier save whose email never went out: either way the buyer is told of an update
+      const numberCorrected = await this.db.one(
+        `select 1 from public.order_events
+          where order_id = $1 and event_type = 'tracking_corrected'
+            and data->'from'->>'tracking_number' is distinct from data->'to'->>'tracking_number'
+          limit 1`,
+        [orderId],
+        tx,
+      );
+      return {
+        email: current.billing_email,
+        trackingNumber,
+        carrier,
+        changed,
+        numberCorrected: !!numberCorrected,
+      };
     });
     const customerEmailed =
       dto.emailCustomer === true &&
       (await this.emailTracking(
         saved.email,
         orderId,
-        saved.numberChanged
+        saved.numberCorrected
           ? `Updated tracking for your Spin Hobby order #${orderId}`
           : shippedSubject(orderId),
         saved.carrier,
