@@ -406,9 +406,10 @@ Beside the limits per IP address (`common/guards/rate-limit.guard.ts`), two coun
 - **Passwords, per account** (`auth/password-tries.ts`, `common/guards/failure-backoff.ts`): after 10 wrong passwords in 15 minutes
   for one email, from any addresses, `POST /auth/login` answers 429 `TOO_MANY_TRIES` with `Retry-After` for 1 minute, then lets one
   try through, and waits 2, 5 and then 15 minutes after each further wrong one. An hour without a wrong password starts it again. An
-  email that has no account is answered the same. An address that signed in to the account with its password in the last 30 days, or
-  set its password (a reset link, or sign-up), has a count of its own, so someone else's guesses never keep the owner out. Only the
-  answer "wrong password" counts, never an outage or Supabase's own limit. Google, Discord and the password reset are not affected.
+  email that has no account is answered the same. An address where the account signed in with its password, set one (a reset link, or
+  sign-up), or used a session (`GET /auth/me`, `POST /auth/refresh`; so also Google and Discord, and a session from before a deploy)
+  in the last 30 days has a count of its own, so someone else's guesses don't keep the owner out there. After a deploy a browser that
+  is signed out is not recognised until it signs in or sets a new password. Only the answer "wrong password" counts, never an outage or Supabase's own limit. Google, Discord and the password reset are not affected.
 - **Discount codes that do not exist, per address** (`discounts/unknown-codes.ts`): each distinct code counts once. After 15 in an
   hour the ones already sent are answered without a look-up; after 40 only codes that address has had right are looked up, and any
   other is answered "That code isn't valid." The cart is always priced and checkout is never blocked.

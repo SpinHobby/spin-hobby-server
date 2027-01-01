@@ -6,12 +6,20 @@ import { FailureBackoff, PASSWORD_RULE } from '../../common/guards/failure-backo
 
 const KNOWN_FOR_MS = 30 * 86_400_000;
 const MAX_KNOWN = 10_000;
-const MESSAGE =
-  "Too many wrong passwords for this account. Wait a few minutes and try again, or use 'Forgot password' to set a new one.";
+const tooMany = (retryAfterSeconds: number) => {
+  const minutes = Math.ceil(retryAfterSeconds / 60);
+  const wait = minutes === 1 ? '1 minute' : `${minutes} minutes`;
+  return new AppError(
+    `Too many wrong passwords for this account. Wait ${wait} and try again, or use 'Forgot password' to set a new one.`,
+    429,
+    'TOO_MANY_TRIES',
+    { retryAfterSeconds },
+  );
+};
 
 /**
  * Wrong passwords counted per account, whichever addresses they come from (the per-address limit is RateLimitGuard's). An address that
- * signed in to the account in the last 30 days has a count of its own, so other people's wrong passwords never keep its owner out.
+ * signed in to the account, or used it signed in, in the last 30 days has a count of its own, so other people's wrong passwords never keep its owner out.
  * Everything is the same for an email that has no account. In memory only, like the rate limits: a deploy starts it again.
  */
 export class PasswordTries {
@@ -28,7 +36,7 @@ export class PasswordTries {
     const home = this.homeKey(account, ip);
     const key = this.isKnown(home) ? home : secretKey('account', account.toLowerCase());
     const { allowed, retryAfterSeconds } = this.tries.start(key, this.clock());
-    if (!allowed) throw new AppError(MESSAGE, 429, 'TOO_MANY_TRIES', { retryAfterSeconds });
+    if (!allowed) throw tooMany(retryAfterSeconds);
     try {
       const session = await signIn();
       if (key === home) this.tries.succeed(key);
@@ -45,10 +53,18 @@ export class PasswordTries {
 
   /** This address has proven it is the account's own (it signed in, or set a new password). */
   remember(account: string, ip: string) {
+    this.recognise(account, ip);
+    this.tries.succeed(this.homeKey(account, ip));
+  }
+
+  /**
+   * The account is signed in at this address (however it signed in, and also from before a deploy), so the address is its own. Its
+   * count of wrong passwords stays: a session alone must not give endless tries.
+   */
+  recognise(account: string, ip: string) {
     const home = this.homeKey(account, ip);
     this.known.delete(home);
     this.known.set(home, this.clock());
-    this.tries.succeed(home);
     for (const [key, at] of this.known) {
       if (this.known.size <= MAX_KNOWN && this.clock() - at < KNOWN_FOR_MS) break;
       this.known.delete(key);

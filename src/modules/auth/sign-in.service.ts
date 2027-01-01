@@ -163,7 +163,19 @@ export class SignInService {
     return { success: true };
   }
 
-  refresh(refreshToken: string): Promise<Session> {
+  /** Trades a refresh token for a fresh session. The address then counts as the account's own (see PasswordTries). */
+  async refresh(refreshToken: string, ip: string): Promise<Session> {
+    const session = await this.refreshed(refreshToken);
+    this.recognise(session.user.email, ip);
+    return session;
+  }
+
+  /** An accepted session at this address: other people's wrong passwords don't stop a password sign-in from it. */
+  recognise(email: string, ip: string) {
+    this.passwordTries.recognise(email, ip);
+  }
+
+  private refreshed(refreshToken: string): Promise<Session> {
     if (this.devLogin.enabled() && refreshToken.startsWith('dev:')) {
       const email = refreshToken.slice('dev:'.length);
       return this.devLogin.login(email, this.devLogin.passwordFor(email));

@@ -112,8 +112,8 @@ export class AuthController {
   @RateLimit({ limit: 30, windowMs: 60_000 })
   @Post('refresh')
   @HttpCode(200)
-  refresh(@Body() dto: RefreshDto) {
-    return this.signIn.refresh(dto.refreshToken);
+  refresh(@Body() dto: RefreshDto, @Ip() ip: string) {
+    return this.signIn.refresh(dto.refreshToken, ip);
   }
 
   /** Where to send the browser for Google/Discord sign-in; Supabase redirects back with tokens in the URL hash. */

@@ -66,6 +66,28 @@ describe('PasswordTries', () => {
     expect(await attempt('192.0.2.1', right)).toBe('session');
   });
 
+  it('takes an address with a session as the account’s own, without clearing its count', async () => {
+    await guess(10);
+    tries.recognise('Boss@Shop.com', '192.0.2.1');
+    for (let i = 0; i < 9; i++) expect(await attempt('192.0.2.1')).toBe(401);
+    tries.recognise('boss@shop.com', '192.0.2.1');
+    expect(await attempt('192.0.2.1')).toBe(401);
+    tries.recognise('boss@shop.com', '192.0.2.1');
+    expect(await attempt('192.0.2.1', right)).toBe(429);
+  });
+
+  it('says how long the wait really is', async () => {
+    await guess(10);
+    await expect(tries.run('boss@shop.com', '10.0.0.1', right)).rejects.toThrow(
+      'Wait 1 minute and',
+    );
+    now += 60_000;
+    expect(await attempt('10.0.0.1')).toBe(401);
+    await expect(tries.run('boss@shop.com', '10.0.0.1', right)).rejects.toThrow(
+      'Wait 2 minutes and',
+    );
+  });
+
   it('never counts an outage, a provider limit or a refused account', async () => {
     for (const status of [429, 500, 502, 403])
       for (let i = 0; i < 12; i++)

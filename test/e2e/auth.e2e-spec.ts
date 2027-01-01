@@ -451,6 +451,8 @@ describe('guessing the password of one account', () => {
           ? json(200, { access_token: shopper.token, refresh_token: 'r1', expires_in: 3600 })
           : json(400, { error_code: 'invalid_credentials', msg: 'Invalid login credentials' });
       },
+      'grant_type=refresh_token': () =>
+        json(200, { access_token: shopper.token, refresh_token: 'r2', expires_in: 3600 }),
       '/auth/v1/user': () => ({ id: shopper.id }),
     });
     restore = () => {
@@ -526,6 +528,25 @@ describe('guessing the password of one account', () => {
       .send({ password: 'a-new-password' })
       .expect(200);
     await login('198.51.100.7', 'right').expect(200);
+    await login('203.0.113.50', 'right').expect(429);
+  });
+
+  it('recognises the address of a session it accepts, however the account signed in', async () => {
+    await guess();
+    await http.get('/auth/me').set('X-Forwarded-For', '198.51.100.8').expect(401);
+    await login('198.51.100.8', 'right').expect(429);
+    await http
+      .get('/auth/me')
+      .set('X-Forwarded-For', '198.51.100.8')
+      .set('Authorization', shopper.auth)
+      .expect(200);
+    await login('198.51.100.8', 'right').expect(200);
+    await http
+      .post('/auth/refresh')
+      .set('X-Forwarded-For', '198.51.100.9')
+      .send({ refreshToken: 'r1' })
+      .expect(200);
+    await login('198.51.100.9', 'right').expect(200);
     await login('203.0.113.50', 'right').expect(429);
   });
 
