@@ -143,6 +143,7 @@ interface RefundRow {
   request_key: string | null;
 }
 type Order = OrderRow & { restocked_at: string | null; shop_restocked_at: string | null };
+type PutBack = Pick<RefundResult, 'restocked' | 'restockError' | 'handCount'>;
 interface SquareLine {
   square_variation_id: string;
   quantity: number;
@@ -151,8 +152,15 @@ interface SquareLine {
 /** What staff are told when some of a refunded order's products are in neither our own list nor Square's: only a person can count them. */
 const notOurs = (names: string[]) =>
   names.length === 1
-    ? `${names[0]} is no longer in our own stock list. Correct its count in Square or Admin > Products.`
-    : `${names.join(', ')} are no longer in our own stock list. Correct their counts in Square or Admin > Products.`;
+    ? `${names[0]} is no longer in our own stock list, so trying again can't add it. Correct its count in Square or Admin > Products.`
+    : `${names.join(', ')} are no longer in our own stock list, so trying again can't add them. Correct their counts in Square or Admin > Products.`;
+
+/** The products of a restock that only a person can count (notOurs): trying again never puts them back. */
+export interface HandCount {
+  items: string[];
+  /** Everything else is back on sale, so nothing is left to try again. */
+  othersBack: boolean;
+}
 
 /** Where an order's freed units went, when some went to paid orders that were waiting for them instead of on sale. */
 export interface UnitsWent {
@@ -181,6 +189,8 @@ export interface RefundResult {
    * /admin/orders/:id/restock ("Put items back on sale") tries Square again.
    */
   restockError?: string;
+  /** Only when `restockError` names products that have to be counted by hand. */
+  handCount?: HandCount;
   /** True when this was a repeat of a request that had already gone through: nothing was refunded again. */
   replayed?: boolean;
 }
@@ -387,11 +397,8 @@ export class OrderRefundsService {
       throw notRefunded(order, refund);
     }
     // an earlier refund finished by this request is recorded, restocked and emailed like any other
-    const { first, refundedCents, restocked, restockError, customerEmailed } = await this.finish(
-      adminId,
-      order,
-      refund,
-    );
+    const { first, refundedCents, restocked, restockError, handCount, customerEmailed } =
+      await this.finish(adminId, order, refund);
     if (earlier)
       throw new AppError(
         `An earlier refund of ${moneyText(refund.amount_cents)} on this order had not been confirmed; it has now gone through. Check what is left before refunding again.`,
@@ -409,6 +416,7 @@ export class OrderRefundsService {
       restocked,
       ...(await this.unitsWent(order, restocked)),
       ...(restockError ? { restockError } : {}),
+      ...(handCount ? { handCount } : {}),
       ...(first ? {} : { replayed: true }),
     };
   }
@@ -439,11 +447,11 @@ export class OrderRefundsService {
   /** Records a completed refund, puts the items back on sale when it asked for that, and emails the buyer the first time. */
   private async finish(actorId: string | null, order: Order, refund: RefundRow) {
     const { first, refundedCents } = await this.complete(actorId, order, refund);
-    const { restocked, restockError } = refund.restock
+    const { restocked, restockError, handCount }: PutBack = refund.restock
       ? await this.putBack(actorId, order)
-      : { restocked: await this.isRestocked(order.id), restockError: undefined };
+      : { restocked: await this.isRestocked(order.id) };
     const customerEmailed = first ? await this.emailBuyer(order, refund, refundedCents) : false;
-    return { first, refundedCents, restocked, restockError, customerEmailed };
+    return { first, refundedCents, restocked, restockError, handCount, customerEmailed };
   }
 
   /**
@@ -666,13 +674,14 @@ export class OrderRefundsService {
         409,
         'REFUND_TOO_OLD_TO_RESTOCK',
       );
-    const { restocked, restockError } = await this.putBack(adminId, order);
+    const { restocked, restockError, handCount } = await this.putBack(adminId, order);
     await this.log.write(adminId, 'order.restocked', String(orderId), { restocked });
     return {
       status: order.status,
       restocked,
       ...(await this.unitsWent(order, restocked)),
       ...(restockError ? { restockError } : {}),
+      ...(handCount ? { handCount } : {}),
     };
   }
 
@@ -728,10 +737,7 @@ export class OrderRefundsService {
    * event) once both are done; a Square failure is recorded as 'restock_failed' and the next try asks Square again with the same keys.
    * So is a unit whose product is in neither count any more: that order is never said to be back on sale.
    */
-  private async putBack(
-    actorId: string | null,
-    order: Order,
-  ): Promise<{ restocked: boolean; restockError?: string }> {
+  private async putBack(actorId: string | null, order: Order): Promise<PutBack> {
     const own = await this.db.transaction(async (tx) => {
       const row = await this.db.one<{ done: boolean; shop_at: string | null }>(
         `select restocked_at is not null as done, ${ISO('shop_restocked_at')} as shop_at
@@ -785,7 +791,11 @@ export class OrderRefundsService {
         own_stock_back: true,
         square_back: !refused,
       });
-      return { restocked: false, restockError: error };
+      return {
+        restocked: false,
+        restockError: error,
+        ...(own.gone.length ? { handCount: { items: own.gone, othersBack: !refused } } : {}),
+      };
     }
     await this.db.transaction(async (tx) => {
       await this.db.exec('select 1 from public.orders where id = $1 for update', [order.id], tx);

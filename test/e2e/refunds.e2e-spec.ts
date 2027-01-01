@@ -470,6 +470,7 @@ describe('items of a product that was moved to Square since the order', () => {
     try {
       const first = await cancel(paid.id).expect(200);
       expect(first.body).toMatchObject({ restocked: false, restockError: expect.any(String) });
+      expect(first.body).not.toHaveProperty('handCount'); // trying again is enough
       expect((await order(paid.id)).restocked_at).toBeNull();
       squareDown = false;
       expect((await restock(paid.id).expect(200)).body).toMatchObject({ restocked: true });
@@ -540,16 +541,18 @@ describe('items of a product that was moved to Square since the order', () => {
     await pglite.query('delete from public.moved_products where old_item_id = $1', [figure.id]);
     const fake = providers();
     try {
-      const restockError = `${figure.name} is no longer in our own stock list. Correct its count in Square or Admin > Products.`;
+      const restockError = `${figure.name} is no longer in our own stock list, so trying again can't add it. Correct its count in Square or Admin > Products.`;
       expect((await cancel(paid.id).expect(200)).body).toMatchObject({
         restocked: false,
         restockError,
+        handCount: { items: [figure.name], othersBack: true },
       });
       expect((await order(paid.id)).restocked_at).toBeNull();
       // pressing the button again says the same, and does not add the other item to Square's count again
       expect((await restock(paid.id).expect(200)).body).toMatchObject({
         restocked: false,
         restockError,
+        handCount: { items: [figure.name], othersBack: true },
       });
       expect(adjustments(fake).map((a) => a.variation)).toEqual([SQR]);
     } finally {
