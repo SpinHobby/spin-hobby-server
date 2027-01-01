@@ -152,9 +152,9 @@ describe('priceCartLine: pre-orders', () => {
 });
 
 describe('priceCartLine: per-customer limit', () => {
-  it('refuses a quantity above the limit', () => {
+  it('prices the quantity allowed, with a warning, when more are asked for', () => {
     const { line, warnings } = price(row({ max_per_customer: 1, stock: 5 }), 2);
-    expect(line).toBeNull();
+    expect(line).toMatchObject({ quantity: 1, lineCents: line!.unitPriceCents });
     expect(warnings).toEqual([
       {
         variationId: 'VAR1',
@@ -165,13 +165,15 @@ describe('priceCartLine: per-customer limit', () => {
   });
 
   it('allows a quantity exactly at the limit', () => {
-    expect(price(row({ max_per_customer: 2, stock: 5 }), 2).line?.quantity).toBe(2);
+    const { line, warnings } = price(row({ max_per_customer: 2, stock: 5 }), 2);
+    expect(line?.quantity).toBe(2);
+    expect(warnings).toEqual([]);
   });
 
   it('checks the limit against the reduced quantity, and reports both problems', () => {
-    // asked for 5, only 3 in stock, limit 2: reduced to 3, then over the limit
+    // asked for 5, only 3 in stock, limit 2: reduced to 3, then to the limit
     const { line, warnings } = price(row({ stock: 3, max_per_customer: 2 }), 5);
-    expect(line).toBeNull();
+    expect(line).toMatchObject({ quantity: 2, lineCents: 2 * line!.unitPriceCents });
     expect(warnings.map((w) => w.code)).toEqual(['QTY_REDUCED', 'LIMIT_EXCEEDED']);
   });
 });
