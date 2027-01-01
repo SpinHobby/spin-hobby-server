@@ -335,6 +335,20 @@ describe('move a product into Square', () => {
       );
       expect(alert.rows[0]).toEqual({ square_variation_id: 'SQ_NEW_V' });
 
+      // Past orders keep the old ids: where the product went is kept after the old row is gone.
+      const moved = await pglite.query(
+        'select old_variation_id, square_item_id, square_variation_id, stock_tracked from public.moved_products where old_item_id = $1',
+        [id],
+      );
+      expect(moved.rows).toEqual([
+        {
+          old_variation_id: `${id}-v`,
+          square_item_id: 'SQ_NEW',
+          square_variation_id: 'SQ_NEW_V',
+          stock_tracked: true,
+        },
+      ]);
+
       // Doing it again finds nothing to move and never touches Square again.
       spies.create.mockClear();
       spies.stock.mockClear();

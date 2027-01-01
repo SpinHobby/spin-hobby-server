@@ -601,6 +601,22 @@ export class ProductTransferService {
           tx,
         );
       }
+      // Past orders keep the old ids: a refund that puts their items back on sale finds the product in Square through this. The
+      // clock is read now, with the stock locked, so every payment and refund is clearly before or after the move.
+      if (product.default_variation_id && mirrored.default_variation_id) {
+        await this.db.exec(
+          `insert into public.moved_products (old_item_id, old_variation_id, square_item_id, square_variation_id, stock_tracked, moved_at)
+           values ($1, $2, $3, $4, $5, clock_timestamp())`,
+          [
+            oldId,
+            product.default_variation_id,
+            squareId,
+            mirrored.default_variation_id,
+            product.stock != null,
+          ],
+          tx,
+        );
+      }
       // The product keeps the date it was first added here, not the day it was moved.
       await this.db.exec(
         `update public.catalog_products set square_created_at = (select created_at from public.catalog_products where square_item_id = $1)
