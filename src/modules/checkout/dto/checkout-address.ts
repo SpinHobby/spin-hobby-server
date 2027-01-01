@@ -1,9 +1,10 @@
 import { AppError } from '../../../common/errors.js';
+import { statesOfZip } from './zip-states.js';
 
 /*
  * The address an order is paid for decides its tax and shipping zone, so when an order is created its addresses must be complete and
- * agree with themselves: a Canadian postal code's first letter belongs to the province chosen, a US ZIP has the right shape and the
- * state is a real one. (The quote stays forgiving while the buyer is still typing.)
+ * agree with themselves: a Canadian postal code's first letter belongs to the province chosen, a US ZIP belongs to
+ * the state chosen (./zip-states.ts). (The quote stays forgiving while the buyer is still typing.)
  */
 
 /** Provinces and territories, with the name used in messages. */
@@ -45,13 +46,60 @@ export const CA_POSTAL_FIRST_LETTER: Record<string, string[]> = {
   Y: ['YT'],
 };
 
-/** The 50 states and the District of Columbia (the states the checkout offers). */
-export const US_STATES = new Set(
-  (
-    'AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC ' +
-    'SD TN TX UT VT VA WA WV WI WY'
-  ).split(' '),
-);
+/** The 50 states and the District of Columbia (the states the checkout offers), with the name used in messages. */
+export const US_STATES: Record<string, string> = {
+  AL: 'Alabama',
+  AK: 'Alaska',
+  AZ: 'Arizona',
+  AR: 'Arkansas',
+  CA: 'California',
+  CO: 'Colorado',
+  CT: 'Connecticut',
+  DE: 'Delaware',
+  DC: 'the District of Columbia',
+  FL: 'Florida',
+  GA: 'Georgia',
+  HI: 'Hawaii',
+  ID: 'Idaho',
+  IL: 'Illinois',
+  IN: 'Indiana',
+  IA: 'Iowa',
+  KS: 'Kansas',
+  KY: 'Kentucky',
+  LA: 'Louisiana',
+  ME: 'Maine',
+  MD: 'Maryland',
+  MA: 'Massachusetts',
+  MI: 'Michigan',
+  MN: 'Minnesota',
+  MS: 'Mississippi',
+  MO: 'Missouri',
+  MT: 'Montana',
+  NE: 'Nebraska',
+  NV: 'Nevada',
+  NH: 'New Hampshire',
+  NJ: 'New Jersey',
+  NM: 'New Mexico',
+  NY: 'New York',
+  NC: 'North Carolina',
+  ND: 'North Dakota',
+  OH: 'Ohio',
+  OK: 'Oklahoma',
+  OR: 'Oregon',
+  PA: 'Pennsylvania',
+  RI: 'Rhode Island',
+  SC: 'South Carolina',
+  SD: 'South Dakota',
+  TN: 'Tennessee',
+  TX: 'Texas',
+  UT: 'Utah',
+  VT: 'Vermont',
+  VA: 'Virginia',
+  WA: 'Washington',
+  WV: 'West Virginia',
+  WI: 'Wisconsin',
+  WY: 'Wyoming',
+};
 
 const REQUIRED = [
   ['firstName', 'first name'],
@@ -101,9 +149,15 @@ export function checkoutAddress(which: 'shipping' | 'billing') {
         );
       cleaned.postalCode = shown;
     } else if (country === 'US') {
-      if (!US_STATES.has(province)) throw refuse('choose a state.');
+      if (!US_STATES[province]) throw refuse('choose a state.');
       const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(postal);
       if (!zip) throw refuse('enter the ZIP code as 12345 or 12345-6789.');
+      const states = statesOfZip(postal);
+      if (states && !states.includes(province))
+        throw refuse(
+          `the ZIP code ${zip[1]} is in ${states.map((c) => US_STATES[c]).join(' or ')}, but the state chosen is ${US_STATES[province]}. ` +
+            'Check the ZIP code and the state.',
+        );
       cleaned.postalCode = zip[2] ? `${zip[1]}-${zip[2]}` : zip[1];
     } else {
       throw refuse('we ship to Canada and the United States only.');
