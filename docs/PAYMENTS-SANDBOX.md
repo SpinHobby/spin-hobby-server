@@ -58,7 +58,7 @@ empty page, that is fine: the approval counts, and the check goes on by itself. 
 | `--out <folder>`          | Where the report goes (default `payments-sandbox-reports`, ignored by git) |
 
 For example `npm run payments:sandbox -- --skip-paypal`. You can run it as often as you like: order numbers start at the clock, so a new run
-never meets the payments of an earlier one.
+never meets the payments of an earlier one. Do not run two checks at the same time on one account: they could get the same order numbers.
 
 ## 3. Read the report
 
@@ -73,7 +73,8 @@ no buyer details.
 | **by hand** | Needs a person and a browser. The steps are in the report                                              |
 
 The command ends with exit code 0 when nothing differs, 1 when something differs or a provider could not be reached, and 2 when it refused to
-start. Cases that were "not run" for lack of keys or approval do not change the code, so look at the count too.
+start. A case that differs can also have a reason next to it: the provider stopped answering after the difference was found. Cases that were
+"not run" for lack of keys or approval do not change the code, so look at the count too.
 
 A case that differs is not always a fault in the shop: a provider may use another code than its documentation says. Keep the report and have
 it looked at before changing anything.

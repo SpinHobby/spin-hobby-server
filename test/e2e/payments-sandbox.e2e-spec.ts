@@ -146,6 +146,21 @@ describe('payments:sandbox, against a stand-in', () => {
           squareMinimum: 50,
           squareDropsOn: 'cnon:card-nonce-rejected-cvv',
           neverApproved: true,
+          squareLookup: (kind, held, order) => {
+            const down = { status: 503, body: {} };
+            const total = order?.total_money.amount;
+            // the 1 dollar order: a difference first, then no answer
+            if (total === 100)
+              return kind === 'orders'
+                ? { status: 200, body: { order: { ...held, reference_id: 'another' } } }
+                : down;
+            if (kind !== 'payments') return undefined;
+            // the sale: no answer, and nothing that differs
+            if (order?.line_items[0].base_price_money.amount === 4000) return down;
+            // the discount code: Square does not know the payment
+            if (order?.total_discount_money.amount === 390) return { status: 404, body: {} };
+            return undefined;
+          },
         },
         SANDBOX,
         ['--skip-build', '--paypal-wait', '0'],
@@ -158,7 +173,7 @@ describe('payments:sandbox, against a stand-in', () => {
       expect(
         differs.map((c: Case) => c.id),
         printed,
-      ).toEqual(['square-one-cent']);
+      ).toEqual(['square-discount-code', 'square-one-cent', 'square-one-dollar']);
       expect(byId('square-one-cent').calls).toContainEqual(
         expect.objectContaining({ status: 400, codes: ['INVALID_REQUEST_ERROR/AMOUNT_TOO_LOW'] }),
       );
@@ -167,6 +182,20 @@ describe('payments:sandbox, against a stand-in', () => {
         result: 'not run',
         reason: 'Square: connection lost, so the outcome is not known',
       });
+      // what was found before Square stopped answering still counts, and is printed
+      const noAnswer = 'Square answered 503 when asked (no code)';
+      const failed = (id: string) => byId(id).checks.filter((c) => !c.ok);
+      expect(byId('square-one-dollar').reason).toBe(noAnswer);
+      expect(failed('square-one-dollar')).toMatchObject([{ found: 'another' }]);
+      expect(printed).toMatch(/names the shop's order: expected "spin-hobby-\d+", found "another"/);
+      expect(byId('square-sale-price')).toMatchObject({ result: 'not run', reason: noAnswer });
+      expect(failed('square-sale-price')).toEqual([]);
+      expect(failed('square-discount-code')).toMatchObject([
+        { found: 'Square answered 404 when asked (no code)' },
+      ]);
+      expect(printed).toMatch(/\b3 differ,/);
+      // a case that was not run shows what it saw too
+      expect(printed).toContain('the buyer is told the card was declined: expected');
       expect(byId('square-wrong-postal-code').result).toBe('pass'); // the run goes on
       expect(byId('paypal-approved').reason).toMatch(/nobody approved/);
       expect(byId('paypal-rest-refund').result).toBe('not run');

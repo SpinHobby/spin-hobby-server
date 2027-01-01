@@ -18,7 +18,7 @@ import {
   Stop,
   Trial,
 } from './payments-sandbox/cases.mjs';
-import { ProviderReader, Unreachable } from './payments-sandbox/providers.mjs';
+import { NotHeld, ProviderReader, Unreachable } from './payments-sandbox/providers.mjs';
 import { callLine, countResults, RESULTS, saveReport } from './payments-sandbox/report.mjs';
 import {
   readOptions,
@@ -57,7 +57,10 @@ function build(skip) {
   );
 }
 
-/** Runs one case and says how it went. A provider that stopped answering part-way makes it "not run", never "differs". */
+/**
+ * Runs one case and says how it went. When one of the shop's own calls was lost, what differs may only follow from that, so the case is
+ * "not run". When only this script's look at the provider failed, the differences found before it still count.
+ */
 async function runCase(c, provider, env) {
   await env.shop.takeCalls(); // what an earlier case left behind is not this one's
   const trial = new Trial(env);
@@ -69,6 +72,8 @@ async function runCase(c, provider, env) {
     if (error instanceof Unreachable) {
       unreachable = true;
       reason = error.message;
+    } else if (error instanceof NotHeld) {
+      trial.expect('the provider holds what the shop recorded', 'yes', error.message);
     } else if (error instanceof NotRun) reason = error.message;
     else if (!(error instanceof Stop)) {
       // the shop itself did not answer, or this script is wrong: shown, and counted as a difference
@@ -78,11 +83,12 @@ async function runCase(c, provider, env) {
   const calls = await env.shop.takeCalls();
   const lost = calls.find((call) => call.lost);
   const differs = trial.checks.some((check) => !check.ok);
-  if (lost && differs) {
+  const unknown = lost && differs;
+  if (unknown) {
     unreachable = true;
     reason = `${lost.provider}: ${lost.lost}, so the outcome is not known`;
   }
-  const result = unreachable || reason ? 'not run' : differs ? 'differs' : 'pass';
+  const result = differs && !unknown ? 'differs' : reason ? 'not run' : 'pass';
   return {
     id: c.id,
     title: c.title,
@@ -101,8 +107,9 @@ function print(c) {
   say(
     `  ${RESULTS[c.result].padEnd(8)}${c.provider}: ${c.title}${c.reason ? ` (${c.reason})` : ''}`,
   );
-  if (c.result !== 'differs') return;
-  for (const k of c.checks.filter((check) => !check.ok))
+  const failed = (c.checks ?? []).filter((check) => !check.ok);
+  if (!failed.length) return;
+  for (const k of failed)
     say(
       `            ${k.what}: expected ${JSON.stringify(k.expected)}, found ${JSON.stringify(k.found)}`,
     );

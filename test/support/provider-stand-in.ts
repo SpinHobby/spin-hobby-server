@@ -11,6 +11,8 @@ export interface StandInQuirks {
   squareMinimum?: number;
   /** Square drops the connection on this card token. */
   squareDropsOn?: string;
+  /** Another answer when a Square order or payment is looked up (`order` is the order it belongs to); undefined for the usual one. */
+  squareLookup?: (kind: string, held: any, order: any) => Answer | undefined;
   /** What Square says the location sells in. */
   currency?: string;
   /** PayPal never sees the buyer approve. */
@@ -142,7 +144,8 @@ export async function startProviderStandIn(quirks: StandInQuirks = {}) {
         return squareError(400, 'INVALID_REQUEST_ERROR', 'VERSION_MISMATCH');
       Object.assign(held, { state: body.order.state, version: held.version + 1 });
     }
-    return ok({ [kind.slice(0, -1)]: held });
+    const other = quirks.squareLookup?.(kind, held, orders.get(held.order_id ?? held.id));
+    return other ?? ok({ [kind.slice(0, -1)]: held });
   }
 
   function createPayPalOrder(body: any): Answer {

@@ -8,6 +8,8 @@ const PAYPAL = 'https://api-m.sandbox.paypal.com';
 
 /** The provider could not be reached or read; the case can't be finished. */
 export class Unreachable extends Error {}
+/** The provider answered that it has no such order or payment: a difference, since the shop recorded it. */
+export class NotHeld extends Error {}
 
 export class ProviderReader {
   constructor(settings) {
@@ -26,11 +28,11 @@ export class ProviderReader {
       const body = await res.json().catch(() => ({}));
       if (res.ok) return body;
       const { codes = [] } = facts(body);
-      throw new Unreachable(
+      throw new (res.status === 404 ? NotHeld : Unreachable)(
         `${provider} answered ${res.status} when asked (${[...codes, body.error].filter((c) => typeof c === 'string').join(', ') || 'no code'})`,
       );
     } catch (error) {
-      if (error instanceof Unreachable) throw error;
+      if (error instanceof Unreachable || error instanceof NotHeld) throw error;
       throw new Unreachable(`${provider} could not be reached`);
     }
   }
