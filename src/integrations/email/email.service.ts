@@ -191,13 +191,8 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     clearInterval(this.timer);
   }
 
-  /** Sends now, or queues it (near Resend's limit, or an order email while Resend is down): true either way; false when it could not be sent or queued. */
-  async send(
-    to: string,
-    subject: string,
-    html: string,
-    kind: EmailKind = 'order',
-  ): Promise<boolean> {
+  /** `kind` is always said, never assumed: it decides who waits near the limit. Sends now, or queues it (near Resend's limit, or an order email while Resend is down): true either way; false when it could not be sent or queued. */
+  async send(to: string, subject: string, html: string, kind: EmailKind): Promise<boolean> {
     return (await this.deliver(to, subject, html, kind)) !== 'failed';
   }
 
@@ -214,7 +209,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     to: string,
     subject: string,
     html: string,
-    kind: EmailKind = 'order',
+    kind: EmailKind,
     options: { queue?: boolean; idempotencyKey?: string } = {},
   ): Promise<'sent' | 'queued' | 'failed' | 'no-room'> {
     const queue = options.queue ?? true;

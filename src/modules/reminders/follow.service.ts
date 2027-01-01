@@ -11,6 +11,8 @@ export const ANNOUNCE_WITHIN_DAYS = 14;
 
 /** The weekly digest ("every new pre-order"): at most one email this often per follower. */
 export const DIGEST_EVERY_DAYS = 7;
+/** At most this many digests in one round, so a long follower list does not hold up the other reminders. */
+export const DIGESTS_A_ROUND = 50;
 /** How the weekly digest's follow is named (its stop link says "Stop news about every new pre-order"). */
 export const ALL_PREORDERS = 'every new pre-order';
 
@@ -143,24 +145,31 @@ export class FollowService {
 
   /**
    * The weekly digest: each "every new pre-order" follower whose last digest (or sign-up) is a week old gets the pre-orders announced
-   * since then that are still open, in one email. Nothing new: nothing sent, and they're checked again next time. Returns how many
-   * emails went out.
+   * since then that are still open, in one email, longest waiting first. Nothing new: nothing sent, and they're checked again next
+   * time. Never queues: when Resend's limit for news is near, or Resend says wait, the round stops and everyone left is picked up in a
+   * later one. Returns how many emails went out.
    */
   async digestDue(now = new Date()) {
     if (!this.email.configured) return 0;
+    const weekAgo = new Date(now.getTime() - DIGEST_EVERY_DAYS * 86_400_000).toISOString();
     const due = await this.db.many<{
       id: string;
       email: string;
       name: string;
       token: string;
+      last_sent_at: string | null;
       since: string;
     }>(
-      `select id, email, name, token, coalesce(last_sent_at, created_at) as since from public.follows
-        where kind = 'all' and coalesce(last_sent_at, created_at) <= $1`,
-      [new Date(now.getTime() - DIGEST_EVERY_DAYS * 86_400_000).toISOString()],
+      `select id, email, name, token, last_sent_at, coalesce(last_sent_at, created_at) as since
+         from public.follows
+        where kind = 'all' and coalesce(last_sent_at, created_at) <= $1
+        order by coalesce(last_sent_at, created_at), id`,
+      [weekAgo],
     );
     let sent = 0;
+    let tried = 0;
     for (const f of due) {
+      if (tried >= DIGESTS_A_ROUND) break;
       const products = await this.db.many<StorefrontProductRow>(
         `select p.* from public.storefront_products p
            join public.preorder_announcements a on a.square_item_id = p.id
@@ -174,23 +183,44 @@ export class FollowService {
         ],
       );
       if (!products.length) continue;
+      if (await this.email.willQueue('news')) break;
+      // take this week's digest before sending it, so a crash, a lost answer or a second server never sends two
+      const claimed = await this.db.one(
+        `update public.follows set last_sent_at = $2
+          where id = $1 and coalesce(last_sent_at, created_at) <= $3 returning id`,
+        [f.id, now.toISOString(), weekAgo],
+      );
+      if (!claimed) continue; // stopped since the round began, or another server took it
+      tried++;
       const subject =
         products.length === 1
           ? `New pre-order at Spin Hobby: ${products[0].name}`
           : `${products.length} new pre-orders at Spin Hobby`;
-      const ok = await this.email
-        .send(
+      const result = await this.email
+        .deliver(
           f.email,
           subject.slice(0, 150),
           this.email.preorderNewsHtml(products, [{ ...f, kind: 'all' }]),
+          'news',
+          { queue: false },
         )
-        .catch(() => false);
-      if (!ok) continue;
-      await this.db.exec('update public.follows set last_sent_at = $2 where id = $1', [
-        f.id,
-        now.toISOString(),
-      ]);
-      sent++;
+        .catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+      if (result === 'sent') {
+        sent++;
+        continue;
+      }
+      if (result === 'no-room') {
+        // not sent and not kept: give the week back, so a later round sends it
+        await this.db.exec('update public.follows set last_sent_at = $2 where id = $1', [
+          f.id,
+          f.last_sent_at,
+        ]);
+        break;
+      }
+      // it may still have left, so it is not tried again
+      this.logger.warn(
+        `A weekly pre-order digest was not sent (${result === 'failed' ? 'the mail provider refused it' : result}); it will not be tried again.`,
+      );
     }
     if (sent) this.logger.log(`Sent ${sent} weekly pre-order digest${sent === 1 ? '' : 's'}.`);
     return sent;

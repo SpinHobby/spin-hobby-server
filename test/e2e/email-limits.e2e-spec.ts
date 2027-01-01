@@ -31,7 +31,7 @@ describe("Resend's plan limits", () => {
     process.env.RESEND_MONTHLY_LIMIT = '3000';
     const mail = mockFetch({ 'api.resend.com': () => ({ id: 'e' }) });
     try {
-      expect(await email.send('fan@gmail.com', 'Your order', '<p>x</p>')).toBe(true);
+      expect(await email.send('fan@gmail.com', 'Your order', '<p>x</p>', 'order')).toBe(true);
     } finally {
       mail.restore();
     }

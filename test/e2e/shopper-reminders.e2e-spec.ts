@@ -1,4 +1,5 @@
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { EmailService } from '../../src/integrations/email/email.service.js';
 import { RemindersScheduler } from '../../src/modules/reminders/reminders.scheduler.js';
 import { mockFetch, seedProduct, signUp } from '../support/harness.js';
 import { address, startShop } from '../support/shop.js';
@@ -520,6 +521,89 @@ describe('weekly digest of every new pre-order', () => {
     expect(digest.html).toContain('New pre-order at Spin Hobby:');
     expect(digest.html).not.toContain('Emilia'); // announced before they signed up
     expect(digest.html).toContain('Stop news about every new pre-order');
+  });
+
+  describe('near the email limit', () => {
+    const due = async (...emails: string[]) => {
+      await pglite.query("delete from public.follows where kind = 'all'");
+      for (const [i, email] of emails.entries())
+        await pglite.query(
+          `insert into public.follows (email, kind, name, created_at)
+           values ($1, 'all', 'every new pre-order', now() - make_interval(days => $2))`,
+          [email, 20 - i], // the first one has waited longest
+        );
+    };
+    const usedToday = (n: number) =>
+      pglite.query(
+        `insert into public.email_usage (day, sent) values ((now() at time zone 'utc')::date, $1)
+         on conflict (day) do update set sent = excluded.sent`,
+        [n],
+      );
+    const lastSent = async () =>
+      (
+        await pglite.query<{ email: string; done: boolean }>(
+          "select email, last_sent_at is not null as done from public.follows where kind = 'all' order by created_at",
+        )
+      ).rows.map((f) => f.done);
+    const digests = (m: ReturnType<typeof mockFetch>) => sent(m).map((e) => e.to[0]);
+    const queued = async () => (await pglite.query('select 1 from public.email_queue')).rows.length;
+
+    beforeEach(() => {
+      process.env.RESEND_DAILY_LIMIT = '10';
+    });
+    afterEach(async () => {
+      process.env.RESEND_DAILY_LIMIT = '0';
+      await pglite.query('delete from public.email_usage');
+    });
+
+    it('leaves the last places to order emails and goes out once there is room, longest waiting first', async () => {
+      await due('first@example.com', 'second@example.com');
+      await usedToday(8); // news stops at 80%
+      const mail = resend();
+      try {
+        expect((await scheduler.run()).digests).toBe(0);
+        expect(sent(mail)).toHaveLength(0);
+        expect(await queued()).toBe(0);
+        expect(await lastSent()).toEqual([false, false]);
+        expect(
+          await app.get(EmailService).deliver('buyer@example.com', 'Order', '<p>x</p>', 'order'),
+        ).toBe('sent');
+
+        await usedToday(7); // room for one
+        mail.calls.length = 0;
+        expect((await scheduler.run()).digests).toBe(1);
+        expect(digests(mail)).toEqual(['first@example.com']);
+        expect(await lastSent()).toEqual([true, false]);
+
+        await usedToday(0);
+        expect((await scheduler.run()).digests).toBe(1);
+        expect(digests(mail)).toEqual(['first@example.com', 'second@example.com']);
+        expect(await queued()).toBe(0);
+      } finally {
+        mail.restore();
+      }
+    });
+
+    it('keeps the week when Resend says wait (429), and never repeats one whose answer was lost', async () => {
+      await due('answer@example.com');
+      let answer: () => unknown = () => new Response('{}', { status: 429 });
+      const mail = mockFetch({ 'api.resend.com': () => answer() });
+      try {
+        expect((await scheduler.run()).digests).toBe(0);
+        expect(await lastSent()).toEqual([false]);
+        answer = () => {
+          throw new Error('The operation was aborted due to timeout');
+        };
+        expect((await scheduler.run()).digests).toBe(0);
+        expect(await lastSent()).toEqual([true]);
+        answer = () => ({ id: 'mail' });
+        expect((await scheduler.run()).digests).toBe(0);
+        expect(sent(mail)).toHaveLength(2);
+        expect(await queued()).toBe(0);
+      } finally {
+        mail.restore();
+      }
+    });
   });
 });
 

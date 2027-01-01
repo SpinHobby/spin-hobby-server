@@ -97,7 +97,7 @@ before it ships; if staff do, the email is a false alarm, and it says so.
 Resend's free plan allows about 100 emails a day and 3,000 a month (check resend.com/pricing). The API counts every email it sends
 (`email_usage`, per UTC day) and, near a limit, keeps emails in a queue (`email_queue`) instead of losing them:
 
-- news and reminders (restock alerts, cart reminders, pre-order news) stop at 80% of the limit, leaving the rest for what matters;
+- news and reminders (restock alerts, cart reminders, pre-order news and its weekly digest) stop at 80% of the limit, leaving the rest for what matters;
 - the owner's emails to the list (Send news) stop at 60%, leaving a part for the emails shoppers asked for;
 - sign-up codes and order emails (receipts, shipped, refunds) keep going until the limit itself;
 - anything Resend turns away with 429 is queued too;
@@ -207,6 +207,13 @@ of 300 takes about five days: a longer list needs a paid plan and higher `RESEND
   a minute that go out.
 
 To try it on your computer: `EMAIL_BROADCASTS=on SHOP_MAILING_ADDRESS="1 Example St, Calgary" npm run dev:local`, with Mailpit running.
+
+## The weekly pre-order digest
+
+Someone who follows "every new pre-order" gets one email a week with what was announced since their last one
+(`FollowService.digestDue`). It is news, so it stops at 80% of Resend's limit. It never queues: at the limit, or when Resend answers
+"wait" (429), the round stops and the others are picked up in a later round, longest waiting first, at most 50 a round. The week is
+taken before sending; if sending fails outright, a warning is logged and that digest is not tried again.
 
 ## New arrivals of a series, maker or character
 
