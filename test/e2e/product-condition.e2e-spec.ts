@@ -91,6 +91,7 @@ describe("a product's condition and its box's", () => {
       .send({
         name: 'Rem plush',
         priceCents: 2000,
+        stockCount: 1,
         condition: 'used',
         boxCondition: 'opened',
       })

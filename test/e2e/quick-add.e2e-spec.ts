@@ -16,7 +16,9 @@ const PHOTO = (n: number) =>
 const JAN = '4901234567894';
 
 /** Stands in for Square and our photo storage. `name` is what Square reports back for the new item. */
-const fakes = (copy: { name?: string; images?: string[]; upc?: string; stock?: string } = {}) =>
+const fakes = (
+  copy: { name?: string; images?: string[]; upc?: string; stock?: string; track?: boolean } = {},
+) =>
   mockFetch({
     'https://proj.supabase.co/storage/v1/object/public/product-images/': () =>
       new Response(Buffer.from('not-really-a-photo'), {
@@ -45,6 +47,7 @@ const fakes = (copy: { name?: string; images?: string[]; upc?: string; stock?: s
                       name: 'Regular',
                       price_money: { amount: 4200 },
                       upc: copy.upc ?? JAN,
+                      ...(copy.track === undefined ? {} : { track_inventory: copy.track }),
                     },
                   },
                 ],
@@ -326,6 +329,64 @@ describe('the stock of a new product', () => {
     try {
       const res = await http.post('/admin/products/quick-add').set(as).send(body()).expect(502);
       expect(res.body.error).toMatch(/Square counted 2 in stock, not 3\. Nothing was added/);
+    } finally {
+      restore(s, net);
+    }
+  });
+});
+
+describe('a new product whose stock is not tracked', () => {
+  const untracked = body({ stockCount: null });
+  const clean = () =>
+    pglite.query("delete from public.catalog_products where square_item_id = 'SQ_QA'");
+
+  it('is not counted in Square either, so it can be bought straight away', async () => {
+    await clean();
+    const s = spies();
+    const net = fakes({ track: false });
+    try {
+      await http.post('/admin/products/quick-add').set(as).send(untracked).expect(200);
+      expect(s.create).toHaveBeenCalledWith(expect.objectContaining({ trackInventory: false }));
+      expect(s.stock).not.toHaveBeenCalled();
+      const listed = (await http.get('/admin/catalog?q=SQ_QA').set(as).expect(200)).body.items[0];
+      expect(listed).toMatchObject({ id: 'SQ_QA', stockCount: null });
+      expect((await http.get('/products?ids=SQ_QA')).body.items[0].status).toBe('in');
+    } finally {
+      restore(s, net);
+    }
+  });
+
+  it('is undone, not reported as added, when Square counts it after all', async () => {
+    await clean();
+    const s = spies();
+    const net = fakes({ stock: '0' });
+    try {
+      const res = await http.post('/admin/products/quick-add').set(as).send(untracked).expect(502);
+      expect(res.body.error).toMatch(/the stock differs/);
+      expect(s.remove).toHaveBeenCalledWith('SQ_QA');
+    } finally {
+      restore(s, net);
+    }
+  });
+
+  it('stays counted when it is a pre-order, or when a number was typed', async () => {
+    await clean();
+    const s = spies();
+    const net = fakes({ stock: '0' });
+    try {
+      await http
+        .post('/admin/products/quick-add')
+        .set(as)
+        .send({ ...untracked, availability: 'preorder', orderByDate: '2099-01-31' })
+        .expect(200);
+      expect(s.create.mock.calls[0][0]).not.toHaveProperty('trackInventory');
+      await clean();
+      await http
+        .post('/admin/products/quick-add')
+        .set(as)
+        .send(body({ stockCount: 0 }))
+        .expect(200);
+      expect(s.create.mock.calls[1][0]).not.toHaveProperty('trackInventory');
     } finally {
       restore(s, net);
     }

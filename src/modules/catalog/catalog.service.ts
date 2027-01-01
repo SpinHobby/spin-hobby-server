@@ -817,7 +817,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       ),
       // what sold lately, with a photo: proof the shop sells, and where a shopper can ask for another (POST /requests)
       this.db.many<StorefrontProductRow>(
-        "select * from public.storefront_products where status = 'out' and cardinality(images) > 0 order by updated_at desc, id limit 12",
+        // the snapshot's date is when its stock last changed: when it ran out
+        `select sp.* from public.storefront_products sp
+           join public.inventory_snapshots i on i.square_variation_id = sp.variation_id
+          where sp.status = 'out' and cardinality(sp.images) > 0
+          order by i.updated_at desc, sp.id limit 12`,
       ),
       this.topSeries(),
     ]);

@@ -17,7 +17,7 @@ shop's own computer. This is how its drafts reach the admin. Nothing it sends is
 
 ## What "add" does
 
-`POST /admin/imports/:id/add` takes the same body as the quick add (`POST /admin/products/quick-add`) and calls it with the draft's photo, so a draft becomes
+`POST /admin/imports/:id/add` takes the same body as the quick add (`POST /admin/products/quick-add`; `stockCount` is required unless it is a pre-order) and calls it with the draft's photo, so a draft becomes
 a product the same way a hand-typed one does: Square item, series, storefront details, and undone again if any step fails. The draft stays a draft when
 the add fails. The form keeps the product off the website by default.
 
@@ -115,7 +115,7 @@ downloads the photo, and stops there when the answer is yes. **This section is t
   listing whose version is "Snow", when nothing else read off the box says more. That is why the card shows the photo beside the listing, and
   staff compare them before adding stock. So can a "version" that is really a series or a maker the shop has nowhere but in that listing's title,
   outside brackets, or that writes one in a way the shop does not know.
-- Hidden products count. Archived ones do not, nor ones sold as used, opened or damaged.
+- Hidden products count, those archived in Square too (`hidden` is true for both). Retired ones do not, nor ones sold as used, opened or damaged.
 - Any error, and a 404 from an API from before this, means "carry on as always" to the photo computer.
 
 **The mark on a draft.** The short draft (the photo as taken, the listing's name as title) carries `alreadyListed: { by, productIds }`, kept in `details`.

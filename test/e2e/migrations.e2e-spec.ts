@@ -1,5 +1,12 @@
 import type { PGlite } from '@electric-sql/pglite';
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Logger } from '@nestjs/common';
@@ -28,9 +35,13 @@ async function productionLike(appliedCount: number) {
   return { pglite, driver, service: new MigrationService(new Db(driver)) };
 }
 
+/** The copies made by the running test, removed when it ends. */
+const copies: string[] = [];
+
 /** A copy of the real migrations plus `extra` files, as MIGRATIONS_DIR. */
 function migrationsWith(extra: Record<string, string>) {
   const dir = mkdtempSync(join(tmpdir(), 'mig-'));
+  copies.push(dir);
   for (const f of FILES) copyFileSync(join(SOURCE, f), join(dir, f));
   for (const [file, sql] of Object.entries(extra)) writeFileSync(join(dir, file), sql);
   process.env.MIGRATIONS_DIR = dir;
@@ -52,6 +63,7 @@ beforeEach(() => {
 afterEach(() => {
   errors.mockRestore();
   process.env.MIGRATIONS_DIR = SOURCE;
+  for (const dir of copies.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 describe('migrations on start', () => {
@@ -218,6 +230,52 @@ describe('20261218020000_order_shop_restocked_at', () => {
     await pglite.exec(sql);
     const rows = await pglite.query('select shop_restocked_at from public.orders');
     expect(rows.rows).toEqual([{ shop_restocked_at: null }]);
+    await pglite.close();
+  });
+});
+
+describe('20270102120000_updated_at_only_on_change', () => {
+  it('dates each count from its latest paid order, or from when the product was added', async () => {
+    const FILE = '20270102120000_updated_at_only_on_change.sql';
+    const { pglite } = await createDatabase({ migrations: FILES.filter((f) => f < FILE) });
+    for (const id of ['SOLD', 'NEVER']) {
+      await pglite.query(
+        "insert into public.catalog_products (square_item_id, name, source) values ($1, $1, 'square')",
+        [id],
+      );
+      await pglite.query(
+        "insert into public.catalog_variations (square_variation_id, square_item_id, price_cents, created_at) values ($1, $1, 1000, '2026-10-01T00:00:00Z')",
+        [id],
+      );
+      await pglite.query(
+        'insert into public.inventory_snapshots (square_variation_id, quantity) values ($1, 0)',
+        [id],
+      );
+    }
+    for (const paidAt of ['2026-12-05T00:00:00Z', '2026-12-20T00:00:00Z', null])
+      await pglite.query(
+        `with o as (
+           insert into public.orders (status, provider, paid_at, subtotal_cents, shipping_cents, total_cents, shipping_method, billing_email, billing_address, shipping_address)
+           values ('paid', 'square', $1, 1000, 0, 1000, 'standard', 'fan@example.com', '{}', '{}') returning id)
+         insert into public.order_items (order_id, square_item_id, square_variation_id, name, unit_price_cents, quantity)
+         select id, 'SOLD', 'SOLD', 'Sold', 1000, 1 from o`,
+        [paidAt],
+      );
+    const sql = readFileSync(join(SOURCE, FILE), 'utf8');
+    await pglite.exec(sql);
+    const dates = async () =>
+      (
+        await pglite.query(
+          "select square_variation_id as id, to_char(updated_at at time zone 'UTC', 'YYYY-MM-DD') as day from public.inventory_snapshots order by 1",
+        )
+      ).rows;
+    const expected = [
+      { id: 'NEVER', day: '2026-10-01' },
+      { id: 'SOLD', day: '2026-12-20' },
+    ];
+    expect(await dates()).toEqual(expected);
+    await pglite.exec(sql); // safe to run twice
+    expect(await dates()).toEqual(expected);
     await pglite.close();
   });
 });

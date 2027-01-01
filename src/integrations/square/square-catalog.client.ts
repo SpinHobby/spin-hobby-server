@@ -12,7 +12,7 @@ import {
 } from '../../config/square.config.js';
 import type { ExternalJson } from '../../common/external-json.js';
 import type { PhotoSide } from '../../common/photo-side.js';
-import { isHiddenInSquareItself } from './visibility.js';
+import { isArchived, isHiddenInSquareItself } from './visibility.js';
 import { AppError, errorText } from '../../common/errors.js';
 import { escapeHtml } from '../../common/html.js';
 
@@ -61,6 +61,13 @@ const refusedForContent = (error: unknown) =>
   error.status < 500 &&
   ![401, 403, 429].includes(error.status) &&
   error.code !== 'RATE_LIMITED';
+
+/**
+ * Square takes a stock adjustment only within 24 hours of its `occurred_at`. One that could not be made is asked again with the same
+ * time for this long, then with a time this much later, and so on.
+ */
+const ADJUSTMENT_STEP_MS = 12 * 60 * 60_000;
+const MAX_KEY = 128;
 
 /** A response body as JSON ({} when empty), or null when it isn't JSON (an outage page, say). */
 function parseJson(text: string): ExternalJson | null {
@@ -582,6 +589,11 @@ export class SquareCatalogClient {
         'This product is hidden in Square itself (its online visibility or location availability). Show it in the Square Dashboard, then try again.',
         409,
       );
+    if (!hidden && isArchived(existing))
+      throw new AppError(
+        'This product is archived in Square. Use "Unarchive & show" to put it back on the website.',
+        409,
+      );
     const categories = ((existing.item_data.categories ?? []) as { id: string }[]).filter(Boolean);
     const marked = categories.some((c) => c.id === CASHIER_CATEGORY_ID);
     if (marked === hidden) return categories.map((c) => c.id); // already in the wanted state: no write
@@ -692,6 +704,8 @@ export class SquareCatalogClient {
     categoryId?: string;
     /** Barcode (UPC / EAN / JAN), digits only; Square's POS scans it. */
     upc?: string;
+    /** false: Square does not count it, so it can always be bought. Counted when left out. */
+    trackInventory?: boolean;
   }) {
     const locationId = squareLocationId();
     const categories = this.categoriesFor(item.categoryId, item.hidden);
@@ -725,7 +739,7 @@ export class SquareCatalogClient {
                 pricing_type: 'FIXED_PRICING',
                 price_money: { amount: item.price, currency: Currency.Cad },
                 // the shop counts what it has: without this the stock set right after is not tracked
-                track_inventory: true,
+                track_inventory: item.trackInventory ?? true,
                 ...(item.upc ? { upc: item.upc } : {}),
               },
             },
@@ -838,9 +852,10 @@ export class SquareCatalogClient {
     return updatedItem;
   }
 
-  // Current tracked counts for the given item VARIATION ids at this location.
-  // A variation missing from the returned map is untracked in Square - treat
-  // that as unlimited stock, not zero.
+  // Current IN_STOCK counts for the given item VARIATION ids at this location.
+  // Square keeps one count per state (damaged, sold, reserved ...), so only the
+  // in-stock one is asked for and read. A variation missing from the returned
+  // map has no in-stock count: untracked in Square, or never counted in.
   async getInventoryCounts(variationIds: string[]): Promise<Record<string, number>> {
     if (variationIds.length === 0) return {};
 
@@ -848,10 +863,12 @@ export class SquareCatalogClient {
     const page = await this.client.inventory.batchGetCounts({
       catalogObjectIds: variationIds,
       locationIds: locationId ? [locationId] : undefined,
+      states: ['IN_STOCK'],
     });
 
     const counts: Record<string, number> = {};
     for await (const count of page) {
+      if (count.state && count.state !== 'IN_STOCK') continue;
       if (count.catalogObjectId && count.quantity != null) {
         counts[count.catalogObjectId] = Number(count.quantity);
       }
@@ -892,8 +909,12 @@ export class SquareCatalogClient {
 
   /**
    * Changes a variation's stock by `delta` units as one Square adjustment (not an absolute count, so a sale at the till at the same moment is
-   * not overwritten): a sale elsewhere moves units from IN_STOCK to SOLD, units coming back move from NONE to IN_STOCK. `idempotencyKey`
-   * makes a retry of the same change count once (Square keeps it for 24 hours or more).
+   * not overwritten): a sale elsewhere moves units from IN_STOCK to SOLD, units coming back move from NONE to IN_STOCK.
+   *
+   * `idempotencyKey` and `occurredAt` name the change: a caller that tries again passes the same two, however much later, and the change
+   * counts once. Within 12 hours the very same request is sent again. After that Square would refuse the old time (and may have
+   * forgotten the key), so Square is first asked whether an earlier try was applied, and if not the change is sent with a later time and
+   * a key of its own, again the same for each try of the next 12 hours. When Square cannot say, nothing is sent and this throws.
    */
   async adjustStock(
     variationId: string,
@@ -903,22 +924,69 @@ export class SquareCatalogClient {
   ): Promise<void> {
     if (!delta) return;
     const locationId = squareLocationId();
+    const key = idempotencyKey.slice(0, MAX_KEY);
+    const adjustment = {
+      referenceId: key, // so a later try finds it
+      catalogObjectId: variationId,
+      fromLocationId: locationId,
+      toLocationId: locationId,
+      fromState: delta < 0 ? ('IN_STOCK' as const) : ('NONE' as const),
+      toState: delta < 0 ? ('SOLD' as const) : ('IN_STOCK' as const),
+      quantity: String(Math.abs(delta)),
+      occurredAt,
+    };
+    const first = Date.parse(occurredAt);
+    const steps = Math.max(0, Math.floor((Date.now() - first) / ADJUSTMENT_STEP_MS)) || 0;
+    if (steps && (await this.adjustmentMade(adjustment))) return;
+    const suffix = steps ? `-r${steps}` : '';
     await this.client.inventory.batchCreateChanges({
-      idempotencyKey: idempotencyKey.slice(0, 128),
+      idempotencyKey: key.slice(0, MAX_KEY - suffix.length) + suffix,
       changes: [
         {
           type: 'ADJUSTMENT' as const,
-          adjustment: {
-            catalogObjectId: variationId,
-            fromLocationId: locationId,
-            toLocationId: locationId,
-            fromState: delta < 0 ? ('IN_STOCK' as const) : ('NONE' as const),
-            toState: delta < 0 ? ('SOLD' as const) : ('IN_STOCK' as const),
-            quantity: String(Math.abs(delta)),
-            occurredAt,
-          },
+          adjustment: steps
+            ? {
+                ...adjustment,
+                occurredAt: new Date(first + steps * ADJUSTMENT_STEP_MS).toISOString(),
+              }
+            : adjustment,
         },
       ],
     });
+  }
+
+  /**
+   * Did Square apply this adjustment in an earlier try? Known by its reference, or, for one made before references were sent, by being the
+   * same change at the same moment.
+   */
+  private async adjustmentMade(wanted: {
+    referenceId: string;
+    catalogObjectId: string;
+    fromState: string;
+    toState: string;
+    quantity: string;
+    occurredAt: string;
+  }): Promise<boolean> {
+    const locationId = squareLocationId();
+    const at = Date.parse(wanted.occurredAt);
+    const changes = await this.client.inventory.batchGetChanges({
+      catalogObjectIds: [wanted.catalogObjectId],
+      locationIds: locationId ? [locationId] : undefined,
+      types: ['ADJUSTMENT'],
+      updatedAfter: new Date(at - 5 * 60_000).toISOString(),
+    });
+    for await (const { adjustment: made } of changes) {
+      if (!made) continue;
+      if (made.referenceId === wanted.referenceId) return true;
+      if (
+        !made.referenceId &&
+        made.fromState === wanted.fromState &&
+        made.toState === wanted.toState &&
+        Number(made.quantity) === Number(wanted.quantity) &&
+        Math.abs(Date.parse(made.occurredAt ?? '') - at) < 1000
+      )
+        return true;
+    }
+    return false;
   }
 }

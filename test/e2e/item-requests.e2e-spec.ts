@@ -172,6 +172,47 @@ describe('"Ask us to find one" on sold items', () => {
     for (const p of home.recentlySold) expect(p.status).toBe('out');
   });
 
+  it('puts the one that ran out last first, whatever was written to the products since', async () => {
+    const two = products.filter((p) => p.status === 'in' || p.status === 'low').slice(0, 2);
+    const [last, earlier] = two.map((p) => p.id) as [string, string];
+    const held = await pglite.query<{ id: string; quantity: number }>(
+      `select p.square_item_id as id, s.quantity from public.inventory_snapshots s
+         join public.catalog_products p on p.default_variation_id = s.square_variation_id
+        where p.square_item_id = any($1::text[])`,
+      [[last, earlier]],
+    );
+    const setStock = (id: string, quantity: number) =>
+      pglite.query(
+        `update public.inventory_snapshots set quantity = $2, synced_at = now()
+          where square_variation_id = (select default_variation_id from public.catalog_products where square_item_id = $1)`,
+        [id, quantity],
+      );
+    const first = async () =>
+      (await http.get('/homepage').expect(200)).body.recentlySold
+        .slice(0, 2)
+        .map((p: { id: string }) => p.id);
+    try {
+      for (const id of [last, earlier])
+        await pglite.query(
+          "insert into public.product_images (square_item_id, image_url, sort_order) values ($1, 'https://items-images.example/sold.jpg', 90)",
+          [id],
+        );
+      await setStock(earlier, 0);
+      await setStock(last, 0);
+      expect(await first()).toEqual([last, earlier]);
+      // the earlier one is written again, with nothing new to say
+      await pglite.query(
+        'update public.catalog_products set synced_at = now() where square_item_id = $1',
+        [earlier],
+      );
+      await setStock(earlier, 0);
+      expect(await first()).toEqual([last, earlier]);
+    } finally {
+      await pglite.query('delete from public.product_images where sort_order = 90');
+      for (const h of held.rows) await setStock(h.id, h.quantity);
+    }
+  });
+
   it('puts the series with the most to buy on the home page, each with a photo', async () => {
     // two things to buy in one series, each with a photo
     const two = products.filter((p) => p.status === 'in' || p.status === 'low').slice(0, 2);
