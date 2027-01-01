@@ -60,6 +60,10 @@ the old password and every other session stop working, and the saved name, phone
 removed (orders stay). The customer can choose a new password with "Forgot your password?". An account
 whose email was already confirmed keeps everything.
 
+A brand-new Google or Discord account goes through the same step, so the shop also asks Supabase to set a new password
+for it. On staging, sign in with an account that never used the shop and check that `/auth/me` says
+`emailVerified: true`. In Supabase, keep the "password changed" notice email off, or these customers may be sent one.
+
 ## Email notes
 
 Supabase's built-in mailer is rate-limited (a few emails per hour). For launch, add SMTP
