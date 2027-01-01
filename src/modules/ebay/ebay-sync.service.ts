@@ -19,6 +19,8 @@ interface ListingRow {
 
 /** Orders are read again from a little before where the last check stopped: a late write on eBay's side must not slip through. */
 const OVERLAP_MS = 15 * 60_000;
+/** Order lines Square still has to take: a sale it refused, or the unit of a cancelled order it did not take back. */
+const OWED = "(status = 'failed' or (status = 'applied' and restock_at is not null))";
 /** eBay takes at most 25 listings per quantity update. */
 const BATCH = 25;
 /** Square stock changes are gathered for this long, so a burst (a sync of the whole catalog) makes one update to eBay. */
@@ -108,7 +110,6 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
       const from = new Date(Date.parse(c.orders_read_until ?? c.connected_at) - OVERLAP_MS);
       const orders = await this.ebay.ordersChangedSince(from);
       const touched = new Set<string>();
-      let notPutBack = 0;
       for (const order of orders) {
         for (const line of order.lineItems ?? []) {
           const outcome = await this.applyLine(order, line).catch(async (e: unknown) => {
@@ -117,22 +118,20 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
           });
           if (outcome === 'applied') result.applied++;
           if (outcome === 'restocked') result.restocked++;
-          if (outcome === 'failed' || outcome === 'restock_failed') result.failed++;
-          if (outcome === 'restock_failed') notPutBack++;
+          if (outcome === 'failed') result.failed++;
           if ((outcome === 'applied' || outcome === 'restocked') && line.sku) touched.add(line.sku);
         }
       }
       // lines that failed before (Square was down) are tried again even if their order did not change
       for (const retry of await this.db.many<{ order_id: string }>(
-        "select distinct order_id from public.ebay_order_lines where status = 'failed'",
+        `select distinct order_id from public.ebay_order_lines where ${OWED}`,
       )) {
         const again = orders.find((o) => o.orderId === retry.order_id);
         if (!again) result.failed += await this.retryFailed(retry.order_id);
       }
-      // a cancelled order whose units Square did not take back must be read again: the next check starts from the same place
       await this.db.exec(
-        `update public.ebay_connection set orders_read_until = coalesce($1, orders_read_until), last_order_check_at = now()${result.failed ? '' : ', last_error = null, last_error_at = null'} where id = 1`,
-        [notPutBack ? null : startedAt.toISOString()],
+        `update public.ebay_connection set orders_read_until = $1, last_order_check_at = now()${result.failed ? '' : ', last_error = null, last_error_at = null'} where id = 1`,
+        [startedAt.toISOString()],
       );
       // the listings of what sold: eBay already took its own unit; they get Square's new count (one unit may have sold on both at once)
       if (touched.size) {
@@ -156,12 +155,12 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
   private async applyLine(
     order: EbayOrder,
     line: NonNullable<EbayOrder['lineItems']>[number],
-  ): Promise<'applied' | 'restocked' | 'failed' | 'restock_failed' | 'none'> {
-    const cancelled = order.cancelStatus?.cancelState === 'CANCELED';
-    const seen = await this.db.one<{ status: string }>(
-      'select status from public.ebay_order_lines where order_id = $1 and line_item_id = $2',
+  ): Promise<'applied' | 'restocked' | 'none'> {
+    const seen = await this.db.one<{ status: string; restock_at: string | null }>(
+      'select status, restock_at from public.ebay_order_lines where order_id = $1 and line_item_id = $2',
       [order.orderId, line.lineItemId],
     );
+    const cancelled = order.cancelStatus?.cancelState === 'CANCELED' || !!seen?.restock_at;
     if (seen?.status === 'restocked' || seen?.status === 'skipped') return 'none';
     if (seen?.status === 'applied' && !cancelled) return 'none';
     const listing = line.sku
@@ -176,19 +175,27 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
     }
     const quantity = Math.max(1, Math.round(Number(line.quantity) || 1));
     if (seen?.status === 'applied' && cancelled) {
+      // remembered before it is sent, with a time that stays the same, so a later try is known as the same change
+      const at =
+        seen.restock_at ??
+        new Date(
+          order.cancelStatus?.cancelledDate ?? order.lastModifiedDate ?? Date.now(),
+        ).toISOString();
+      await this.db.exec(
+        'update public.ebay_order_lines set restock_at = $3 where order_id = $1 and line_item_id = $2',
+        [order.orderId, line.lineItemId, at],
+      );
       try {
         await this.square.adjustStock(
           listing.variation_id,
           quantity,
           `ebay-restock-${order.orderId}-${line.lineItemId}`,
-          // a time that stays the same, so a later try is known as the same change
-          order.cancelStatus?.cancelledDate ?? order.lastModifiedDate ?? order.creationDate,
+          at,
         );
       } catch (error) {
-        await this.noteError(
-          new Error(`Square did not take back a cancelled sale: ${errorText(error)}`),
-        );
-        return 'restock_failed';
+        const text = `Square did not take back a cancelled sale: ${errorText(error)}`.slice(0, 500);
+        await this.record(order, line, listing, 'applied', text);
+        throw new Error(text, { cause: error });
       }
       await this.record(order, line, listing, 'restocked', null);
       return 'restocked';
@@ -243,7 +250,7 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  /** A line Square refused earlier: tried again with the same idempotency key (so it still counts once). Returns how many still fail. */
+  /** A sale or put-back Square refused earlier: tried again with the same idempotency key, so it counts once. Returns how many still fail. */
   private async retryFailed(orderId: string): Promise<number> {
     const lines = await this.db.many<{
       line_item_id: string;
@@ -251,7 +258,7 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
       quantity: number;
       ordered_at: string | null;
     }>(
-      "select line_item_id, sku, quantity, ordered_at from public.ebay_order_lines where order_id = $1 and status = 'failed'",
+      `select line_item_id, sku, quantity, ordered_at from public.ebay_order_lines where order_id = $1 and ${OWED}`,
       [orderId],
     );
     let failed = 0;
