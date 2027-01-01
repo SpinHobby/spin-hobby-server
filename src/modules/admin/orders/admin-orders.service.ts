@@ -9,6 +9,7 @@ import {
   PICKUP_NOT_SHIPPED_MESSAGE,
   type OrderDeliveryColumns,
 } from '../../orders/delivery.js';
+import { FREE_SHIPPING_CODE, withFreeShippingCode } from '../../discounts/free-shipping-code.js';
 import { EVENTS_AS_JSON, ITEMS_AS_JSON } from '../../orders/order-history.service.js';
 import { AdminLog } from '../admin-log.service.js';
 import type { AdminOrdersQuery, ShipOrderDto } from './dto/orders.dto.js';
@@ -93,7 +94,7 @@ export class AdminOrdersService {
     const params = [search, filtered ? status : null];
     const [items, count, counts] = await Promise.all([
       this.db.many<OrderWithItems>(
-        `select o.*, ${ITEMS_AS_JSON}, ${REFUND_TOTALS_AS_JSON}, ${STAGE_FACTS_AS_JSON}, ${PAYMENT_FACTS_AS_JSON} from public.orders o where ${where}
+        `select o.*, ${FREE_SHIPPING_CODE}, ${ITEMS_AS_JSON}, ${REFUND_TOTALS_AS_JSON}, ${STAGE_FACTS_AS_JSON}, ${PAYMENT_FACTS_AS_JSON} from public.orders o where ${where}
           order by o.created_at desc, o.id desc limit ${limit} offset ${offset}`,
         params,
       ),
@@ -117,7 +118,9 @@ export class AdminOrdersService {
     } = (counts ?? {}) as Record<string, unknown>;
     return {
       // each order's stage, label and actions (order-stage.ts), and what is known of its payment (payment-facts.ts), added to the row
-      items: items.map((o) => withPaymentFacts(withStage(withoutHoldHash(o)))),
+      items: items.map((o) =>
+        withPaymentFacts(withStage(withFreeShippingCode(withoutHoldHash(o)))),
+      ),
       total: count?.total ?? 0,
       counts: tabCounts as Record<OrderView, number>,
       asOf: new Date((asOf as string | undefined) ?? Date.now()).toISOString(),
@@ -153,12 +156,12 @@ export class AdminOrdersService {
   /** One order with its items and full history. */
   async detail(orderId: number) {
     const order = await this.db.one<OrderWithDetails>(
-      `select o.*, ${ITEMS_AS_JSON}, ${EVENTS_AS_JSON}, ${REFUND_TOTALS_AS_JSON}, ${STAGE_FACTS_AS_JSON}, ${PAYMENT_FACTS_AS_JSON}
+      `select o.*, ${FREE_SHIPPING_CODE}, ${ITEMS_AS_JSON}, ${EVENTS_AS_JSON}, ${REFUND_TOTALS_AS_JSON}, ${STAGE_FACTS_AS_JSON}, ${PAYMENT_FACTS_AS_JSON}
          from public.orders o where o.id = $1`,
       [orderId],
     );
     if (!order) throw notFound('Order');
-    return withPaymentFacts(withStage(withoutHoldHash(order)));
+    return withPaymentFacts(withStage(withFreeShippingCode(withoutHoldHash(order))));
   }
 
   async packingSlip(orderId: number) {
