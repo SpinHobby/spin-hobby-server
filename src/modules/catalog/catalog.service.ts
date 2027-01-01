@@ -276,7 +276,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     this.unsubscribe?.();
   }
 
-  async productPage(query: ProductQuery, suggesting = false) {
+  /** `featuredOnly` (the admin's list, not something a shopper can ask for) keeps the featured products, in their home page order. */
+  async productPage(query: ProductQuery, suggesting = false, featuredOnly = false) {
     const limit = Math.min(Math.max(Number(query.limit ?? 24) || 24, 1), 60);
     const offset = Math.max(Number(query.cursor ?? 0) || 0, 0);
     const where: string[] = [];
@@ -361,6 +362,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       add((n) => `${p} < ${n}`, Math.round(max * 100));
     }
     if (query.buyable === 'true') where.push(BUYABLE_SQL);
+    if (featuredOnly) where.push('is_featured');
     // first added within the last N days (the DTO has already checked it is a whole number, 1 to 60)
     // A minute in which MANY_AT_ONCE or more products were created is an import or a re-sync, not new stock: those are left out.
     if (query.since != null) {
@@ -421,7 +423,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const filter = where.length ? `where ${where.join(' and ')}` : '';
     // a search keeps its own best-match order: variety is for browsing, so with a search it falls back to featured
     const sort = q && query.sort === 'variety' ? 'featured' : query.sort;
-    let order = SORTS[sort ?? 'new'] ?? SORTS.new;
+    let order = featuredOnly && !sort ? 'sort_order asc, id' : (SORTS[sort ?? 'new'] ?? SORTS.new);
     const listParams = [...params];
     if (sale && (sort === 'price_asc' || sort === 'price_desc')) {
       // only the list sorts: when no filter has added the sale prices, the list's own copy of the values gets them
