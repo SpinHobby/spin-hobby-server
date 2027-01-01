@@ -19,6 +19,12 @@ function fromSquare(error: unknown): never {
   throw new AppError(`Square said: ${errorText(error)}`, 502);
 }
 
+/**
+ * Entered with "Don't track stock": always available, so Square must not count it. A pre-order with no stock typed stays counted: once it
+ * is out, it is an ordinary product again and must not be endless.
+ */
+const notCounted = (dto: QuickAddDto) => dto.stockCount == null && dto.availability !== 'preorder';
+
 export interface ExistingProduct {
   id: string;
   name: string;
@@ -137,6 +143,7 @@ export class QuickAddService {
         hidden: dto.hidden,
         categoryId: squareCategoryId,
         upc: dto.barcode ?? dto.janCode ?? undefined,
+        ...(notCounted(dto) ? { trackInventory: false } : {}),
       })
       .catch(fromSquare);
     const itemId = created?.id as string | undefined;
@@ -215,6 +222,7 @@ export class QuickAddService {
       if (Number(copy.price_cents) !== dto.priceCents) problems.push('the price differs');
       if (dto.stockCount != null && Number(copy.stock ?? NaN) !== dto.stockCount)
         problems.push('the stock differs');
+      if (notCounted(dto) && copy.stock != null) problems.push('the stock differs');
       if (copy.photos < photoCount)
         problems.push(`only ${copy.photos} of ${photoCount} photos arrived`);
     }

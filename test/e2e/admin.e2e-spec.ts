@@ -210,6 +210,7 @@ describe('admin', () => {
     expect(detail.order_events.map((e: any) => e.event_type)).toEqual([
       'created',
       'paid',
+      'confirmation_emailed', // no answer from the mail provider here: the receipt waits
       'shipped',
       'refunded',
     ]);

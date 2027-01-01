@@ -31,6 +31,7 @@ const sync = shop.app.get(EbaySyncService);
 /** eBay stands in: what each call answers, and what was sent to it. */
 const sent: { method: string; url: string; body: unknown }[] = [];
 let orders: unknown[] = [];
+let ordersDown = false;
 let quantityAnswer: (sku: string) => {
   statusCode: number;
   errors?: { message: string }[];
@@ -125,6 +126,7 @@ const ebay = mockFetch({
   },
   'https://api.sandbox.ebay.com/sell/fulfillment/v1/order': (_init, url) => {
     sent.push({ method: 'GET', url, body: undefined });
+    if (ordersDown) return new Response('{}', { status: 400 });
     return { orders, total: orders.length };
   },
   'https://api.sandbox.ebay.com/commerce/taxonomy/v1/get_default_category_tree_id': () => ({
@@ -451,10 +453,96 @@ describe('keeping stock in step', () => {
     ];
     const r = (await http.post('/admin/ebay/sync').set(asStaff).expect(200)).body;
     expect(r.orders.restocked).toBe(1);
-    expect(adjust).toHaveBeenLastCalledWith('VAR_E', 1, 'ebay-restock-27-11111-22222-10001');
+    expect(adjust).toHaveBeenLastCalledWith(
+      'VAR_E',
+      1,
+      'ebay-restock-27-11111-22222-10001',
+      '2026-10-17T21:00:00.000Z',
+    );
     expect(stock).toBe(3);
     await http.post('/admin/ebay/sync').set(asStaff).expect(200);
     expect(stock).toBe(3);
+  });
+
+  it('remembers a unit Square did not take back, and tries again without reading the order again', async () => {
+    const orderId = '27-77777-88888';
+    const state = async () =>
+      (
+        await pglite.query<{
+          until: string;
+          last_error: string | null;
+          status: string;
+          error: string | null;
+        }>(
+          `select c.orders_read_until::text as until, c.last_error, l.status, l.error
+             from public.ebay_connection c, public.ebay_order_lines l where l.order_id = $1`,
+          [orderId],
+        )
+      ).rows[0];
+    const refuse = () =>
+      adjust.mockImplementationOnce(async () => {
+        throw new Error('Square is down');
+      });
+    const cancelled = (lastModifiedDate: string) =>
+      order({ orderId, cancelStatus: { cancelState: 'CANCELED' }, lastModifiedDate });
+    const before = stock;
+    orders = [order({ orderId })];
+    await sync.checkOrders();
+    expect(stock).toBe(before - 1);
+    // as if the last check was a while ago, so a later one is seen to move on
+    await pglite.exec(
+      "update public.ebay_connection set orders_read_until = now() - interval '1 hour'",
+    );
+    const read = await state();
+
+    orders = [cancelled('2026-10-17T21:00:00.000Z')];
+    refuse();
+    expect(await sync.checkOrders()).toEqual({ applied: 0, restocked: 0, failed: 1 });
+    const owed = await state();
+    expect(owed).toMatchObject({
+      last_error: expect.stringMatching(/Square is down/),
+      status: 'applied',
+      error: expect.stringMatching(/did not take back.*Square is down/),
+    });
+    expect(owed.until).not.toBe(read.until); // the line remembers what is owed, so reading moves on
+    const refused = adjust.mock.calls.at(-1);
+    expect(refused?.[3]).toBe('2026-10-17T21:00:00.000Z');
+
+    // eBay changed the order since: the same change is still sent
+    orders = [cancelled('2026-10-18T09:00:00.000Z')];
+    refuse();
+    expect((await sync.checkOrders()).failed).toBe(1);
+    expect(adjust.mock.calls.at(-1)).toEqual(refused);
+
+    // eBay no longer reports the order
+    orders = [];
+    refuse();
+    expect((await sync.checkOrders()).failed).toBe(1);
+    expect((await sync.checkOrders()).failed).toBe(0);
+    expect(adjust.mock.calls.at(-1)).toEqual(refused);
+    expect(stock).toBe(before);
+    expect(await state()).toMatchObject({ last_error: null, status: 'restocked', error: null });
+
+    const calls = adjust.mock.calls.length;
+    orders = [cancelled('2026-10-18T09:00:00.000Z')];
+    await sync.checkOrders();
+    expect(adjust.mock.calls.length).toBe(calls);
+    orders = [];
+  });
+
+  it("puts a cancelled unit back with the time of the cancellation, not of the order's last change", async () => {
+    const orderId = '27-77777-99999';
+    orders = [order({ orderId })];
+    await sync.checkOrders();
+    orders = [
+      order({
+        orderId,
+        cancelStatus: { cancelState: 'CANCELED', cancelledDate: '2026-10-17T20:30:00.000Z' },
+        lastModifiedDate: '2026-10-17T21:00:00.000Z',
+      }),
+    ];
+    expect((await sync.checkOrders()).restocked).toBe(1);
+    expect(adjust.mock.calls.at(-1)?.[3]).toBe('2026-10-17T20:30:00.000Z');
   });
 
   it('tries a sale Square refused again, with the same key, even after eBay stops reporting the order', async () => {
@@ -464,11 +552,19 @@ describe('keeping stock in step', () => {
         lineItems: [{ lineItemId: '20001', sku: 'SH-1001', quantity: 1 }],
       }),
     ];
+    const readUntil = async () =>
+      (
+        await pglite.query<{ until: string }>(
+          'select orders_read_until::text as until from public.ebay_connection',
+        )
+      ).rows[0].until;
+    const until = await readUntil();
     adjust.mockImplementationOnce(async () => {
       throw new Error('Square is down');
     });
     const r = (await http.post('/admin/ebay/sync').set(asStaff).expect(200)).body;
     expect(r.orders.failed).toBe(1);
+    expect(await readUntil()).not.toBe(until); // the sale itself is remembered, so reading moves on
     expect(stock).toBe(3);
     expect(r.ebay.sync.lastError).toMatch(/Square is down/);
     orders = [];
@@ -554,6 +650,54 @@ describe('keeping stock in step', () => {
       quantity: 5,
       error: null,
     });
+  });
+});
+
+describe('the half-hourly reconcile', () => {
+  const pushed = () =>
+    sent
+      .filter((s) => s.url === 'bulk')
+      .flatMap((s) => (s.body as any).requests)
+      .map((r: any) => r.shipToLocationAvailability.quantity as number);
+  const sale = (orderId: string) => order({ orderId });
+
+  it('takes a sale eBay just made off Square first, and never sends the count from before it', async () => {
+    stock = 1;
+    orders = [sale('27-90000-00001')];
+    sent.length = 0;
+    await sync.reconcile();
+    expect(stock).toBe(0);
+    expect(pushed().length).toBeGreaterThan(0);
+    expect(pushed()).not.toContain(1);
+  });
+
+  it("sends nothing when eBay's orders cannot be read", async () => {
+    stock = 1;
+    sent.length = 0;
+    ordersDown = true;
+    try {
+      await expect(sync.reconcile()).rejects.toThrow();
+      expect(pushed()).toEqual([]);
+    } finally {
+      ordersDown = false;
+    }
+  });
+
+  it('leaves out a listing whose sale Square has not taken, until it has', async () => {
+    stock = 1;
+    orders = [sale('27-90000-00002')];
+    sent.length = 0;
+    adjust.mockImplementationOnce(async () => {
+      throw new Error('Square is down');
+    });
+    expect(await sync.reconcile()).toEqual({ updated: 0, failed: 0 });
+    expect(pushed()).toEqual([]);
+    await sync.reconcile();
+    expect(stock).toBe(0);
+    expect(new Set(pushed())).toEqual(new Set([0]));
+    orders = [];
+    stock = 5;
+    await sync.reconcile();
   });
 });
 

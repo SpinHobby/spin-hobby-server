@@ -28,6 +28,20 @@ describe('discount codes', () => {
     await create({ code: 'BIG', kind: 'percent', value: 150 }).expect(400);
   });
 
+  it('keep exactly the minimum order that was sent, or are refused', async () => {
+    for (const minSubtotalCents of ['abc', -1, 10.5, 10_000_001, [], true])
+      await create({ code: 'MINBAD', kind: 'amount', value: 1000, minSubtotalCents }).expect(400, {
+        success: false,
+        error: 'minSubtotalCents must be a whole number of 0 or more.',
+      });
+    const kept = async (code: string, body: Record<string, unknown>) =>
+      (await create({ code, kind: 'amount', value: 1000, ...body }).expect(200)).body.code
+        .min_subtotal_cents;
+    expect(await kept('MINNONE', {})).toBe(0);
+    expect(await kept('MINNULL', { minSubtotalCents: null })).toBe(0);
+    expect(await kept('MINFIFTY', { minSubtotalCents: 5000 })).toBe(5000);
+  });
+
   it('take a percentage off the goods; tax and free shipping follow the discounted price', async () => {
     await create({ code: 'save10', kind: 'percent', value: 10, note: 'Discord' }).expect(200);
     const plain = await quote();

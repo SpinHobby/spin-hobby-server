@@ -63,6 +63,7 @@ describe('cart quote', () => {
       'PREORDER_CLOSED',
     ]);
     expect(res.body.lines).toEqual([
+      expect.objectContaining({ variationId: 'CHB1_V', quantity: 1 }), // what the limit allows
       expect.objectContaining({
         variationId: 'FIG1_V',
         quantity: 3,
@@ -82,9 +83,25 @@ describe('cart quote', () => {
       success: false,
       error: 'quantity must be between 1 and 99.',
     });
-    await quote([{ variationId: 'MISSING', quantity: 1 }]).expect(400, {
-      success: false,
-      error: 'One or more products are no longer available.',
+  });
+
+  it('prices the rest of a cart that holds an item gone from the catalog, and warns about that one', async () => {
+    const gone = {
+      variationId: 'MISSING',
+      code: 'OUT_OF_STOCK',
+      message: 'An item in your cart is no longer available.',
+    };
+    const alone = await quote([{ variationId: 'MISSING', quantity: 1 }]).expect(200);
+    expect(alone.body).toMatchObject({ lines: [], warnings: [gone], subtotalCents: 0 });
+    const res = await quote([
+      { variationId: 'MISSING', quantity: 1 },
+      { variationId: 'PRZ1_V', quantity: 1 },
+    ]).expect(200);
+    expect(res.body).toMatchObject({
+      lines: [{ variationId: 'PRZ1_V', quantity: 1 }],
+      warnings: [gone],
+      subtotalCents: 3900,
+      shippingCents: 899,
     });
   });
 });
@@ -143,7 +160,12 @@ describe('checkout', () => {
         'select event_type from public.order_events where order_id = $1 order by id',
         [intent.body.orderId],
       );
-      expect(events.rows.map((e) => e.event_type)).toEqual(['created', 'paid']);
+      // the mail provider does not answer here, so the one receipt waits in the queue
+      expect(events.rows.map((e) => e.event_type)).toEqual([
+        'created',
+        'paid',
+        'confirmation_emailed',
+      ]);
       const mine = await http.get('/orders').set('Authorization', shopper.auth).expect(200);
       expect(mine.body.items.map((o: any) => o.id)).toContain(intent.body.orderId);
       await http.get(`/orders/${intent.body.orderId}`).set('Authorization', staff.auth).expect(200);
@@ -157,7 +179,6 @@ describe('checkout', () => {
            ($1, null, 'check_stock', '{"lines":[{"name":"Miku Prize Figure","before":3,"after":2}]}'),
            ($1, null, 'code_over_limit', '{"code":"STAFF50"}'),
            ($1, null, 'payment_recovered', '{"paymentId":"CAP-1","by":"sweep"}'),
-           ($1, null, 'confirmation_emailed', '{}'),
            ($1, $2, 'refunded', '{"amount_cents":500,"refund":1}')`,
         [id, staff.id],
       );
@@ -209,6 +230,43 @@ describe('checkout', () => {
       "select count(*)::int as n from public.orders where billing_email = 'fan@example.com'",
     );
     expect(count.rows[0].n).toBe(1); // only the PayPal order above
+  });
+
+  const count = async () =>
+    (await pglite.query<any>('select count(*)::int as n from public.orders')).rows[0].n;
+
+  it('creates no order for more of an item than one customer may have', async () => {
+    const before = await count();
+    const res = await http
+      .post('/checkout/intent')
+      .send(body([{ variationId: 'CHB1_V', quantity: 2 }]))
+      .expect(409);
+    expect(res.body).toMatchObject({
+      code: 'CART_CHANGED',
+      quote: {
+        lines: [{ variationId: 'CHB1_V', quantity: 1 }],
+        warnings: [{ code: 'LIMIT_EXCEEDED' }],
+      },
+    });
+    expect(await count()).toBe(before);
+  });
+
+  it('creates no order for a cart that holds an item gone from the catalog', async () => {
+    const before = await count();
+    const res = await http
+      .post('/checkout/intent')
+      .send(
+        body([
+          { variationId: 'PRZ1_V', quantity: 1 },
+          { variationId: 'MISSING', quantity: 1 },
+        ]),
+      )
+      .expect(409);
+    expect(res.body).toMatchObject({
+      code: 'CART_CHANGED',
+      quote: { warnings: [{ variationId: 'MISSING', code: 'OUT_OF_STOCK' }] },
+    });
+    expect(await count()).toBe(before);
   });
 
   it('charges a Square card and reserves pre-orders', async () => {

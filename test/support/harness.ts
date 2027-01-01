@@ -106,11 +106,19 @@ export async function signUp(
 }
 
 /** A Supabase-style access token for an existing auth user. */
-export async function tokenFor(id: string, email: string, userMetadata?: Record<string, unknown>) {
+export async function tokenFor(
+  id: string,
+  email: string,
+  userMetadata?: Record<string, unknown>,
+  /** How the session signed in (`amr`), the account's providers (`app_metadata`), and when the token was given out (Unix seconds). */
+  session: { app_metadata?: Record<string, unknown>; amr?: unknown[]; iat?: number } = {},
+) {
+  const { iat, ...claims } = session;
   const jwt = new SignJWT({
     email,
     role: 'authenticated',
     ...(userMetadata && { user_metadata: userMetadata }),
+    ...claims,
   }).setProtectedHeader({ alg: 'HS256' });
   // Supabase tokens carry iss = <SUPABASE_URL>/auth/v1, which the server checks when SUPABASE_URL is set.
   if (process.env.SUPABASE_URL)
@@ -118,7 +126,7 @@ export async function tokenFor(id: string, email: string, userMetadata?: Record<
   return jwt
     .setSubject(id)
     .setAudience('authenticated')
-    .setIssuedAt()
+    .setIssuedAt(iat)
     .setExpirationTime('1h')
     .sign(new TextEncoder().encode(JWT_SECRET));
 }

@@ -388,7 +388,9 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   never past the limit. If the limit was reached meanwhile, the money has already moved at the price the buyer saw:
   the order stands, the code is not counted again, and `code_over_limit` in the order's history tells the owner.
 - The cashier tool keeps in-person-only items (convention one-offs) off the website by putting them in a special Square category (`CASHIER_CATEGORY_ID`). The sync still copies them, but marks them not visible, so the shop never shows them and the admin lists them as "hidden".
-- The sync hides products deleted in Square (never hand-entered ones), unless that would hide more
+- An item archived in Square ("Zero & hide", or by hand there) is copied too, and is hidden until it is unarchived.
+- A stock count from Square's webhook is used only for the shop's own location, and only when it is not older than the count already held.
+- The sync hides products deleted in Square (never hand-entered ones, nor one added while it was reading), unless that would hide more
   than `SQUARE_SYNC_RETIRE_MAX_RATIO` of them: that looks like a mistake, so it's skipped.
 
 ## One copy of the server at a time

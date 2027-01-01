@@ -1,5 +1,5 @@
-import { afterAll, describe, expect, it } from 'vitest';
-import { mockFetch, signUp } from '../support/harness.js';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mockFetch, signUp, tokenFor } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
 
 const shop = await startShop();
@@ -101,6 +101,216 @@ describe('registration', () => {
     expect(
       (await http.get('/auth/me').set('Authorization', owner.auth).expect(200)).body.user,
     ).toMatchObject({ emailVerified: true, welcomed: true });
+  });
+
+  describe('an address listed in OWNER_EMAILS or STAFF_EMAILS', () => {
+    const saved = {
+      OWNER_EMAILS: process.env.OWNER_EMAILS,
+      STAFF_EMAILS: process.env.STAFF_EMAILS,
+    };
+    beforeAll(() => {
+      process.env.OWNER_EMAILS = `${saved.OWNER_EMAILS}, new-owner@example.com, known-owner@example.com`;
+      process.env.STAFF_EMAILS = 'new-staff@example.com';
+    });
+    afterAll(() => {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    });
+    const me = async (auth: string) =>
+      (await http.get('/auth/me').set('Authorization', auth).expect(200)).body.user;
+    const storedRole = async (id: string) =>
+      (await pglite.query<{ role: string }>('select role from public.profiles where id = $1', [id]))
+        .rows[0].role;
+
+    it.each([
+      ['new-owner@example.com', 'owner', '/admin/accounts'],
+      ['new-staff@example.com', 'staff', '/admin/orders'],
+    ])('gives %s the %s role only once the email is confirmed', async (email, role, route) => {
+      const fresh = await signUp(pglite, email, undefined, { fresh: true });
+      expect(await me(fresh.auth)).toMatchObject({
+        role: 'customer',
+        emailVerified: false,
+        welcomed: false,
+      });
+      await http.get(route).set('Authorization', fresh.auth).expect(403);
+      expect(await storedRole(fresh.id)).toBe('customer');
+
+      const { code } = await sendCode(fresh.auth);
+      await http
+        .post('/auth/email-code/confirm')
+        .set('Authorization', fresh.auth)
+        .send({ code })
+        .expect(200);
+      expect(await me(fresh.auth)).toMatchObject({ role, emailVerified: true });
+      await http.get(route).set('Authorization', fresh.auth).expect(200);
+      expect(await storedRole(fresh.id)).toBe(role);
+    });
+
+    it('promotes an account whose email is already confirmed at its next sign-in', async () => {
+      const known = await signUp(pglite, 'known-owner@example.com');
+      expect(await me(known.auth)).toMatchObject({ role: 'owner', emailVerified: true });
+      expect(await storedRole(known.id)).toBe('owner');
+    });
+  });
+
+  describe('the first Google/Discord sign-in on an account made with a password', () => {
+    const savedKey = process.env.SUPABASE_PUBLISHABLE_KEY;
+    beforeAll(() => {
+      process.env.SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_test';
+    });
+    afterAll(() => {
+      if (savedKey === undefined) delete process.env.SUPABASE_PUBLISHABLE_KEY;
+      else process.env.SUPABASE_PUBLISHABLE_KEY = savedKey;
+    });
+
+    const linked = { provider: 'email', providers: ['email', 'google'] };
+    const session = async (id: string, email: string, method: string, iat?: number) =>
+      `Bearer ${await tokenFor(
+        id,
+        email,
+        { first_name: 'Old', full_name: 'Aki Tanaka' }, // the sign-up name stays in a token until it is refreshed
+        { app_metadata: linked, amr: [{ method, timestamp: 1 }], iat },
+      )}`;
+    /** Supabase's side: both calls work unless a status says otherwise. */
+    const supabase = (status: { user?: number; logout?: number } = {}) =>
+      mockFetch({
+        '/auth/v1/user': () => new Response('{}', { status: status.user ?? 200 }),
+        '/auth/v1/logout': () => new Response(null, { status: status.logout ?? 204 }),
+      });
+    const me = (auth: string) => http.get('/auth/me').set('Authorization', auth);
+    /** A password account with a name, phone, birthday and address saved. */
+    async function withDetails(email: string, fresh = true) {
+      const account = await signUp(pglite, email, undefined, { fresh });
+      const mail = mockFetch({ 'api.resend.com': () => ({ id: 'w' }) });
+      try {
+        await http
+          .patch('/account/profile')
+          .set('Authorization', account.auth)
+          .send({
+            firstName: 'Old',
+            lastName: 'Name',
+            phone: '416 555 0123',
+            birthday: { month: 2, day: 3 },
+            address: {
+              address1: '1 Queen St W',
+              city: 'Toronto',
+              province: 'ON',
+              postalCode: 'M5H 2N2',
+              country: 'CA',
+            },
+          })
+          .expect(200);
+        await new Promise((r) => setTimeout(r, 50)); // the welcome email goes out after the reply
+      } finally {
+        mail.restore();
+      }
+      return account;
+    }
+    const stored = async (id: string) =>
+      (
+        await pglite.query<any>(
+          `select p.first_name, p.last_name, p.phone, p.birth_month, p.birth_day,
+                  p.email_verified_at is not null as confirmed, p.sessions_valid_from is not null as ended,
+                  (select count(*)::int from public.customer_addresses a where a.user_id = p.id) as addresses
+             from public.profiles p where id = $1`,
+          [id],
+        )
+      ).rows[0];
+    const DETAILS = {
+      first_name: 'Old',
+      last_name: 'Name',
+      phone: '416 555 0123',
+      birth_month: 2,
+      birth_day: 3,
+      addresses: 1,
+    };
+
+    it('confirms the email and starts the account fresh, once, however many requests arrive together', async () => {
+      const email = 'joined@example.com';
+      const account = await withDetails(email);
+      const google = await session(account.id, email, 'oauth');
+      const calls = supabase();
+      try {
+        const replies = await Promise.all([me(google), me(google), me(google)]);
+        for (const r of replies)
+          expect(r.body.user).toMatchObject({
+            emailVerified: true,
+            firstName: 'Aki',
+            lastName: null,
+            phone: null,
+          });
+        await me(google).expect(200);
+        expect(calls.calls.map((c) => c.url)).toEqual([
+          'https://proj.supabase.co/auth/v1/user',
+          'https://proj.supabase.co/auth/v1/logout?scope=others',
+        ]);
+        expect(calls.calls[0].body).toEqual({
+          password: expect.stringMatching(/^[\w-]{43}$/),
+          data: { first_name: null, last_name: null },
+        });
+        expect(await stored(account.id)).toEqual({
+          first_name: null,
+          last_name: null,
+          phone: null,
+          birth_month: null,
+          birth_day: null,
+          addresses: 0,
+          confirmed: true,
+          ended: true,
+        });
+
+        // sessions from before are over, whichever way the token says it signed in; a password set afterwards works
+        await me(account.auth).expect(401);
+        const now = Math.floor(Date.now() / 1000);
+        await me(await session(account.id, email, 'password', now - 60)).expect(401);
+        await me(await session(account.id, email, 'password', now + 2)).expect(200);
+        // the Google session keeps working, though its token is older than the moment it confirmed the account
+        await me(await session(account.id, email, 'oauth', now - 60)).expect(200);
+      } finally {
+        calls.restore();
+      }
+    });
+
+    it('does not confirm a password session because the account also has Google', async () => {
+      const email = 'password-session@example.com';
+      const account = await withDetails(email);
+      const res = await me(await session(account.id, email, 'password')).expect(200);
+      expect(res.body.user).toMatchObject({ emailVerified: false, firstName: 'Old' });
+      expect(await stored(account.id)).toMatchObject({ ...DETAILS, confirmed: false });
+    });
+
+    it('leaves an account whose email was already confirmed as it is', async () => {
+      const email = 'confirmed@example.com';
+      const account = await withDetails(email, false);
+      const res = await me(await session(account.id, email, 'oauth')).expect(200); // no call to Supabase
+      expect(res.body.user).toMatchObject({ emailVerified: true, firstName: 'Old' });
+      expect(await stored(account.id)).toEqual({ ...DETAILS, confirmed: true, ended: false });
+      await me(account.auth).expect(200);
+    });
+
+    it.each([
+      ['the password could not be replaced', { user: 500 }],
+      ['the other sessions could not be ended', { logout: 500 }],
+    ])('stays unconfirmed when %s, and tries again', async (what, status) => {
+      const email = `${what.replace(/\W+/g, '-')}@example.com`;
+      const account = await withDetails(email);
+      const google = await session(account.id, email, 'oauth');
+      const failing = supabase(status);
+      try {
+        expect((await me(google).expect(200)).body.user.emailVerified).toBe(false);
+        expect(await stored(account.id)).toEqual({ ...DETAILS, confirmed: false, ended: false });
+      } finally {
+        failing.restore();
+      }
+      const working = supabase();
+      try {
+        expect((await me(google).expect(200)).body.user.emailVerified).toBe(true);
+      } finally {
+        working.restore();
+      }
+    });
   });
 
   it('saves the welcome step: name and phone, and only what was sent', async () => {

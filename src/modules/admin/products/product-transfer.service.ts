@@ -22,6 +22,13 @@ interface LocalProduct extends Pick<
   availability: string | null;
 }
 
+/**
+ * Stock not counted: always available, so Square must not count it either. One sold ahead (pre-order, backorder) stays counted in Square:
+ * it must not become endless once it is an ordinary product again.
+ */
+const notCounted = (p: LocalProduct) =>
+  p.stock == null && p.availability !== 'preorder' && p.availability !== 'backorder';
+
 /** Square's own message, shown to the admin instead of a generic server error. */
 function fromSquare(error: unknown): never {
   if (error instanceof AppError) throw error;
@@ -315,6 +322,7 @@ export class ProductTransferService {
         price: Number(product.price_cents),
         hidden: !product.is_visible || product.availability === 'hidden',
         categoryId,
+        ...(notCounted(product) ? { trackInventory: false } : {}),
       })
       .catch(fromSquare);
     if (!created?.id) throw new AppError('Square did not return the new item.', 502);
@@ -384,6 +392,8 @@ export class ProductTransferService {
         problems.push('the price differs');
       if (product.stock != null && Number(copy.stock ?? NaN) !== Number(product.stock))
         problems.push('the stock differs');
+      // also a copy left by an earlier try that Square counts: it would show as sold out
+      if (notCounted(product) && copy.stock != null) problems.push('the stock differs');
       if (copy.photos < photoCount)
         problems.push(`only ${copy.photos} of ${photoCount} photos arrived`);
       const wantHidden = !product.is_visible || product.availability === 'hidden';

@@ -19,7 +19,10 @@ export class AdminRequestsController {
     return { success: true, items, waiting: items.reduce((n, i) => n + i.count, 0) };
   }
 
-  /** Answers everyone waiting for one item (found, or not found) by email and closes their requests. */
+  /**
+   * Answers everyone waiting for one item (found, or not found) by email and closes their requests. `sent`, `failed` (refused, still
+   * waiting) and `unsure` (may not have arrived, closed) count the emails.
+   */
   @Post(':productId/answer')
   @HttpCode(200)
   async answer(
@@ -27,6 +30,6 @@ export class AdminRequestsController {
     @Param('productId') productId: string,
     @Body() dto: AnswerRequestDto,
   ) {
-    return { success: true, sent: await this.requests.answer(admin.id, productId, dto) };
+    return { success: true, ...(await this.requests.answer(admin.id, productId, dto)) };
   }
 }

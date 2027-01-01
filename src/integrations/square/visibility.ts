@@ -29,6 +29,9 @@ export function isHiddenInSquareItself(item: ExternalJson, locationId = squareLo
   );
 }
 
+/** Archived in Square: off sale everywhere until it is unarchived (by our "Unarchive & show", or in the Square Dashboard). */
+export const isArchived = (item: ExternalJson) => item.item_data?.is_archived === true;
+
 /** Is this item kept off the website according to Square? */
 export const isHiddenFromWebsite = (item: ExternalJson, locationId = squareLocationId()) =>
-  isMarkedHidden(item) || isHiddenInSquareItself(item, locationId);
+  isMarkedHidden(item) || isArchived(item) || isHiddenInSquareItself(item, locationId);

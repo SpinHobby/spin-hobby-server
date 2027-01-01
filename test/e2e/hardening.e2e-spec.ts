@@ -53,6 +53,12 @@ describe('rate limits', () => {
     expect(Number(blocked.headers['retry-after'])).toBeLessThanOrEqual(60);
   });
 
+  it('limits asking for restock alerts like the other email forms', async () => {
+    const ask = () => http.post('/alerts').send({});
+    for (let i = 0; i < 20; i++) expect((await ask()).status).not.toBe(429);
+    expect((await ask()).status).toBe(429);
+  });
+
   it('applies the tighter limit to sensitive routes only', async () => {
     for (let i = 0; i < 11; i++) await login();
     expect((await http.get('/products').expect(200)).body).toBeDefined();
@@ -64,7 +70,14 @@ describe('rate limits', () => {
     await http.get('/products').expect(429);
   });
 
-  it('never throttles health checks, webhooks or sample images', async () => {
+  it('limits the full health report, not the check the host calls', async () => {
+    for (let i = 0; i < 30; i++) expect((await http.get('/health')).status).not.toBe(429);
+    const blocked = await http.get('/health').expect(429);
+    expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
+    for (let i = 0; i < 40; i++) await http.get('/health/live').expect(200);
+  });
+
+  it('never throttles the liveness check, webhooks or sample images', async () => {
     process.env.RATE_LIMIT_PER_MINUTE = '2';
     for (let i = 0; i < 8; i++) {
       await http.get('/health/live').expect(200);

@@ -24,6 +24,7 @@ type CatalogItem = {
   variations: Variation[];
   images?: string[];
   deleted?: boolean;
+  archived?: boolean;
   /** Square category ids; defaults to the one ordinary category. */
   categories?: string[];
 };
@@ -37,6 +38,7 @@ const item = (i: CatalogItem) => ({
     name: i.name,
     categories: (i.categories ?? ['CAT1']).map((id) => ({ id })),
     image_ids: i.images ?? [],
+    ...(i.archived === undefined ? {} : { is_archived: i.archived }),
     variations: i.variations.map((v) => ({
       id: v.id,
       type: 'ITEM_VARIATION',
@@ -56,14 +58,17 @@ const IMAGE_URLS: Record<string, string> = {
 };
 
 /** Square returns `pages` in order (the request's cursor picks the page) and a count of 4 for every tracked variation asked about. */
-function squareCatalog(pages: CatalogItem[][]) {
+function squareCatalog(pages: CatalogItem[][], whileCounting?: () => Promise<unknown>) {
   return mockFetch({
     // The real item search returns only items (with image ids). It has no related_objects.
     '/v2/catalog/search-catalog-items': (init) => {
-      const cursor = JSON.parse(String(init?.body)).cursor as string | undefined;
+      const { cursor, archived_state } = JSON.parse(String(init?.body));
       const page = cursor ? Number(cursor) : 0;
       return {
-        items: pages[page].map(item),
+        // unless asked for them, Square leaves archived items out
+        items: pages[page]
+          .filter((i) => !i.archived || archived_state === 'ARCHIVED_STATE_ALL')
+          .map(item),
         ...(page + 1 < pages.length ? { cursor: String(page + 1) } : {}),
       };
     },
@@ -76,19 +81,22 @@ function squareCatalog(pages: CatalogItem[][]) {
     '/v2/catalog/search': () => ({
       objects: [{ id: 'CAT1', type: 'CATEGORY', category_data: { name: 'Plushies' } }],
     }),
-    '/v2/inventory/counts/batch-retrieve': (init) => ({
-      counts: (JSON.parse(String(init?.body)).catalog_object_ids as string[]).map((id) => ({
-        catalog_object_id: id,
-        quantity: '4',
-      })),
-    }),
+    '/v2/inventory/counts/batch-retrieve': async (init) => {
+      await whileCounting?.();
+      return {
+        counts: (JSON.parse(String(init?.body)).catalog_object_ids as string[]).map((id) => ({
+          catalog_object_id: id,
+          quantity: '4',
+        })),
+      };
+    },
   });
 }
 
 const sync = async () =>
   (await http.post('/admin/square/sync').set('Authorization', owner.auth).expect(200)).body.sync;
-const run = async (pages: CatalogItem[][]) => {
-  const square = squareCatalog(pages);
+const run = async (pages: CatalogItem[][], whileCounting?: () => Promise<unknown>) => {
+  const square = squareCatalog(pages, whileCounting);
   try {
     return { result: await sync(), calls: square.calls };
   } finally {
@@ -201,6 +209,29 @@ describe('square catalog sync', () => {
     expect(quote.body.lines[0].quantity).toBe(5);
   });
 
+  it('moves the date of a product, and of its count, only when something changed', async () => {
+    const dates = async () =>
+      (
+        await pglite.query<{ product: string; count: string; synced: string }>(
+          `select p.updated_at::text as product, i.updated_at::text as count, p.synced_at::text as synced
+             from public.catalog_products p
+             join public.inventory_snapshots i on i.square_variation_id = 'B1'
+            where p.square_item_id = 'ITEM_B'`,
+        )
+      ).rows[0];
+    await run([[A, B, C]]);
+    const before = await dates();
+    await run([[A, B, C]]);
+    const same = await dates();
+    expect(same).toMatchObject({ product: before.product, count: before.count });
+    expect(same.synced).not.toBe(before.synced);
+    await run([[A, { ...B, name: 'Plush B, large' }, C]]);
+    const renamed = await dates();
+    expect(renamed.product).not.toBe(before.product);
+    expect(renamed.count).toBe(before.count);
+    await run([[A, B, C]]);
+  });
+
   it('makes variations that Square dropped unsellable, and keeps updating the rest', async () => {
     await run([[{ ...A, variations: [{ id: 'A1' }] }, B, C]]);
     expect((await variation('A2')).is_sellable).toBe(false);
@@ -276,6 +307,28 @@ describe('square catalog sync', () => {
     expect(result.retired).toBe(0);
     expect((await product('ITEM_C')).is_active).toBe(true);
     expect((await variation('A2')).is_sellable).toBe(true);
+  });
+
+  it('never retires a product added while the sync was reading', async () => {
+    const { result } = await run([[A, B]], () =>
+      pglite.query(
+        "insert into public.catalog_products (square_item_id, name) values ('ITEM_NEW', 'Plush New') on conflict do nothing",
+      ),
+    );
+    expect(result.retired).toBe(1); // C really is gone
+    expect((await product('ITEM_C')).is_active).toBe(false);
+    expect((await product('ITEM_NEW')).is_active).toBe(true);
+    await pglite.query("delete from public.catalog_products where square_item_id = 'ITEM_NEW'");
+    await run([[A, B, C]]);
+  });
+
+  it('keeps an item archived in Square, off the shop, until it is unarchived there', async () => {
+    const { result } = await run([[A, B, { ...C, archived: true }]]);
+    expect(result.retired).toBe(0);
+    expect(await product('ITEM_C')).toMatchObject({ is_active: true, is_visible: false });
+    expect((await http.get('/products?ids=ITEM_C')).body.items).toEqual([]);
+    await run([[A, B, { ...C, archived: false }]]);
+    expect(await product('ITEM_C')).toMatchObject({ is_active: true, is_visible: true });
   });
 
   it('refuses to retire most of the catalog from one suspicious read', async () => {

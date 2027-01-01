@@ -9,14 +9,18 @@ with it, so a one-of-a-kind figure can never sell twice.
   where the last read stopped. Every order line is recorded in `ebay_order_lines`, and the Square change is an adjustment (IN_STOCK → SOLD)
   carrying an idempotency key made from the order line (`ebay-sale-<order>-<line>`). Reading the same order again, a check that stops
   halfway, or a retry after Square was down all count the sale once.
-- **A cancelled eBay order puts the unit back, once** (`ebay-restock-<order>-<line>`, line status `restocked`).
+- **A cancelled eBay order puts the unit back, once** (`ebay-restock-<order>-<line>`, line status `restocked`). The line keeps
+  the time of the cancellation (`restock_at`); if Square refuses, it stays `applied` with the error, and is tried again on every check.
 - **A sale Square refused** (Square down) is recorded as `failed` and tried again on every check with the same key until it goes through.
+  Square takes a change only within 24 hours of its time, so after 12 hours the shop first asks Square whether an earlier try was applied,
+  and if not sends it with a later time and a key of its own (`SquareCatalogClient.adjustStock`; refunds put back on sale work the same way).
 - **Square's count goes to eBay.** Whenever Square's stock changes (its `inventory.count.updated` webhook, the scheduled catalog sync, a
   restock in the admin, an eBay sale just applied), the eBay listings of those products get Square's count, read fresh from Square
   (`src/common/inventory-events.ts` → `EbaySyncService.stockChanged`). A website order or a till sale lowers Square's count, so eBay follows
   within seconds.
 - **Every 30 minutes every listing is set to Square's count again** (`EBAY_RECONCILE_INTERVAL_MINUTES`), whether or not it seems to have
-  changed: any drift is corrected.
+  changed: any drift is corrected. eBay's orders are read first; when they cannot be read nothing is set, and a listing with a sale Square
+  has not taken yet is left out, so an item that just sold is never put back on sale.
 - **Sold out:** a listing at 0 is shown as "sold out". If the eBay account does not have eBay's *out-of-stock control* turned on, eBay ends a
   listing at 0; when Square has stock again the sync publishes it again (a new eBay listing). Turning on out-of-stock control in eBay's
   Seller Hub (Account → Site preferences → Sell your item) keeps the same listing.
@@ -79,4 +83,4 @@ The local database starts fresh on every run, so connect again after a restart.
 | `GET/POST /ebay/account-deletion` | eBay | marketplace account deletion challenge and notices |
 
 Tables: `ebay_connection` (one row; tokens encrypted), `ebay_oauth_states`, `ebay_listings`, `ebay_order_lines` (migration
-`20261017140000_ebay.sql`). Tests: `test/e2e/ebay.e2e-spec.ts` (eBay and Square stand in).
+`20261017140000_ebay.sql`; `restock_at` in `20270102120100_ebay_restock_at.sql`). Tests: `test/e2e/ebay.e2e-spec.ts` (eBay and Square stand in).

@@ -39,7 +39,8 @@ const SORTS: Record<string, string> = {
   featured: 'is_featured desc, case when is_featured then sort_order end, created_at desc, id',
   new: 'created_at desc, id',
   release: 'release_month asc nulls last, id',
-  price_asc: 'price_cents asc, id',
+  // an item without an online price (stored as 0, "Ask for price") is not the cheapest: it comes after every priced one
+  price_asc: '(price_cents > 0) desc, price_cents asc, id',
   price_desc: 'price_cents desc, id',
   pop: 'rank asc nulls last, id',
 };
@@ -276,7 +277,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     this.unsubscribe?.();
   }
 
-  async productPage(query: ProductQuery, suggesting = false) {
+  /** `featuredOnly` (the admin's list, not something a shopper can ask for) keeps the featured products, in their home page order. */
+  async productPage(query: ProductQuery, suggesting = false, featuredOnly = false) {
     const limit = Math.min(Math.max(Number(query.limit ?? 24) || 24, 1), 60);
     const offset = Math.max(Number(query.cursor ?? 0) || 0, 0);
     const where: string[] = [];
@@ -350,17 +352,21 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       .filter(Boolean)
       .slice(0, 200);
     if (query.ids !== undefined && query.ids !== null) add((n) => `id = any(${n}::text[])`, ids);
+    let bounded = false;
     const min = Number(query.min);
     const max = Number(query.max);
     if (query.min != null && query.min !== '' && Number.isFinite(min) && min >= 0) {
+      bounded = true;
       const p = price();
       add((n) => `${p} >= ${n}`, Math.round(min * 100));
     }
     if (query.max != null && query.max !== '' && Number.isFinite(max) && max >= 0) {
+      bounded = true;
       const p = price();
       add((n) => `${p} < ${n}`, Math.round(max * 100));
     }
     if (query.buyable === 'true') where.push(BUYABLE_SQL);
+    if (featuredOnly) where.push('is_featured');
     // first added within the last N days (the DTO has already checked it is a whole number, 1 to 60)
     // A minute in which MANY_AT_ONCE or more products were created is an import or a re-sync, not new stock: those are left out.
     if (query.since != null) {
@@ -397,13 +403,17 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       );
     }
     if (parsed?.maxCents != null && (query.max == null || query.max === '')) {
+      bounded = true;
       const p = price();
       add((n) => `${p} < ${n}`, parsed.maxCents);
     }
     if (parsed?.minCents != null && (query.min == null || query.min === '')) {
+      bounded = true;
       const p = price();
       add((n) => `${p} >= ${n}`, parsed.minCents);
     }
+    // an item without an online price is in no price range
+    if (bounded) where.push('price_cents > 0');
     if (parsed?.status && !statuses.length && !group?.status)
       add((n) => `status = any(${n}::text[])`, parsed.status === 'in' ? ['in', 'low'] : ['pre']);
 
@@ -421,12 +431,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const filter = where.length ? `where ${where.join(' and ')}` : '';
     // a search keeps its own best-match order: variety is for browsing, so with a search it falls back to featured
     const sort = q && query.sort === 'variety' ? 'featured' : query.sort;
-    let order = SORTS[sort ?? 'new'] ?? SORTS.new;
+    let order = featuredOnly && !sort ? 'sort_order asc, id' : (SORTS[sort ?? 'new'] ?? SORTS.new);
     const listParams = [...params];
     if (sale && (sort === 'price_asc' || sort === 'price_desc')) {
       // only the list sorts: when no filter has added the sale prices, the list's own copy of the values gets them
       const at = saleAt || `$${listParams.push(sale.json)}`;
-      order = `${salePriceSql(at)} ${sort === 'price_asc' ? 'asc' : 'desc'}, id`;
+      const p = salePriceSql(at);
+      order = sort === 'price_asc' ? `(${p} > 0) desc, ${p} asc, id` : `${p} desc, id`;
     }
     let popular = '';
     let joins = '';
@@ -811,13 +822,18 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         'select free_shipping_threshold_cents from public.store_settings where id = true',
       ),
       this.db.one<{ closing_soon: number; max_discount: number }>(
+        // the biggest reduction on something that can be bought now: not a sold-out item, and not one without an online price (0)
         `select count(*) filter (where status = 'pre' and order_by_date <= now() + interval '30 days')::int as closing_soon,
-                coalesce(max(round((1 - price_cents::numeric / compare_at_cents) * 100)) filter (where compare_at_cents > price_cents), 0)::int as max_discount
+                coalesce(max(round((1 - price_cents::numeric / compare_at_cents) * 100)) filter (where compare_at_cents > price_cents and price_cents > 0 and status in ('in', 'low', 'pre')), 0)::int as max_discount
            from public.storefront_products`,
       ),
       // what sold lately, with a photo: proof the shop sells, and where a shopper can ask for another (POST /requests)
       this.db.many<StorefrontProductRow>(
-        "select * from public.storefront_products where status = 'out' and cardinality(images) > 0 order by updated_at desc, id limit 12",
+        // the snapshot's date is when its stock last changed: when it ran out
+        `select sp.* from public.storefront_products sp
+           join public.inventory_snapshots i on i.square_variation_id = sp.variation_id
+          where sp.status = 'out' and cardinality(sp.images) > 0
+          order by i.updated_at desc, sp.id limit 12`,
       ),
       this.topSeries(),
     ]);

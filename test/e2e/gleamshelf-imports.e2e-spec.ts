@@ -696,12 +696,30 @@ describe('deciding on a draft', () => {
     add.mockRestore();
   });
 
+  it('asks how many there are before adding, and keeps the draft', async () => {
+    const { token } = await connectedApp();
+    const id = (await send(token, draft({ sourceKey: 'no-stock-typed-1' })).expect(200)).body
+      .id as string;
+    const add = vi.spyOn(quickAdd, 'add').mockResolvedValue({ id: 'SQ_3', name: 'X', photos: 1 });
+    const res = await http
+      .post(`/admin/imports/${id}/add`)
+      .set({ Authorization: staff.auth })
+      .send({ name: 'Lamy', priceCents: 4500, stockCount: null })
+      .expect(400);
+    expect(res.body.error).toMatch(/how many you have/);
+    expect(add).not.toHaveBeenCalled();
+    add.mockRestore();
+    expect(
+      (await http.get(`/admin/imports/${id}`).set({ Authorization: staff.auth })).body.draft.status,
+    ).toBe('draft');
+  });
+
   it('leaves the draft a draft when the add fails, so it can be tried again', async () => {
     const { token } = await connectedApp();
     const id = (await send(token, draft({ sourceKey: 'add-fails-key1' })).expect(200)).body
       .id as string;
     const add = vi.spyOn(quickAdd, 'add').mockRejectedValueOnce(new Error('Square is down'));
-    const body = { name: 'X', priceCents: 1000 };
+    const body = { name: 'X', stockCount: 1, priceCents: 1000 };
     await http
       .post(`/admin/imports/${id}/add`)
       .set({ Authorization: staff.auth })
@@ -891,6 +909,7 @@ describe('Gleamshelf numbers for the dashboard', () => {
         series: d.series,
         categoryId,
         priceCents: 4500,
+        stockCount: 1,
       })
       .expect(200);
     await http
@@ -902,6 +921,7 @@ describe('Gleamshelf numbers for the dashboard', () => {
         series: d.series,
         categoryId,
         priceCents: 4500,
+        stockCount: 1,
       })
       .expect(200);
     await http

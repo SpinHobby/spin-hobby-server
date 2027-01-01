@@ -103,10 +103,114 @@ describe('"Ask us to find one" on sold items', () => {
     expect(mail.calls[2].body).toMatchObject({ subject: `About your request: ${sold!.name}` });
   };
 
+  describe('when an email does not go out', () => {
+    const ask = (...names: string[]) =>
+      Promise.all(
+        names.map((n) =>
+          http
+            .post('/requests')
+            .send({ productId: sold!.id, email: `${n}@example.com` })
+            .expect(200),
+        ),
+      );
+    const answer = () =>
+      http.post(`/admin/requests/${sold!.id}/answer`).set(asStaff).send({ found: false });
+    const statuses = async (...names: string[]) =>
+      (
+        await pglite.query<{ email: string; status: string }>(
+          'select email, status from public.item_requests where email = any($1) order by email',
+          [names.map((n) => `${n}@example.com`)],
+        )
+      ).rows.map((r) => r.status);
+    const to = (m: ReturnType<typeof mockFetch>) =>
+      m.calls.map((c) => (c.body as { to: string[] }).to[0]).sort();
+
+    it('one without an answer stops nobody else, and nobody is emailed twice', async () => {
+      await ask('one', 'two', 'three');
+      const mail = mockFetch({
+        'api.resend.com': (init) => {
+          if (String(init?.body).includes('two@')) throw new Error('timeout');
+          return { id: 'e' };
+        },
+      });
+      try {
+        const res = await answer().expect(200);
+        expect(res.body).toEqual({ success: true, sent: 2, failed: 0, unsure: 1 });
+        await answer().expect(404);
+        expect(to(mail)).toEqual(['one@example.com', 'three@example.com', 'two@example.com']);
+        expect(await statuses('one', 'two', 'three')).toEqual(Array(3).fill('not_found'));
+      } finally {
+        mail.restore();
+      }
+    });
+
+    it('a refused one goes back to waiting, and only that one is tried again', async () => {
+      await ask('four', 'five');
+      let refuse = true;
+      const mail = mockFetch({
+        'api.resend.com': (init) =>
+          refuse && String(init?.body).includes('five@')
+            ? new Response('{}', { status: 422 })
+            : { id: 'e' },
+      });
+      try {
+        expect((await answer().expect(200)).body).toMatchObject({ sent: 1, failed: 1, unsure: 0 });
+        expect(await statuses('four', 'five')).toEqual(['waiting', 'not_found']); // five, four
+        refuse = false;
+        mail.calls.length = 0;
+        expect((await answer().expect(200)).body).toMatchObject({ sent: 1, failed: 0, unsure: 0 });
+        expect(to(mail)).toEqual(['five@example.com']);
+      } finally {
+        mail.restore();
+      }
+    });
+  });
+
   it('puts recently sold items on the home page', async () => {
     const home = (await http.get('/homepage').expect(200)).body;
     expect(Array.isArray(home.recentlySold)).toBe(true);
     for (const p of home.recentlySold) expect(p.status).toBe('out');
+  });
+
+  it('puts the one that ran out last first, whatever was written to the products since', async () => {
+    const two = products.filter((p) => p.status === 'in' || p.status === 'low').slice(0, 2);
+    const [last, earlier] = two.map((p) => p.id) as [string, string];
+    const held = await pglite.query<{ id: string; quantity: number }>(
+      `select p.square_item_id as id, s.quantity from public.inventory_snapshots s
+         join public.catalog_products p on p.default_variation_id = s.square_variation_id
+        where p.square_item_id = any($1::text[])`,
+      [[last, earlier]],
+    );
+    const setStock = (id: string, quantity: number) =>
+      pglite.query(
+        `update public.inventory_snapshots set quantity = $2, synced_at = now()
+          where square_variation_id = (select default_variation_id from public.catalog_products where square_item_id = $1)`,
+        [id, quantity],
+      );
+    const first = async () =>
+      (await http.get('/homepage').expect(200)).body.recentlySold
+        .slice(0, 2)
+        .map((p: { id: string }) => p.id);
+    try {
+      for (const id of [last, earlier])
+        await pglite.query(
+          "insert into public.product_images (square_item_id, image_url, sort_order) values ($1, 'https://items-images.example/sold.jpg', 90)",
+          [id],
+        );
+      await setStock(earlier, 0);
+      await setStock(last, 0);
+      expect(await first()).toEqual([last, earlier]);
+      // the earlier one is written again, with nothing new to say
+      await pglite.query(
+        'update public.catalog_products set synced_at = now() where square_item_id = $1',
+        [earlier],
+      );
+      await setStock(earlier, 0);
+      expect(await first()).toEqual([last, earlier]);
+    } finally {
+      await pglite.query('delete from public.product_images where sort_order = 90');
+      for (const h of held.rows) await setStock(h.id, h.quantity);
+    }
   });
 
   it('puts the series with the most to buy on the home page, each with a photo', async () => {

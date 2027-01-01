@@ -28,7 +28,7 @@ export type QuoteRow = Pick<
 
 /**
  * Decides what one cart line becomes: a priced line, a warning explaining why it can't be sold, or both
- * (e.g. "only 2 can be added" plus the 2 that can).
+ * (e.g. "only 2 can be added" plus the 2 that can, or "limited to 2 per customer" plus those 2).
  *
  * @param requested how many the shopper asked for
  * @param held units of this variation already spoken for by other open checkouts
@@ -76,7 +76,7 @@ export function priceCartLine(
   // A variation Square doesn't track (no stock count) is never limited by stock; pre-orders aren't either.
   const stockLeft =
     v.stock === null || v.stock === undefined ? null : Math.max(0, Number(v.stock) - held);
-  const available = preorder || stockLeft === null ? requested : Math.min(requested, stockLeft);
+  let available = preorder || stockLeft === null ? requested : Math.min(requested, stockLeft);
   if (available < requested) {
     warnings.push({
       variationId,
@@ -91,7 +91,7 @@ export function priceCartLine(
       code: 'LIMIT_EXCEEDED',
       message: `${name} is limited to ${v.max_per_customer} per customer.`,
     });
-    return { line: null, warnings };
+    available = v.max_per_customer;
   }
 
   const unit = Number(v.price_cents);

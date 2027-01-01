@@ -213,9 +213,11 @@ describe('win-back email ("new since your last order")', () => {
     await http.post(`/win-back/stop?token=${token}`).expect(200, { success: true });
     await http.get('/win-back/stop?token=nope').expect(400);
 
-    // later they tick "remind me of my cart" at checkout: a yes to cart reminders, not to this email
+    // later, signed in, they tick "remind me of my cart" at checkout: a yes to cart reminders, not to this email
+    const lapsed = await signUp(pglite, 'lapsed@example.com');
     await http
       .post('/checkout/cart-reminder')
+      .set('Authorization', lapsed.auth)
       .send({ email: 'lapsed@example.com', lines: [{ variationId: 'WBNEW1_V', quantity: 1 }] })
       .expect(200);
     expect(
@@ -320,12 +322,12 @@ describe('win-back email ("new since your last order")', () => {
     await stopReviews('second-addr@example.com');
     await tickCartBox('second-addr@example.com');
 
-    // the cart box did clear email_opt_outs (cart reminders are back on), as it should
+    // ticked by a guest, the cart box does not undo a stop either
     expect(
       await rows(
         "select 1 from public.email_opt_outs where email in ('revstop@example.com', 'cartstop@example.com', 'second-addr@example.com')",
       ),
-    ).toHaveLength(0);
+    ).toHaveLength(3);
     const got = to((await round({ ...ON, RESEND_DAILY_LIMIT: '0' })).emails);
     for (const email of ['revstop', 'cartstop', 'first-addr', 'second-addr'])
       expect(got).not.toContain(`${email}@example.com`);

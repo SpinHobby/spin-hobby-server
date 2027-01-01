@@ -17,7 +17,7 @@ shop's own computer. This is how its drafts reach the admin. Nothing it sends is
 
 ## What "add" does
 
-`POST /admin/imports/:id/add` takes the same body as the quick add (`POST /admin/products/quick-add`) and calls it with the draft's photo, so a draft becomes
+`POST /admin/imports/:id/add` takes the same body as the quick add (`POST /admin/products/quick-add`; `stockCount` is required unless it is a pre-order) and calls it with the draft's photo, so a draft becomes
 a product the same way a hand-typed one does: Square item, series, storefront details, and undone again if any step fails. The draft stays a draft when
 the add fails. The form keeps the product off the website by default.
 
@@ -115,7 +115,7 @@ downloads the photo, and stops there when the answer is yes. **This section is t
   listing whose version is "Snow", when nothing else read off the box says more. That is why the card shows the photo beside the listing, and
   staff compare them before adding stock. So can a "version" that is really a series or a maker the shop has nowhere but in that listing's title,
   outside brackets, or that writes one in a way the shop does not know.
-- Hidden products count. Archived ones do not, nor ones sold as used, opened or damaged.
+- Hidden products count, those archived in Square too (`hidden` is true for both). Retired ones do not, nor ones sold as used, opened or damaged.
 - Any error, and a 404 from an API from before this, means "carry on as always" to the photo computer.
 
 **The mark on a draft.** The short draft (the photo as taken, the listing's name as title) carries `alreadyListed: { by, productIds }`, kept in `details`.
@@ -127,6 +127,10 @@ takes it, then null: with it the card offers to cancel (`POST /admin/listing-job
 in our database). "Make the full draft anyway" is `POST /admin/listing-jobs/drafts/:importId` with `{ fullDraft: true }` and no photos: the photo
 goes back in the queue with `fullDraft: true` in the job's `options`, the photo computer does not ask, and the full draft replaces the short one. A
 draft made again with base photos has `fullDraft` too. Left out of `options` otherwise.
+
+**A photo uploaded again.** While its draft waits for review, the new draft replaces it. When that draft was added or rejected, the upload gives a new draft
+beside it (its `source_key` ends in the listing job's id); the handled one stays as it is. `POST /gleamshelf/imports` (`npm run push`) still never brings a
+handled draft back, nor does a draft that was handled while it was being made again.
 
 ## Backgrounds (the shop's own, not Square's)
 

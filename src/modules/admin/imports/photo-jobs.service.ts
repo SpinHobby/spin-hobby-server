@@ -327,16 +327,33 @@ export class PhotoJobsService {
     await this.log.write(adminId, 'photos.job_rejected', job.square_item_id, { jobId });
   }
 
-  /** Puts a failed or rejected photo back in the queue. */
+  /** Puts a failed or rejected photo back in the queue, unless the same photo was queued anew meanwhile (one open job a photo). */
   async retry(adminId: string, jobId: string) {
-    const job = await this.db.one<{ square_item_id: string }>(
-      "update public.photo_jobs set status = 'queued', attempts = 0, error = null, lease_until = null, worker_id = null, result_url = null, cutout_url = null, decided_by = null, decided_at = null where id = $1 and status in ('failed', 'rejected') returning square_item_id",
-      [jobId],
-    );
+    const job = await this.db
+      .one<{ square_item_id: string }>(
+        `update public.photo_jobs set status = 'queued', attempts = 0, error = null, lease_until = null, worker_id = null, result_url = null, cutout_url = null, decided_by = null, decided_at = null
+          where id = $1 and status in ('failed', 'rejected')
+            and not exists (select 1 from public.photo_jobs o where o.image_id = photo_jobs.image_id and o.id <> $1 and o.status in ('queued', 'running', 'done'))
+          returning square_item_id`,
+        [jobId],
+      )
+      .catch((error: unknown) => {
+        // queued anew at this very moment
+        if ((error as { code?: string })?.code === '23505') return null;
+        throw error;
+      });
     if (!job) {
-      if (!(await this.db.one('select 1 from public.photo_jobs where id = $1', [jobId])))
-        throw notFound('Photo job');
-      throw new AppError('Only a failed or rejected photo can be tried again.', 409);
+      const now = await this.db.one<{ status: string }>(
+        'select status from public.photo_jobs where id = $1',
+        [jobId],
+      );
+      if (!now) throw notFound('Photo job');
+      throw new AppError(
+        now.status === 'failed' || now.status === 'rejected'
+          ? 'This photo is already in the queue or waiting for a decision.'
+          : 'Only a failed or rejected photo can be tried again.',
+        409,
+      );
     }
     await this.log.write(adminId, 'photos.job_retried', job.square_item_id, { jobId });
   }

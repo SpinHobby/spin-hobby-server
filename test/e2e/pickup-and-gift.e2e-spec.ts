@@ -395,15 +395,15 @@ describe('staff mark a pickup order ready, then picked up', () => {
     await http.post('/admin/orders/999999/picked-up').set('Authorization', staff.auth).expect(404);
   });
 
-  it('a failed ready email can be sent again, and once it is out a press sends nothing', async () => {
+  it('a refused ready email can be sent again, and once it is out a press sends nothing', async () => {
     const { orderId } = await paidPickup();
     const press = () =>
       http
         .post(`/admin/orders/${orderId}/pickup-ready`)
         .set('Authorization', staff.auth)
         .expect(200);
-    const down = mockFetch({
-      'api.resend.com': () => new Response('{"message":"down"}', { status: 500 }),
+    const refusing = mockFetch({
+      'api.resend.com': () => new Response('{"message":"refused"}', { status: 422 }),
     });
     try {
       expect((await press()).body).toMatchObject({
@@ -412,7 +412,7 @@ describe('staff mark a pickup order ready, then picked up', () => {
         buyerHasEmail: false,
       });
     } finally {
-      down.restore();
+      refusing.restore();
     }
     const mail = providers();
     try {

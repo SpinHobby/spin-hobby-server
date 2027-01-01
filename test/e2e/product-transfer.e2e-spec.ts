@@ -166,7 +166,7 @@ describe('hide and show', () => {
 
 describe('move a product into Square', () => {
   /** Stands in for Square: what the sync reads back for the new item, plus the photo files and the storage delete. */
-  const fakes = (copy: { name?: string; hidden?: boolean } = {}) =>
+  const fakes = (copy: { name?: string; hidden?: boolean; track?: boolean } = {}) =>
     mockFetch({
       'https://proj.supabase.co/storage/v1/object/public/product-images/': () =>
         new Response(Buffer.from('not-really-a-photo'), {
@@ -194,7 +194,11 @@ describe('move a product into Square', () => {
                     {
                       id: 'SQ_NEW_V',
                       type: 'ITEM_VARIATION',
-                      item_variation_data: { name: 'Regular', price_money: { amount: 4200 } },
+                      item_variation_data: {
+                        name: 'Regular',
+                        price_money: { amount: 4200 },
+                        ...(copy.track === undefined ? {} : { track_inventory: copy.track }),
+                      },
                     },
                   ],
                 },
@@ -361,6 +365,41 @@ describe('move a product into Square', () => {
       expect(spies.create).toHaveBeenCalledWith(expect.objectContaining({ hidden: true }));
     } finally {
       net.restore();
+      Object.values(spies).forEach((s) => s.mockRestore());
+    }
+  });
+
+  it('keeps a product whose stock is not tracked that way, and never retires it for one Square counts', async () => {
+    const id = await createLocal('Endless mover', { stockCount: null });
+    const spies = squareSpies();
+    try {
+      let net = fakes({ name: 'Endless mover' }); // Square counts this copy
+      try {
+        const failed = await http
+          .post(`/admin/products/${id}/transfer-to-square`)
+          .set(as(owner))
+          .expect(502);
+        expect(failed.body.error).toMatch(/the stock differs/);
+        await expectUntouched(id, net);
+      } finally {
+        net.restore();
+      }
+      net = fakes({ name: 'Endless mover', track: false });
+      try {
+        await http.post(`/admin/products/${id}/transfer-to-square`).set(as(owner)).expect(200);
+      } finally {
+        net.restore();
+      }
+      expect(spies.create).toHaveBeenLastCalledWith(
+        expect.objectContaining({ trackInventory: false }),
+      );
+      expect(spies.stock).not.toHaveBeenCalled();
+      expect(await catalogItem('Endless mover')).toMatchObject({
+        id: 'SQ_NEW',
+        stockCount: null,
+        state: 'in',
+      });
+    } finally {
       Object.values(spies).forEach((s) => s.mockRestore());
     }
   });
