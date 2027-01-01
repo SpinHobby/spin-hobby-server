@@ -18,7 +18,7 @@ export class ContactController {
   @Post()
   @HttpCode(200)
   @Access('public')
-  @RateLimit({ limit: 5, windowMs: 3_600_000 })
+  @RateLimit({ limit: 10, windowMs: 3_600_000 })
   async send(@Body() dto: ContactDto) {
     await this.contact.send(dto);
     return { success: true };

@@ -139,9 +139,10 @@ describe('the contact form', () => {
     expect(sent()).toEqual([]);
   });
 
-  it('takes 5 messages an hour from one sender', async () => {
+  it('takes 10 tries an hour from one sender, counting refused ones', async () => {
     delete process.env.THROTTLE_DISABLED;
     app.get(RateLimitGuard).reset();
+    for (let i = 0; i < 5; i++) await post({ message: 'short' }).expect(400);
     for (let i = 0; i < 5; i++) await post().expect(200);
     const res = await post().expect(429);
     expect(res.body.code).toBe('RATE_LIMITED');

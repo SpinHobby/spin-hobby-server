@@ -104,7 +104,7 @@ The website's help page has a contact form (behind its `contactForm` flag) for s
 - The shopper gets no automatic reply, because anyone can type someone else's address.
 - It counts as an order email in Resend's limits below, and may wait in the queue like one (`email_queue.reply_to` keeps the shopper's
   address). `CONTACT_DAILY_LIMIT` (default 20, UTC day, counted in `email_usage.contact`) keeps these from using up the room receipts
-  need. One sender can send 5 an hour.
+  need. One sender can try 10 times an hour, counting refused and failed tries.
 - When the message is neither sent nor queued (no email set up, the address not on `EMAIL_ALLOWLIST`, the daily limit, Resend's refusal),
   the answer is an error, and the website keeps the text and offers the shop's email address. It never says sent when it was not.
 - On staging the subject starts with `[Staging]`.
