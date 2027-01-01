@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { CASHIER_CATEGORY_ID } from '../../src/config/square.config.js';
 import { SquareCatalogClient } from '../../src/integrations/square/square-catalog.client.js';
 import { mockFetch } from '../support/harness.js';
-import { address, startShop } from '../support/shop.js';
+import { address, future, startShop } from '../support/shop.js';
 
 const shop = await startShop();
 afterAll(shop.close);
@@ -625,6 +625,79 @@ describe('move a product into Square', () => {
     } finally {
       again.restore();
       Object.values(spies).forEach((s) => s.mockRestore());
+    }
+  });
+
+  /** Moves the product as one Square has never seen, in a shop whose Plushies category fits its name; returns its details after. */
+  const moveNew = async (name: string, categoryId: string | null) => {
+    await pglite.query("delete from public.catalog_products where square_item_id = 'SQ_NEW'");
+    const id = await createLocal(name, {
+      availability: 'preorder',
+      orderByDate: future(20).slice(0, 10),
+      releaseMonth: '2027-06-01',
+      series: 'Vocaloid',
+      janCode: '4580000000777',
+      compareAtCents: 5000,
+      maxPerCustomer: 2,
+      isFeatured: true,
+      manufacturer: 'Good Smile Company',
+      character: 'Hatsune Miku',
+      condition: 'new',
+      categoryId,
+    });
+    await pglite.query(
+      `insert into public.reward_product_rules (square_item_id, multiplier, note) values ($1, 2, 'Double points')`,
+      [id],
+    );
+    const details = async (itemId: string) =>
+      (
+        await pglite.query<Record<string, unknown>>(
+          'select * from public.product_metadata where square_item_id = $1',
+          [itemId],
+        )
+      ).rows[0];
+    const { updated_at: _before, ...before } = await details(id);
+    const spies = squareSpies();
+    const net = fakes({ name });
+    try {
+      await http.post(`/admin/products/${id}/transfer-to-square`).set(as(owner)).expect(200);
+    } finally {
+      net.restore();
+      Object.values(spies).forEach((s) => s.mockRestore());
+    }
+    const { updated_at: _after, ...after } = await details('SQ_NEW');
+    const rules = await pglite.query(
+      'select square_item_id, note from public.reward_product_rules where square_item_id = any($1)',
+      [[id, 'SQ_NEW']],
+    );
+    await pglite.query("delete from public.reward_product_rules where square_item_id = 'SQ_NEW'");
+    return { before, after, rules: rules.rows };
+  };
+
+  it('keeps every detail when the sync has already put the new item in a shop category', async () => {
+    const categories = await pglite.query<{ id: string }>(
+      "insert into public.store_categories (name, sort_order) values ('Plushies', 0), ('Staff picks', 1) returning id",
+    );
+    const [plushies, picks] = categories.rows.map((c) => c.id);
+    try {
+      const own = await moveNew('Hatsune Miku plush', picks);
+      expect(own.after).toEqual({ ...own.before, square_item_id: 'SQ_NEW' });
+      expect(own.after.category_id).toBe(picks); // the one a person chose
+      expect(own.rules).toEqual([{ square_item_id: 'SQ_NEW', note: 'Double points' }]);
+      const shown = await http.get('/products?ids=SQ_NEW').expect(200);
+      expect(shown.body.items[0]).toMatchObject({ status: 'pre', series: 'Vocaloid' });
+
+      // with no category of its own it keeps the one the sync found, and everything else
+      const none = await moveNew('Hatsune Miku plush two', null);
+      expect(none.after).toEqual({
+        ...none.before,
+        square_item_id: 'SQ_NEW',
+        category_id: plushies,
+      });
+    } finally {
+      await pglite.query('delete from public.store_categories where id = any($1)', [
+        [plushies, picks],
+      ]);
     }
   });
 

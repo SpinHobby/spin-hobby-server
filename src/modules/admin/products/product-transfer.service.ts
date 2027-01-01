@@ -533,11 +533,32 @@ export class ProductTransferService {
         throw openCheckout();
       if ((await this.lockedStock(product, tx)) !== product.stock)
         throw new AppError('The stock changed while the product was being moved.', 409);
-      // Series, JAN code, featured, shop category, release dates ... (only if the Square item has none yet).
+      // Series, JAN code, featured, shop category, pre-order dates ... The sync may have given the Square item details of its own,
+      // holding only a shop category it chose (SquareSyncService.fileNewProducts): used when ours has none, then replaced by ours.
       await this.db.exec(
-        `update public.product_metadata set square_item_id = $2
+        `update public.product_metadata o set category_id = n.category_id
+           from public.product_metadata n
+          where o.square_item_id = $1 and n.square_item_id = $2 and o.category_id is null`,
+        [oldId, squareId],
+        tx,
+      );
+      await this.db.exec(
+        `delete from public.product_metadata
+          where square_item_id = $2
+            and exists (select 1 from public.product_metadata where square_item_id = $1)`,
+        [oldId, squareId],
+        tx,
+      );
+      await this.db.exec(
+        'update public.product_metadata set square_item_id = $2 where square_item_id = $1',
+        [oldId, squareId],
+        tx,
+      );
+      // its own rewards rules (double points, a requirement to buy it)
+      await this.db.exec(
+        `update public.reward_product_rules set square_item_id = $2
           where square_item_id = $1
-            and not exists (select 1 from public.product_metadata where square_item_id = $2)`,
+            and not exists (select 1 from public.reward_product_rules where square_item_id = $2)`,
         [oldId, squareId],
         tx,
       );
