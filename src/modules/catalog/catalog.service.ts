@@ -238,6 +238,16 @@ function defaultSlides(freeShippingCents: number) {
   }));
 }
 
+/** An event as shoppers read it (GET /events). Dates are the shop's days, YYYY-MM-DD; `end` is null for a one-day event. */
+export interface PublicEvent {
+  name: string;
+  venue: string | null;
+  city: string | null;
+  start: string;
+  end: string | null;
+  link: string | null;
+}
+
 const DEFAULT_EVENTS = [
   'Edmonton Collector Con',
   'Calgary Expo',
@@ -769,6 +779,19 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * The events shoppers may read about, in date order: visible, confirmed by staff and with a start date. Only what the Events page
+   * shows: never the booth details, the id, or that an unconfirmed event exists.
+   */
+  publicEvents() {
+    return this.db.many<PublicEvent>(
+      `select name, venue, city, start_date as start, end_date as "end", link
+         from public.store_events
+        where is_visible and is_confirmed and start_date is not null
+        order by start_date, sort_order, created_at`,
+    );
+  }
+
   async homepage() {
     const [
       slides,
@@ -803,8 +826,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       this.db.many<StorefrontProductRow>(
         "select * from public.storefront_products where status in ('in','low') order by created_at desc, id limit 5",
       ),
-      this.db.many<StoreEventRow>(
-        'select * from public.store_events where is_visible order by sort_order, created_at',
+      // named one by one: venue and link go to shoppers only through publicEvents(), once the event is confirmed
+      this.db.many<Omit<StoreEventRow, 'venue' | 'link'>>(
+        `select id, name, city, start_date, end_date, booth_info, is_confirmed, is_visible, sort_order, created_at, updated_at
+           from public.store_events where is_visible order by sort_order, created_at`,
       ),
       this.categories(),
       this.db.one<{ free_shipping_threshold_cents: number }>(

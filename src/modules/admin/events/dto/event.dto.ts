@@ -8,6 +8,7 @@ import {
 } from '../../../../common/validation/decorators.js';
 import { optionalString } from '../../../../common/validation/rules.js';
 import { SortOrder } from '../../dto/sort-order.js';
+import { lineLink } from '../../settings/bar-line.js';
 
 /** A date as `YYYY-MM-DD`, or null when blank. */
 const isoDate = (value: unknown) => {
@@ -16,7 +17,19 @@ const isoDate = (value: unknown) => {
   return date;
 };
 
-/** A convention or pop-up shown in the storefront's "Meet us at the con" strip. Used for create and for replace. */
+/** The event's own website: an https:// address, by the same rule as a banner ad's link but never a path on this site. */
+const eventLink = (value: unknown) => {
+  const link = lineLink(
+    'event link',
+    typeof value === 'string' ? value.trim().replace(/ /g, '%20') : value,
+    1000,
+  );
+  if (link?.startsWith('/'))
+    throw new AppError('Invalid event link: the link must be an https:// address.');
+  return link;
+};
+
+/** A convention or pop-up. Shoppers see it once it is confirmed and has a start date (GET /events). Used for create and for replace. */
 export class EventDto {
   @Text('name', 160)
   name!: string;
@@ -38,7 +51,17 @@ export class EventDto {
   @Rule((v) => v !== false)
   isVisible = true;
 
-  /** Lets a banner ad tied to the event show. Left out: a new event is not confirmed, and a saved one keeps its mark. */
+  /** Where it is held. Left out (an older website): a saved event keeps what it had; null or blank clears it. */
+  @Provided()
+  @OptionalText(160)
+  venue?: string | null;
+
+  /** The event's own website, https only. Left out: as `venue`. */
+  @Provided()
+  @Rule(eventLink)
+  link?: string | null;
+
+  /** Shows the event to shoppers, and lets a banner ad tied to it show. Left out: a new event is not confirmed, and a saved one keeps its mark. */
   @Provided()
   @Flag('isConfirmed')
   isConfirmed?: boolean;

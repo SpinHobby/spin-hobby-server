@@ -21,7 +21,7 @@ export function saleStartedOrEnded(before: string | null | undefined, after: str
  * Keeps the website's search-engine pages current. The sitemap, the Google Shopping feed and the page per product are written
  * when the website is built, so a product added in Square doesn't reach Google until the next build. This asks Netlify for one
  * (its build hook, SITE_BUILD_HOOK_URL) when what shoppers can see has changed: a product added, removed, renamed, repriced,
- * re-photographed or changing between in stock, sold out and pre-order. At most once every SITE_REBUILD_MIN_HOURS, except when a
+ * re-photographed or changing between in stock, sold out and pre-order; or an event they can read about. At most once every SITE_REBUILD_MIN_HOURS, except when a
  * sale event starts or ends (saleStartedOrEnded). Off without the hook.
  */
 @Injectable()
@@ -47,15 +47,25 @@ export class SiteRebuildService implements OnModuleInit, OnModuleDestroy {
     clearInterval(this.timer);
   }
 
-  /** A short summary of every product shoppers can see; it changes when any of them changes in a way the website shows. */
+  /** A short summary of every product and event shoppers can see; it changes when any of them changes in a way the website shows. */
   async fingerprint() {
     const row = await this.db.one<{ fingerprint: string }>(
       `select md5(coalesce(string_agg(concat_ws('|', id, name, price_cents, status, images[1]), ',' order by id), '')) as fingerprint
          from public.storefront_products`,
     );
+    // the events page is written at build time too; nothing is added while there are none, so a shop without any keeps its summary
+    const events = await this.db.one<{ fingerprint: string | null }>(
+      `select md5(string_agg(jsonb_build_array(name, venue, city, start_date, end_date)::text, ',' order by start_date, id)) as fingerprint
+         from public.store_events where is_visible and is_confirmed and start_date is not null`,
+    );
     // a sale event starting or ending changes the prices shown, though no product changed
     const sales = liveSaleFingerprint();
-    return (row?.fingerprint ?? '') + (sales ? `|${sales}` : '');
+    // before the "|": what follows it is the sales (saleStartedOrEnded)
+    return (
+      (row?.fingerprint ?? '') +
+      (events?.fingerprint ? `-${events.fingerprint}` : '') +
+      (sales ? `|${sales}` : '')
+    );
   }
 
   /** Asks Netlify for a rebuild if the products changed since the last one asked for and it has been long enough. */
@@ -88,7 +98,7 @@ export class SiteRebuildService implements OnModuleInit, OnModuleDestroy {
       [fingerprint, now.toISOString()],
     );
     this.logger.log(
-      'Asked Netlify to rebuild the website: the products shoppers see have changed.',
+      'Asked Netlify to rebuild the website: the products or events shoppers see have changed.',
     );
     return 'requested';
   }

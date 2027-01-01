@@ -185,6 +185,7 @@ const EXPECTED: string[] = [
   'GET /checkout/config [public]',
   'GET /ebay/account-deletion [public] no-limit',
   'GET /ebay/oauth/callback [public]',
+  'GET /events [public]',
   'GET /follows/series [public]',
   'GET /follows/stop [public] limit 20/60s',
   'GET /gleamshelf/config [public]',
