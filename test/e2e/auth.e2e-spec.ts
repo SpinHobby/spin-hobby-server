@@ -1,5 +1,7 @@
-import { afterAll, describe, expect, it } from 'vitest';
-import { resetSignupLimits } from '../../src/modules/auth/sign-in.service.js';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { RateLimitGuard } from '../../src/common/guards/rate-limit.guard.js';
+import { resetSignupLimits, SignInService } from '../../src/modules/auth/sign-in.service.js';
 import { mockFetch, tokenFor } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
 
@@ -415,5 +417,131 @@ describe('sign-in through the API', () => {
       .get('/auth/oauth-url?provider=google&redirectTo=https://evil.example/steal')
       .expect(400);
     await http.get('/auth/oauth-url?provider=myspace&redirectTo=https://spinhobby.com').expect(400);
+  });
+});
+
+describe('guessing the password of one account', () => {
+  const MINUTE = 60_000;
+  let restore = () => {};
+  /** What Supabase answers; `right` is the right password of every account. */
+  let outage: Response | null = null;
+  let asked = 0;
+  let now = Date.now();
+
+  beforeEach(() => {
+    (shop.app as NestExpressApplication).set('trust proxy', 1);
+    process.env.THROTTLE_DISABLED = 'false';
+    process.env.SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_test';
+    shop.app.get(RateLimitGuard).reset();
+    shop.app.get(SignInService).passwordTries.reset();
+    outage = null;
+    asked = 0;
+    now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const json = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'content-type': 'application/json' },
+      });
+    const auth = mockFetch({
+      'grant_type=password': (init) => {
+        asked += 1;
+        if (outage) return outage.clone();
+        return JSON.parse(String(init?.body)).password === 'right'
+          ? json(200, { access_token: shopper.token, refresh_token: 'r1', expires_in: 3600 })
+          : json(400, { error_code: 'invalid_credentials', msg: 'Invalid login credentials' });
+      },
+      '/auth/v1/user': () => ({ id: shopper.id }),
+    });
+    restore = () => {
+      auth.restore();
+      clock.mockRestore();
+    };
+  });
+  afterEach(() => {
+    restore();
+    process.env.THROTTLE_DISABLED = 'true';
+    (shop.app as NestExpressApplication).set('trust proxy', false);
+  });
+
+  const login = (ip: string, password = 'wrong', email = 'fan@example.com') =>
+    http.post('/auth/login').set('X-Forwarded-For', ip).send({ email, password });
+  const guess = async (email?: string) => {
+    for (let i = 0; i < 10; i++)
+      await login(`203.0.113.${i}`, `try${i}`, email).expect(401, {
+        success: false,
+        error: 'Wrong email or password.',
+      });
+  };
+
+  it('stops after ten tries from ten addresses, while the address that signed in before still gets in', async () => {
+    await login('198.51.100.1', 'right').expect(200);
+    await guess();
+    asked = 0;
+    const refused = await login('203.0.113.50', 'right', 'FAN@example.com').expect(429);
+    expect(refused.headers['retry-after']).toBe('60');
+    expect(refused.body).toEqual({
+      success: false,
+      code: 'TOO_MANY_TRIES',
+      error: expect.stringContaining('Forgot password'),
+      retryAfterSeconds: 60,
+    });
+    expect(asked).toBe(0);
+    await login('198.51.100.1').expect(401);
+    await login('198.51.100.1', 'right').expect(200);
+    // one try after each wait, and the wait grows
+    now += MINUTE;
+    await login('203.0.113.51').expect(401);
+    expect((await login('203.0.113.52').expect(429)).headers['retry-after']).toBe('120');
+  });
+
+  it('answers the same for an email that has no account', async () => {
+    await guess();
+    const real = await login('203.0.113.50').expect(429);
+    await guess('nobody@example.com');
+    const none = await login('203.0.113.50', 'wrong', 'nobody@example.com').expect(429);
+    expect(none.body).toEqual(real.body);
+    expect(none.headers['retry-after']).toBe(real.headers['retry-after']);
+  });
+
+  it.each([
+    [429, { error_code: 'over_request_rate_limit', msg: 'Request rate limit reached' }, 429],
+    [429, { msg: 'Invalid login credentials' }, 429],
+    [500, { msg: 'Database error' }, 502],
+    [503, { msg: 'Invalid login credentials' }, 502],
+  ])('never counts Supabase answering %i %j', async (status, body, answered) => {
+    outage = new Response(JSON.stringify(body), { status });
+    for (let i = 0; i < 12; i++) await login(`203.0.113.${i}`).expect(answered);
+    outage = null;
+    await login('203.0.113.99', 'right').expect(200);
+  });
+
+  it('lets the new password in at once after a reset, from the address that set it', async () => {
+    await guess();
+    await login('198.51.100.7', 'right').expect(429);
+    await http
+      .post('/auth/password')
+      .set('X-Forwarded-For', '198.51.100.7')
+      .set('Authorization', shopper.auth)
+      .send({ password: 'a-new-password' })
+      .expect(200);
+    await login('198.51.100.7', 'right').expect(200);
+    await login('203.0.113.50', 'right').expect(429);
+  });
+
+  it('counts the staging admin’s username and address as one account', async () => {
+    Object.assign(process.env, {
+      APP_ENV: 'staging',
+      STAGING_ADMIN_USERNAME: 'SpinHobby',
+      STAGING_ADMIN_PASSWORD: 'test-only',
+    });
+    try {
+      await guess('SpinHobby');
+      await login('203.0.113.50', 'test-only', 'spinhobby').expect(429);
+      await login('203.0.113.50', 'x', 'spinhobby@staging.spinhobby.com').expect(429);
+    } finally {
+      for (const name of ['APP_ENV', 'STAGING_ADMIN_USERNAME', 'STAGING_ADMIN_PASSWORD'])
+        delete process.env[name];
+    }
   });
 });

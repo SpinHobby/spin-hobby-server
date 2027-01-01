@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { AppError } from '../../common/errors.js';
+import { AppError, WrongPasswordError } from '../../common/errors.js';
 import { supabasePublishableKey, supabaseServiceKey, supabaseSignOutKey, supabaseUrl } from '../../config/supabase.config.js';
 import type { ExternalJson } from '../../common/external-json.js';
 
@@ -59,12 +59,16 @@ export class SupabaseAuthClient {
     const data = (await res.json().catch(() => ({}))) as Json;
     if (!res.ok) {
       const message = String(data.msg ?? data.error_description ?? data.message ?? '');
-      if (/invalid login credentials|invalid grant/i.test(message) || data.error_code === 'invalid_credentials')
-        throw new AppError('Wrong email or password.', 401);
-      if (/email not confirmed/i.test(message))
-        throw new AppError("This account isn't activated yet. Ask the store owner to confirm it.", 403);
       if (res.status === 429)
         throw new AppError('Too many attempts. Wait a few minutes and try again.', 429);
+      // never for a 5xx, whatever its text: a wrong password counts against the account
+      if (
+        res.status < 500 &&
+        (/invalid login credentials|invalid grant/i.test(message) || data.error_code === 'invalid_credentials')
+      )
+        throw new WrongPasswordError();
+      if (/email not confirmed/i.test(message))
+        throw new AppError("This account isn't activated yet. Ask the store owner to confirm it.", 403);
       if (grant === 'refresh_token') throw new AppError('Your session has expired. Sign in again.', 401);
       throw new AppError('Sign-in failed.', 502);
     }

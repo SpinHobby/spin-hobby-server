@@ -46,6 +46,8 @@ export interface QuoteInput {
   userId?: string | null;
   /** The buyer's email (lower-case), when known: a code may be for one use per customer. */
   email?: string | null;
+  /** Where the request came from (set by the server): an address that sends many codes that do not exist has no more looked up. */
+  address?: string | null;
   /** `pickup`: collected in Calgary (free, Alberta tax, no courier); `ship` when left out. See delivery.ts. */
   delivery?: DeliveryMethod;
 }
@@ -584,7 +586,7 @@ export class QuoteService {
       throw new AppError(PICKUP_PREORDER_MESSAGE, 400, 'PICKUP_UNAVAILABLE');
     const subtotal = lines.reduce((sum, l) => sum + l.lineCents, 0);
     const typed = input.discountCode?.trim();
-    const rule = typed ? await this.discounts.find(typed, tx) : null;
+    const rule = typed ? await this.discounts.findTyped(typed, input.address, tx) : null;
     // a use the asker's own charging checkout claimed is in `uses` already (OrdersService.beginCapture): not counted against them
     const ownClaims =
       rule && charging.length

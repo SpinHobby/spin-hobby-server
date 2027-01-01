@@ -391,12 +391,32 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
 - The sync hides products deleted in Square (never hand-entered ones), unless that would hide more
   than `SQUARE_SYNC_RETIRE_MAX_RATIO` of them: that looks like a mistake, so it's skipped.
 
+## Slowing down guesses
+
+Beside the limits per IP address (`common/guards/rate-limit.guard.ts`), two counters look at what is being tried. Both are off with
+`THROTTLE_DISABLED=true`.
+
+- **Passwords, per account** (`auth/password-tries.ts`, `common/guards/failure-backoff.ts`): after 10 wrong passwords in 15 minutes
+  for one email, from any addresses, `POST /auth/login` answers 429 `TOO_MANY_TRIES` with `Retry-After` for 1 minute, then lets one
+  try through, and waits 2, 5 and then 15 minutes after each further wrong one. An hour without a wrong password starts it again. An
+  email that has no account is answered the same. An address that signed in to the account with its password in the last 30 days, or
+  set its password (a reset link, or sign-up), has a count of its own, so someone else's guesses never keep the owner out. Only the
+  answer "wrong password" counts, never an outage or Supabase's own limit. Google, Discord and the password reset are not affected.
+- **Discount codes that do not exist, per address** (`discounts/unknown-codes.ts`): each distinct code counts once. After 15 in an
+  hour the ones already sent are answered without a look-up; after 40 only codes that address has had right are looked up, and any
+  other is answered "That code isn't valid." The cart is always priced and checkout is never blocked.
+
+An IPv6 address counts as its /64 network. Emails, codes and addresses are kept only as keyed hashes, and the log line written when a
+limit is first reached names none of them. The counters are in memory: **they start again on every deploy and restart, and each
+process has its own**.
+
 ## One copy of the server at a time
 
 The server is built to run as **one instance**. Three things live in that one process's memory, so a second
 instance (Render's "scale to 2") would not share them:
 
 - **Rate limits** (`common/guards/rate-limit.guard.ts`): each instance would count on its own, so every limit doubles.
+  The same goes for the counters under "Slowing down guesses".
 - **The timers**: the Square sync, the eBay order check and reconcile, and expiring unpaid orders
   (`square-sync.service.ts`, `ebay-sync.service.ts`, `orders.service.ts`). Each instance would run its own.
 - **In-process signals** (`common/inventory-events.ts`, `common/photo-events.ts`): only heard on the instance that sent them.

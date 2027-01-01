@@ -36,8 +36,8 @@ export class AuthController {
   @RateLimit({ limit: 10, windowMs: 60_000 })
   @Post('login')
   @HttpCode(200)
-  login(@Body() dto: LoginDto) {
-    return this.signIn.login(dto.email, dto.password);
+  login(@Body() dto: LoginDto, @Ip() ip: string) {
+    return this.signIn.login(dto.email, dto.password, ip);
   }
 
   /** Staging only: remembers this browser (signed in as the staging admin) for one-click sign-in. */
@@ -94,8 +94,18 @@ export class AuthController {
   @Post('password')
   @Access('user')
   @HttpCode(200)
-  password(@Body() dto: ChangePasswordDto, @Headers('authorization') authorization = '') {
-    return this.signIn.changePassword(authorization.replace(/^Bearer\s+/i, ''), dto.password);
+  password(
+    @Body() dto: ChangePasswordDto,
+    @CurrentUser() user: AppUser,
+    @Ip() ip: string,
+    @Headers('authorization') authorization = '',
+  ) {
+    return this.signIn.changePassword(
+      authorization.replace(/^Bearer\s+/i, ''),
+      dto.password,
+      user.email,
+      ip,
+    );
   }
 
   /** Trades a refresh token for a fresh session. */

@@ -1,4 +1,8 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { RateLimitGuard } from '../../src/common/guards/rate-limit.guard.js';
+import { Db } from '../../src/database/db.service.js';
+import { DiscountsService } from '../../src/modules/discounts/discounts.service.js';
 import { OrdersService } from '../../src/modules/orders/orders.service.js';
 import { mockFetch, seedProduct, signUp } from '../support/harness.js';
 import { address, startShop } from '../support/shop.js';
@@ -390,5 +394,117 @@ describe('a code each customer may use once', () => {
     expect((await quoteFor(item, mine)).discountMessage).toBe(
       `That code was used on your order #${first.orderId}.`,
     );
+  });
+});
+
+describe('many codes that do not exist from one address', () => {
+  const db = shop.app.get(Db);
+  const one = db.one.bind(db);
+  let looked: string[] = [];
+
+  beforeAll(async () => {
+    for (const code of ['GUARD10', 'GUARD20'])
+      await create({ code, kind: 'percent', value: 10 }).expect(200);
+    await create({ code: 'GUARDOLD', kind: 'percent', value: 10 }).expect(200);
+    await pglite.query(
+      "update public.discount_codes set ends_at = now() - interval '1 day' where code = 'GUARDOLD'",
+    );
+  });
+  beforeEach(() => {
+    (shop.app as NestExpressApplication).set('trust proxy', 1);
+    shop.app.get(DiscountsService).unknownCodes.reset();
+    process.env.THROTTLE_DISABLED = 'false';
+    looked = [];
+    db.one = (sql: string, params: unknown[], tx: never) => {
+      if (sql.includes('from public.discount_codes where code = $1'))
+        looked.push(String(params[0]));
+      return one(sql, params, tx);
+    };
+  });
+  afterEach(() => {
+    db.one = one;
+    process.env.THROTTLE_DISABLED = 'true';
+    (shop.app as NestExpressApplication).set('trust proxy', false);
+  });
+
+  const quoteFrom = async (ip: string, code: string) => {
+    shop.app.get(RateLimitGuard).reset(); // the limit of 60 a minute is tested elsewhere
+    return (await http.post('/cart/quote').set('X-Forwarded-For', ip).send(cart(code)).expect(200))
+      .body;
+  };
+  const sendUnknown = async (count: number) => {
+    for (let i = 0; i < count; i++) {
+      const q = await quoteFrom('203.0.113.9', `GUESS${i}`);
+      // the same answer all the way, and always the prices
+      expect(q).toMatchObject({
+        discount: null,
+        discountMessage: "That code isn't valid.",
+        subtotalCents: 7800,
+      });
+      expect(q.totalCents).toBeGreaterThan(7800);
+      expect(q.lines).toHaveLength(1);
+    }
+  };
+
+  it('counts the same wrong code once, however often the cart asks for its price', async () => {
+    for (let i = 0; i < 45; i++) await quoteFrom('203.0.113.9', 'TYPO');
+    expect(looked).toHaveLength(45);
+    expect((await quoteFrom('203.0.113.9', 'GUARD10')).discount).toMatchObject({ code: 'GUARD10' });
+  });
+
+  it('still takes a real code after fifteen unknown ones, and says the same about an expired one', async () => {
+    await sendUnknown(16);
+    looked = [];
+    await quoteFrom('203.0.113.9', 'guess3');
+    expect(looked).toEqual([]);
+    expect((await quoteFrom('203.0.113.9', 'GUARD10')).discount).toMatchObject({ code: 'GUARD10' });
+    expect((await quoteFrom('203.0.113.9', 'GUARDOLD')).discountMessage).toBe(
+      'That code has expired.',
+    );
+  });
+
+  it('stops looking codes up at forty, and still prices, sells and keeps the code already in the cart', async () => {
+    await quoteFrom('203.0.113.9', 'GUARD10');
+    looked = [];
+    await sendUnknown(50);
+    expect(looked).toHaveLength(40);
+    expect((await quoteFrom('203.0.113.9', 'GUARD20')).discount).toBeNull();
+    expect((await quoteFrom('198.51.100.9', 'GUARD20')).discount).toMatchObject({
+      code: 'GUARD20',
+    });
+
+    const paypal = mockFetch({
+      '/v1/oauth2/token': () => ({ access_token: 'tok' }),
+      '/v2/checkout/orders': () => ({ id: `PP-${Math.random()}` }),
+    });
+    try {
+      for (const code of ['GUARD10', undefined])
+        await http
+          .post('/checkout/intent')
+          .set('X-Forwarded-For', '203.0.113.9')
+          .send({
+            quote: cart(code),
+            email: 'honest@example.com',
+            billing: address,
+            shipping: address,
+          })
+          .expect(200);
+      // checkout is under the same ceiling
+      looked = [];
+      const refused = await http
+        .post('/checkout/intent')
+        .set('X-Forwarded-For', '203.0.113.9')
+        .send({
+          quote: cart('GUARD20'),
+          email: 'honest@example.com',
+          billing: address,
+          shipping: address,
+        })
+        .expect(409);
+      expect(refused.body.quote.totalCents).toBeGreaterThan(0);
+      expect(looked).toEqual([]);
+    } finally {
+      paypal.restore();
+    }
   });
 });

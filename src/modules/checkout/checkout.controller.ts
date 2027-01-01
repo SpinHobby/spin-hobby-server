@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Ip, Post } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { RateLimit } from '../../common/guards/rate-limit.guard.js';
 import { CurrentUser } from '../auth/access.js';
@@ -32,13 +32,17 @@ export class CheckoutController {
   @RateLimit({ limit: 60, windowMs: 60_000 })
   @Post('cart/quote')
   @HttpCode(200)
-  async quote(@Body() dto: QuoteRequestDto, @CurrentUser() user: AppUser | null) {
+  async quote(
+    @Body() dto: QuoteRequestDto,
+    @CurrentUser() user: AppUser | null,
+    @Ip() address: string,
+  ) {
     const { holdToken, aboutOrder, ...cart } = dto;
     const userId = user?.id ?? null;
     const owner = { userId, holdToken };
     // who is buying matters for products only some customers can buy (Admin > product > Rewards points), and the buyer's own
     // unfinished checkout (by account or by the tab's token) doesn't hold stock against them
-    const quote = await this.quotes.quote({ ...cart, userId }, undefined, { owner });
+    const quote = await this.quotes.quote({ ...cart, userId, address }, undefined, { owner });
     if (!aboutOrder) return { success: true, ...quote };
     return { success: true, ...quote, aboutOrder: await this.quotes.ownPayment(owner, aboutOrder) };
   }
@@ -50,9 +54,13 @@ export class CheckoutController {
   @RateLimit({ limit: 10, windowMs: 60_000 })
   @Post('checkout/intent')
   @HttpCode(200)
-  async intent(@CurrentUser() user: AppUser | null, @Body() dto: CheckoutIntentDto) {
+  async intent(
+    @CurrentUser() user: AppUser | null,
+    @Body() dto: CheckoutIntentDto,
+    @Ip() address: string,
+  ) {
     const started = await this.payments.start(
-      dto.quote,
+      { ...dto.quote, address },
       {
         email: dto.email,
         billing: dto.billing,
