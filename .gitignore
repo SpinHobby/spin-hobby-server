@@ -16,3 +16,7 @@
 
 # Supabase CLI scratch (project ref, CLI version cache)
 /supabase/.temp
+
+# Sandbox payment keys and the reports of `npm run payments:sandbox`
+.env.sandbox
+/payments-sandbox-reports

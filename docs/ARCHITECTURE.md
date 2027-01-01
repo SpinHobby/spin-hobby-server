@@ -38,7 +38,8 @@ src/
 supabase/migrations/ the database schema, as numbered SQL files
 test/e2e/            tests that call real routes against a real (in-memory) Postgres
 test/support/        helpers for those tests
-scripts/             dev-local.mjs (npm run dev:local) and the staging seed script
+scripts/             dev-local.mjs (npm run dev:local), the staging seed script and the payment sandbox check
+                     (npm run payments:sandbox, docs/PAYMENTS-SANDBOX.md)
 ```
 
 ### The feature modules (`src/modules`)
