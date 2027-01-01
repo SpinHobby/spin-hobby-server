@@ -21,6 +21,7 @@ import { AdminOrdersService } from './admin-orders.service.js';
 import {
   AdminOrdersQuery,
   CancelOrderDto,
+  CorrectTrackingDto,
   NewPaidQuery,
   OrdersExportQuery,
   PackingSlipsQuery,
@@ -106,6 +107,20 @@ export class AdminOrdersController {
     @Body() dto: ShipOrderDto,
   ) {
     return { success: true, customerEmailed: await this.orders.ship(admin.id, params.id, dto) };
+  }
+
+  /**
+   * Corrects the carrier and tracking number of an order already marked shipped, and (`emailCustomer`) emails the buyer the tracking
+   * again. `changed` is false when they were already as sent; `customerEmailed` says whether the email went out.
+   */
+  @Post(':id/tracking')
+  @HttpCode(200)
+  async correctTracking(
+    @CurrentUser() admin: AppUser,
+    @Param() params: OrderIdParam,
+    @Body() dto: CorrectTrackingDto,
+  ) {
+    return { success: true, ...(await this.orders.correctTracking(admin.id, params.id, dto)) };
   }
 
   /**
