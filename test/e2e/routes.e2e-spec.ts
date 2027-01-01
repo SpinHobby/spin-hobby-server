@@ -197,7 +197,7 @@ const EXPECTED: string[] = [
   'GET /gleamshelf/updates/usage [owner]',
   'GET /gleamshelf/wait [public]',
   'GET /glossary [public]',
-  'GET /health [public] no-limit',
+  'GET /health [public] limit 30/60s',
   'GET /health/live [public] no-limit',
   'GET /homepage [public]',
   'GET /mailing-list [public]',
