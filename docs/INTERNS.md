@@ -168,15 +168,15 @@ Good to know:
 ## Full-stack starter tasks
 
 Some of the shop still uses data written into the website's code. Moving it into the database (a table, an endpoint,
-an admin screen, the page reading from the API) is real full-stack work, and each one is a good first feature:
+an admin screen, the page reading from the API) is real full-stack work, and a good first feature:
 
-1. **Events from the database.** The admin can already add events (`store_events`, `/admin/events`), but the shop's
-   Events page and the home page strip still read the fixed list in the website (`src/v3/events/data.ts`). Give the
-   shop a public events endpoint, make both read from it, and remove the fixed list.
-2. **Help page answers from the database.** The Support page's questions and answers are written into
-   `src/v3/support/Support.tsx`. Store them, let staff edit them in the admin, and show them in order.
+- **Help page answers from the database.** The Support page's questions and answers are written into
+  `src/v3/support/Support.tsx`. Store them, let staff edit them in the admin, and show them in order.
 
-Ask before starting one, so two people don't pick the same.
+For a finished example to follow, read how events work: `store_events`, `/admin/events` for staff, the public
+`GET /events`, and the website's `src/v3/events/useEvents.ts`.
+
+Ask before starting, so two people don't pick the same.
 
 ## Your first week
 
