@@ -465,6 +465,7 @@ const EXPECTED: string[] = [
   'PUT /admin/search-synonyms/:id [staff]',
   'PUT /admin/series/:id [staff]',
   'PUT /admin/settings [owner]',
+  'PUT /admin/shipping/packed-sizes [staff]',
   'PUT /admin/tax-rates [owner]',
   'PUT /cashier/item/:id [staff]',
   'PUT /gleamshelf/model-jobs/files/:job/:name [public]',

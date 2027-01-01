@@ -217,11 +217,13 @@ The server never trusts prices from the browser: step 2 always recalculates from
 ### What a parcel weighs, and what shipping it costs
 
 `ShippingRatesService` prices a cart as one parcel. Each part of an item's packed size (weight, length, width, height) comes from the
-product, else the nearest category that has it, else the shop's default (`shipping/packed-size.ts`). Two staff endpoints
-(`AdminShippingService`) read the same sizes and rates:
+product, else the nearest category that has it, else the shop's default (`shipping/packed-size.ts`). Staff endpoints
+(`AdminShippingService`) use the same sizes and rates:
 
 - `GET /admin/shipping/packed-sizes`: how many visible products use their own size, their category's, or only the shop's default, with
-  the list of the last ones. A product counts as having its own size when any part of it is set.
+  the list of the last ones and the shop categories whose size would cover them. A product counts as having its own size when any part
+  of it is set.
+- `PUT /admin/shipping/packed-sizes`: saves the own size of up to 200 products at once, all or none.
 - `POST /admin/products/:id/shipping-range`: the cheapest courier's full price for one of the product to a few fixed places, before the
   free-shipping rule. It asks EasyPost (kept for 20 minutes, like checkout's), buys nothing, and says when it is the shop's flat price.
 
