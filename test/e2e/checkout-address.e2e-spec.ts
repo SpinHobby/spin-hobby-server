@@ -50,6 +50,30 @@ describe('checkout addresses: tax follows the real address', () => {
     });
   });
 
+  it('stores only the fields an address has, whatever else was sent', async () => {
+    const res = await http
+      .post('/checkout/intent')
+      .send({
+        quote: {
+          items: [{ variationId: 'PRZ1_V', quantity: 1 }],
+          shippingMethod: 'standard',
+          country: address.country,
+          province: address.province,
+        },
+        email: 'buyer@example.com',
+        billing: { ...address, note: 'x'.repeat(1024 * 1024) },
+        shipping: { ...address, note: 'y' },
+      })
+      .expect(200);
+    expect(await order(res.body.orderId)).toMatchObject({
+      billing_address: address,
+      shipping_address: address,
+    });
+    const { billing_address, shipping_address } = await order(res.body.orderId);
+    expect(Object.keys(billing_address).sort()).toEqual(Object.keys(address).sort());
+    expect(Object.keys(shipping_address).sort()).toEqual(Object.keys(address).sort());
+  });
+
   it("prices a quote made for another province at the address's own tax before any order is made", async () => {
     const res = await intent(toronto, { province: 'AB' }).expect(409);
     expect(res.body).toMatchObject({

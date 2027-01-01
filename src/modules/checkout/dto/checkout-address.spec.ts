@@ -88,6 +88,40 @@ describe('checkoutAddress', () => {
     expect(() => shipping(value)).toThrow(message);
   });
 
+  it('keeps only the fields an address has', () => {
+    expect(shipping({ ...home, note: 'x'.repeat(5000), firstname: 'b', extra: { a: 1 } })).toEqual(
+      shipping(home),
+    );
+  });
+
+  it.each([
+    ['firstName', 80, 'first name'],
+    ['lastName', 80, 'last name'],
+    ['address1', 200, 'street address'],
+    ['address2', 200, 'second address line'],
+    ['city', 100, 'city'],
+    ['phone', 40, 'phone number'],
+  ])('takes a %s of %i characters, and refuses a longer one by name', (key, max, name) => {
+    expect(billing({ ...home, [key]: ` ${'x'.repeat(max)} ` })[key]).toBe('x'.repeat(max));
+    expect(() => billing({ ...home, [key]: 'x'.repeat(max + 1) })).toThrow(
+      `Billing address: the ${name} is too long.`,
+    );
+  });
+
+  it('leaves out an optional part that is empty or not text', () => {
+    for (const nothing of [undefined, null, '', '  ', 7, { a: 1 }, ['x']]) {
+      const cleaned = shipping({ ...home, address2: nothing, phone: nothing });
+      expect(cleaned).not.toHaveProperty('address2');
+      expect(cleaned).not.toHaveProperty('phone');
+    }
+  });
+
+  it('gives the same answer for an address it already cleaned', () => {
+    const us = { ...home, country: 'us', province: 'wa', postalCode: '981011234' };
+    for (const sent of [home, us, { ...home, extra: 1, phone: null }])
+      expect(shipping(shipping(sent))).toEqual(shipping(sent));
+  });
+
   it('says which address is wrong', () => {
     expect(() => billing({ ...home, city: ' ' })).toThrow('Billing address: enter the city.');
   });

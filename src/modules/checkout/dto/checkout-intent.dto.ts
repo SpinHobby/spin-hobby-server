@@ -1,11 +1,10 @@
 import { Expose, Transform } from 'class-transformer';
 import { registerDecorator } from 'class-validator';
-import { AppError } from '../../../common/errors.js';
 import { EmailAddress, Rule } from '../../../common/validation/decorators.js';
 import { giftMessage } from '../../orders/delivery.js';
 import type { QuoteInput } from '../../orders/quote.service.js';
 import { parseSource, type VisitSource } from '../../analytics/source.js';
-import { checkoutAddress } from './checkout-address.js';
+import { addressFields, checkoutAddress } from './checkout-address.js';
 import { cartRequest } from './quote-request.dto.js';
 import { holdToken } from '../../orders/own-hold.js';
 
@@ -18,17 +17,15 @@ const pickupCart = (body: unknown) => {
 /**
  * A shipped order's billing and shipping addresses get the full check (`checkoutAddress`). A pickup order keeps no street: its
  * shipping is only the collector's name and phone (OrdersService checks those), and a billing address is checked in full only when
- * the buyer typed a street (with none, the collector stands for it).
+ * the buyer typed a street (with none, the collector stands for it). Either way only the fields an address has are passed on.
  */
 function checkoutAddressFor(which: 'shipping' | 'billing') {
   const full = checkoutAddress(which);
+  const fields = addressFields(which);
   return (value: unknown, body: unknown): Record<string, unknown> => {
     if (!pickupCart(body)) return full(value);
-    if (!value || typeof value !== 'object' || Array.isArray(value))
-      throw new AppError('Billing and shipping addresses are required.');
-    const street = (value as { address1?: unknown }).address1;
-    if (which === 'billing' && typeof street === 'string' && street.trim()) return full(value);
-    return value as Record<string, unknown>;
+    const kept = fields(value);
+    return which === 'billing' && kept.address1 ? full(value) : kept;
   };
 }
 
