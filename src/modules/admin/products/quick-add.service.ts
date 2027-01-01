@@ -146,7 +146,8 @@ export class QuickAddService {
       .catch(fromSquare);
     const copied = await this.copyAfterAdding(itemId, variationId);
     // Square answers a repeated request with its first answer, which can be older than the count just read
-    if (!again && counted !== null) await this.keepStock(variationId, counted);
+    // (and its count can be below 0 when more was sold than it had; ours stops at 0, as in the stock webhook)
+    if (!again && counted !== null) await this.keepStock(variationId, Math.max(0, counted));
     else if (!again && !copied)
       // (synced_at stays: our copy still lacks whatever was sold since that sync)
       await this.db.exec(

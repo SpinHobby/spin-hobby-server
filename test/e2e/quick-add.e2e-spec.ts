@@ -414,6 +414,18 @@ describe('barcode lookup and restock', () => {
       }
     });
 
+    it('keeps 0 when Square still counts below zero after the units were added', async () => {
+      const s = spyAll();
+      const net = fakes();
+      try {
+        s.adjust.mockResolvedValueOnce(-1);
+        expect((await add({}).expect(200)).body.stockCount).toBe(0);
+        expect(await ourCount()).toBe(0);
+      } finally {
+        restore(s, net);
+      }
+    });
+
     it('repeats the very same request to Square when one addition is tried again', async () => {
       const s = spyAll();
       const net = fakes();
