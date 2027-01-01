@@ -24,6 +24,7 @@
     "dev:local": "node scripts/dev-local.mjs",
     "seed:staging": "node scripts/seed-staging.mjs",
     "receipts:read": "node scripts/receipt-reader.mjs",
+    "payments:sandbox": "node scripts/payments-sandbox.mjs",
     "prepare": "node -e \"try{require('node:child_process').execFileSync('git',['config','core.hooksPath','.githooks'],{stdio:'ignore'})}catch{}\""
   },
   "dependencies": {

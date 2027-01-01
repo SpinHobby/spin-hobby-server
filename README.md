@@ -71,6 +71,7 @@ locally; the catalog syncs on start, every 15 minutes if `SQUARE_SYNC_INTERVAL_M
 | `npm test` | Fast unit tests (about 1 second) |
 | `npm run test:e2e` | Every route against a real in-memory Postgres (about 30 seconds) |
 | `npm run build` | Compile to `dist/` |
+| `npm run payments:sandbox` | Try the payment code against the Square and PayPal sandboxes ([docs/PAYMENTS-SANDBOX.md](docs/PAYMENTS-SANDBOX.md)) |
 
 Before you open a pull request, all of these must pass:
 
