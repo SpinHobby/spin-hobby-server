@@ -46,6 +46,8 @@ export interface QuoteInput {
   userId?: string | null;
   /** The buyer's email (lower-case), when known: a code may be for one use per customer. */
   email?: string | null;
+  /** Where the request came from (set by the server): an address that sends many codes that do not exist has no more looked up. */
+  address?: string | null;
   /** `pickup`: collected in Calgary (free, Alberta tax, no courier); `ship` when left out. See delivery.ts. */
   delivery?: DeliveryMethod;
 }
@@ -309,7 +311,8 @@ export class QuoteService {
    *  - sales of Square-sourced items that Square hasn't reported back yet (paid after the stock
    *    snapshot was last synced). Hand-entered items are decremented when paid, so they never appear here, and
    *  - with HOLD_PAYPAL_UNITS on, units of Square-sourced items that were not paid through Square (OUTSIDE_SQUARE): its count never
-   *    takes those off, so they stay spoken for after a later sync, until the order is shipped.
+   *    takes those off, so they stay spoken for after a later sync, until the order is shipped;
+   *    in-stock units bought beside a pre-order too.
    * `excludeOrderId` lets an order be re-checked against everyone else's holds.
    */
   async held(
@@ -593,7 +596,7 @@ export class QuoteService {
       throw new AppError(PICKUP_PREORDER_MESSAGE, 400, 'PICKUP_UNAVAILABLE');
     const subtotal = lines.reduce((sum, l) => sum + l.lineCents, 0);
     const typed = input.discountCode?.trim();
-    const rule = typed ? await this.discounts.find(typed, tx) : null;
+    const rule = typed ? await this.discounts.findTyped(typed, input.address, tx) : null;
     // a use the asker's own charging checkout claimed is in `uses` already (OrdersService.beginCapture): not counted against them
     const ownClaims =
       rule && charging.length

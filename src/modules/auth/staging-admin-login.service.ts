@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { AppError } from '../../common/errors.js';
+import { AppError, WrongPasswordError } from '../../common/errors.js';
 import { Db } from '../../database/db.service.js';
 import { SupabaseAuthClient } from '../../integrations/supabase/supabase-auth.client.js';
 import { SessionService, type Session } from './session.service.js';
@@ -26,8 +26,7 @@ export class StagingAdminLogin {
   ) {}
 
   async login(admin: StagingAdmin, password: string): Promise<Session> {
-    if (!secretsMatch(password, admin.password))
-      throw new AppError('Wrong email or password.', 401);
+    if (!secretsMatch(password, admin.password)) throw new WrongPasswordError();
     return this.sessionFor(admin, admin.email, admin.username, 'owner');
   }
 

@@ -7,6 +7,7 @@ import {
   type DiscountKind,
   type DiscountRule,
 } from './discount-math.js';
+import { UnknownCodes } from './unknown-codes.js';
 
 export interface DiscountCodeRow extends DiscountRule {
   id: string;
@@ -53,6 +54,9 @@ const USED_BY_BUYER = `select 1 from public.orders o
 /** Discount codes: looked up at checkout, counted when paid, managed by the owner (Admin > Discount codes). */
 @Injectable()
 export class DiscountsService {
+  /** Codes that do not exist, per address (findTyped). */
+  readonly unknownCodes = new UnknownCodes();
+
   constructor(private readonly db: Db) {}
 
   /** The code as typed (any capitals or spaces), or null. */
@@ -62,6 +66,15 @@ export class DiscountsService {
       [normalizeCode(raw)],
       tx,
     );
+  }
+
+  /**
+   * `find` for a code a shopper typed, sent from this address. An address that sent many codes that do not exist gets null for the next
+   * ones without a look-up (unknown-codes.ts).
+   */
+  findTyped(raw: string, address: string | null | undefined, tx?: Queryable) {
+    if (!address) return this.find(raw, tx);
+    return this.unknownCodes.find(address, normalizeCode(raw), () => this.find(raw, tx));
   }
 
   /** Whether this buyer has used the code (USED_BY_BUYER); with `chargingOrderId`, or is paying for another order with it now. */
