@@ -1,4 +1,5 @@
 import { shopDay } from '../../common/shop-day.js';
+import { randomBytes } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { AppError } from '../../common/errors.js';
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
@@ -80,6 +81,22 @@ export function restrictionError(r: Restriction) {
   );
 }
 
+interface ProfileRow {
+  id: string;
+  email: string;
+  role: AppRole;
+  first_name: string | null;
+  last_name: string | null;
+  can_audit: boolean;
+  suspended_until: string | null;
+  banned_at: string | null;
+  restriction_reason: string | null;
+  phone: string | null;
+  email_verified_at: string | null;
+  welcomed_at: string | null;
+  sessions_valid_from: string | null;
+}
+
 /**
  * Verifies Supabase Auth access tokens (the same tokens the storefront already sends)
  * and loads the matching profile. Supports the older shared JWT secret (HS256) or the
@@ -89,6 +106,8 @@ export function restrictionError(r: Restriction) {
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
   private jwks?: ReturnType<typeof createRemoteJWKSet>;
+  /** Accounts being confirmed through Google/Discord right now, so requests sent together share the work. */
+  private readonly confirming = new Map<string, Promise<boolean>>();
 
   constructor(
     private readonly db: Db,
@@ -118,47 +137,34 @@ export class AuthService {
 
   async userFromAuthorization(header: string | undefined): Promise<AppUser | null> {
     if (!header?.startsWith('Bearer ')) return null;
-    const payload = await this.verify(header.slice('Bearer '.length));
+    const token = header.slice('Bearer '.length);
+    const payload = await this.verify(token);
     if (!payload?.sub) return null;
-    const profile = await this.db.one<{
-      id: string;
-      email: string;
-      role: AppRole;
-      first_name: string | null;
-      last_name: string | null;
-      can_audit: boolean;
-      suspended_until: string | null;
-      banned_at: string | null;
-      restriction_reason: string | null;
-      phone: string | null;
-      email_verified_at: string | null;
-      welcomed_at: string | null;
-    }>(
-      `select id, email, role, can_audit, suspended_until, banned_at, restriction_reason, first_name, last_name, phone,
-              email_verified_at, welcomed_at
-         from public.profiles where id = $1`,
-      [payload.sub],
-    );
+    const trusted = viaTrustedProvider(payload);
+    let profile = await this.profile(payload.sub);
+    // Google and Discord only hand over an address they have confirmed themselves.
+    if (
+      profile &&
+      !profile.email_verified_at &&
+      trusted &&
+      (await this.confirmOwner(profile.id, token))
+    )
+      profile = await this.profile(payload.sub);
     if (!profile) return null;
-    const role = bootstrapRole(profile.email, profile.role);
+    const earlier = startedBefore(payload, profile.sessions_valid_from);
+    if (!trusted && earlier) return null;
+    const verified = Boolean(profile.email_verified_at);
+    // A listed address gives its role only once the person has shown it is theirs. A role already stored on the profile stands.
+    const role = verified ? bootstrapRole(profile.email, profile.role) : profile.role;
     if (role !== profile.role) {
       await this.db.exec('update public.profiles set role = $2 where id = $1', [profile.id, role]);
       this.logger.log(`Promoted ${profile.email} to ${role} from OWNER_EMAILS/STAFF_EMAILS.`);
-    }
-    let verified = Boolean(profile.email_verified_at);
-    if (!verified && viaTrustedProvider(payload)) {
-      // Google and Discord only hand over an address they have confirmed themselves.
-      await this.db.exec(
-        'update public.profiles set email_verified_at = now() where id = $1 and email_verified_at is null',
-        [profile.id],
-      );
-      verified = true;
     }
     return {
       id: profile.id,
       email: profile.email,
       role,
-      firstName: profile.first_name?.trim() || firstNameFrom(payload),
+      firstName: profile.first_name?.trim() || firstNameFrom(payload, !earlier),
       lastName: profile.last_name?.trim() || null,
       emailVerified: verified || atLeast(role, 'staff'),
       welcomed: Boolean(profile.welcomed_at) || atLeast(role, 'staff'),
@@ -166,6 +172,56 @@ export class AuthService {
       canAudit: mayAudit(role, profile.can_audit === true),
       restriction: restrictionOf(profile),
     };
+  }
+
+  private profile(id: string) {
+    return this.db.one<ProfileRow>(
+      `select id, email, role, can_audit, suspended_until, banned_at, restriction_reason, first_name, last_name, phone,
+              email_verified_at, welcomed_at, sessions_valid_from
+         from public.profiles where id = $1`,
+      [id],
+    );
+  }
+
+  /**
+   * The owner of the address signed in with Google/Discord, and the account's email was never confirmed. Whatever was set up before
+   * (password, other sessions, saved details) was never shown to be theirs, so it goes before the account counts as confirmed.
+   * False when Supabase could not do its part: the account stays unconfirmed and the next request tries again.
+   */
+  private confirmOwner(id: string, accessToken: string): Promise<boolean> {
+    let running = this.confirming.get(id);
+    if (!running) {
+      running = this.startFresh(id, accessToken).finally(() => this.confirming.delete(id));
+      this.confirming.set(id, running);
+    }
+    return running;
+  }
+
+  private async startFresh(id: string, accessToken: string): Promise<boolean> {
+    try {
+      // With the person's own token, which keeps the session they just started (setting it as the admin would end that one too).
+      await this.supabase.replaceSignUpDetails(accessToken, randomBytes(32).toString('base64url'));
+      await this.supabase.signOutOthers(accessToken);
+    } catch (error) {
+      this.logger.warn(
+        `Account ${id}: not confirmed through Google/Discord yet, the old sign-in could not be ended: ${error instanceof Error ? error.message : 'unknown error'}`,
+      );
+      return false;
+    }
+    await this.db.transaction(async (tx) => {
+      const changed = await this.db.one(
+        `update public.profiles
+            set email_verified_at = now(), sessions_valid_from = now(), first_name = null, last_name = null, phone = null,
+                birth_month = null, birth_day = null
+          where id = $1 and email_verified_at is null
+          returning id`,
+        [id],
+        tx,
+      );
+      if (changed)
+        await this.db.exec('delete from public.customer_addresses where user_id = $1', [id], tx);
+    });
+    return true;
   }
 
   /**
@@ -178,23 +234,38 @@ export class AuthService {
   }
 }
 
-/** First name for greetings: set at sign-up, or given by Google/Discord (Supabase copies it into the token). */
-export function firstNameFrom(payload: JWTPayload): string | null {
+/**
+ * First name for greetings: set at sign-up, or given by Google/Discord (Supabase copies it into the token).
+ * `signUpName` is false for a token from before the account started fresh: the sign-up name it still carries has been cleared.
+ */
+export function firstNameFrom(payload: JWTPayload, signUpName = true): string | null {
   const meta = (payload.user_metadata ?? {}) as Record<string, unknown>;
-  const pick = [meta.first_name, meta.given_name, meta.full_name, meta.name].find(
+  const typed = signUpName ? meta.first_name : null;
+  const pick = [typed, meta.given_name, meta.full_name, meta.name].find(
     (v) => typeof v === 'string' && v.trim(),
   );
   return typeof pick === 'string' ? pick.trim().split(/\s+/)[0].slice(0, 80) : null;
 }
 
-/** Signed in through Google or Discord, which only share an email they have confirmed. */
+/**
+ * This session signed in through Google or Discord, which only share an email they have confirmed. `app_metadata` lists every way into
+ * the account, so the session's own sign-in method (`amr`, which Supabase keeps across refreshes) has to say so too.
+ */
 export function viaTrustedProvider(payload: JWTPayload): boolean {
   const app = (payload.app_metadata ?? {}) as Record<string, unknown>;
   const providers = Array.isArray(app.providers) ? app.providers : [app.provider];
-  return providers.some((p) => p === 'google' || p === 'discord');
+  const methods = (Array.isArray(payload.amr) ? payload.amr : []).map((m: unknown) =>
+    typeof m === 'string' ? m : (m as { method?: unknown } | null)?.method,
+  );
+  return methods.includes('oauth') && providers.some((p) => p === 'google' || p === 'discord');
 }
 
-/** Env-listed emails get at least that role. Never demotes a role set by hand. */
+/** The token was given out before `validFrom` (a token that doesn't say when counts as before). */
+function startedBefore(payload: JWTPayload, validFrom: string | null | undefined): boolean {
+  return Boolean(validFrom) && (payload.iat ?? 0) * 1000 < new Date(validFrom!).getTime();
+}
+
+/** Env-listed emails get at least that role; only asked for a confirmed email. Never demotes a role set by hand. */
 export function bootstrapRole(email: string, current: AppRole): AppRole {
   const listed = envRoleFor(email);
   if (!listed) return current;

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AuthService, bootstrapRole, firstNameFrom } from './auth.service.js';
+import { AuthService, bootstrapRole, firstNameFrom, viaTrustedProvider } from './auth.service.js';
 
 const SAVED = { ...process.env };
 beforeEach(() => {
@@ -37,6 +37,30 @@ describe('bootstrapRole (OWNER_EMAILS / STAFF_EMAILS)', () => {
   });
 });
 
+describe('viaTrustedProvider (this session signed in with Google or Discord)', () => {
+  const via = (providers: string[], amr?: unknown) =>
+    viaTrustedProvider({ app_metadata: { provider: providers[0], providers }, amr });
+  const method = (m: string) => [{ method: m, timestamp: 1_780_000_000 }];
+
+  it('needs both the provider on the account and an OAuth session', () => {
+    expect(via(['google'], method('oauth'))).toBe(true);
+    expect(via(['email', 'discord'], method('oauth'))).toBe(true);
+    expect(via(['google'], ['oauth'])).toBe(true); // entries may be plain strings
+    expect(via(['email'], method('oauth'))).toBe(false);
+  });
+
+  it('does not count a password session on an account that also has Google', () => {
+    expect(via(['email', 'google'], method('password'))).toBe(false);
+    expect(via(['email', 'google'], ['password'])).toBe(false);
+  });
+
+  it('does not count a token that does not say how it signed in', () => {
+    expect(via(['google'])).toBe(false);
+    expect(via(['google'], 'oauth')).toBe(false);
+    expect(via(['google'], [null])).toBe(false);
+  });
+});
+
 describe('firstNameFrom (the name shown in greetings)', () => {
   const token = (user_metadata?: unknown) => ({ user_metadata }) as never;
 
@@ -45,6 +69,11 @@ describe('firstNameFrom (the name shown in greetings)', () => {
     expect(firstNameFrom(token({ given_name: 'Akira' }))).toBe('Akira');
     expect(firstNameFrom(token({ full_name: 'Aki Tanaka' }))).toBe('Aki');
     expect(firstNameFrom(token({ name: 'Mika Sato' }))).toBe('Mika');
+  });
+
+  it('leaves out the sign-up name when told it no longer counts', () => {
+    expect(firstNameFrom(token({ first_name: 'Old', full_name: 'Aki Tanaka' }), false)).toBe('Aki');
+    expect(firstNameFrom(token({ first_name: 'Old' }), false)).toBeNull();
   });
 
   it('skips blank values and trims', () => {

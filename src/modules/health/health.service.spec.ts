@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Db } from '../../database/db.service.js';
 import type {
   MigrationService,
@@ -64,6 +64,33 @@ afterEach(() => {
 });
 
 describe('HealthService', () => {
+  it('shares one running report between callers, and makes a new one for the next', async () => {
+    const db = fakeDb();
+    const one = vi.spyOn(db, 'one');
+    const checks = () => one.mock.calls.filter(([sql]) => sql === 'select 1 as ok').length;
+    const health = healthOf(db);
+    const [a, b] = await Promise.all([health.report(), health.report()]);
+    expect(b).toEqual(a);
+    expect(checks()).toBe(1);
+    await health.report();
+    expect(checks()).toBe(2);
+  });
+
+  it('makes a new report after one that failed', async () => {
+    const broken = { status: null } as unknown as { status: unknown };
+    const db = fakeDb();
+    const health = new HealthService(
+      db,
+      broken as MigrationService,
+      new SquareFreshnessService(db),
+      new StuckPaymentsService(db),
+      codeUses(),
+    );
+    await expect(health.report()).rejects.toThrow();
+    broken.status = { state: 'ok' };
+    expect((await health.report()).ok).toBe(true);
+  });
+
   it('is ready when config, database, schema and auth are fine', async () => {
     const { ok, body } = await healthOf(fakeDb()).report();
     expect(ok).toBe(true);

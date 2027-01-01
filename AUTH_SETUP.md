@@ -13,8 +13,9 @@ OWNER_EMAILS=tingjayj@gmail.com
 # optional, comma separated: STAFF_EMAILS=helper1@example.com,helper2@example.com
 ```
 
-The first time a listed email signs in, its profile is promoted automatically. Roles set by hand
-are never downgraded. Without restarting, the Supabase SQL editor works too:
+A listed email gets its role at the first sign-in after the address is confirmed: with the 6-digit
+code emailed at sign-up, or by signing in with Google or Discord. Until then the account is an
+ordinary customer. Roles set by hand are never downgraded. Without restarting, the Supabase SQL editor works too:
 
 ```sql
 update public.profiles set role = 'owner' where email = 'tingjayj@gmail.com';
@@ -50,6 +51,18 @@ The "Continue with Google" button appears automatically once the provider is on.
 Same idea: create an app at discord.com/developers, add the redirect
 `https://zmlltsytckexrmybvnof.supabase.co/auth/v1/callback`, then enable Discord under
 Authentication → Providers.
+
+## Accounts made with a password, then opened with Google or Discord
+
+Supabase joins a Google or Discord sign-in to an existing account with the same email. If that email was
+never confirmed in the shop, the first Google/Discord sign-in confirms it and starts the account fresh:
+the old password and every other session stop working, and the saved name, phone, birthday and addresses are
+removed (orders stay). The customer can choose a new password with "Forgot your password?". An account
+whose email was already confirmed keeps everything.
+
+A brand-new Google or Discord account goes through the same step, so the shop also asks Supabase to set a new password
+for it. On staging, sign in with an account that never used the shop and check that `/auth/me` says
+`emailVerified: true`. In Supabase, keep the "password changed" notice email off, or these customers may be sent one.
 
 ## Email notes
 

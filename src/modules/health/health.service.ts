@@ -93,7 +93,18 @@ export class HealthService {
     return devLoginFlag();
   }
 
-  async report() {
+  /** The report being made right now, if any. */
+  private running?: ReturnType<HealthService['build']>;
+
+  /** The state of things now. Callers that ask while a report is being made share it; a finished one is never reused. */
+  report() {
+    this.running ??= this.build().finally(() => {
+      this.running = undefined;
+    });
+    return this.running;
+  }
+
+  private async build() {
     const checks: Record<string, Check> = {};
     checks.config = this.config();
     checks.database = await this.database();

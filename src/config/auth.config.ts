@@ -1,7 +1,7 @@
 import { env, envList } from './env.js';
 import { isProduction, isStaging } from './app.config.js';
 
-/** Emails that become owners / staff the first time they sign in. */
+/** Emails that become owners / staff the first time they sign in with the address confirmed (the emailed code, or Google/Discord). */
 export const ownerEmails = () => envList('OWNER_EMAILS');
 export const staffEmails = () => envList('STAFF_EMAILS');
 
