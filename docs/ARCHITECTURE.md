@@ -264,8 +264,15 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   refunded or cancelled, or 30 days after payment (`orders/outside-square.ts`, the rule the oversell alerts always use).
   Staff then lower Square's count when they ship the order: before that the unit is taken off twice, and if nobody does it
   the unit is for sale again. Product pages show the snapshot itself, so one can still say "in stock" until the cart or
-  checkout refuses it. An in-stock unit bought together with a pre-order is not covered: that order is
-  `preorder_reserved`, not `paid`.
+  checkout refuses it.
+  - An in-stock unit bought **together with a pre-order** is held too, until the whole order ships: for 30 days after its
+    payment or after the end of the latest release month among its pre-orders, whichever is later, and for 180 days after
+    payment when a pre-order has no release month. The month is read from the product as it is now.
+  - An order whose items were recorded as back on sale (`orders.restocked_at`) holds nothing. Only the refund that completes
+    an order's refund can put its items back, and then all of them.
+  - **Limit:** a part refund does not say which units it was for, so the order keeps holding all of them until it ships, is
+    refunded in full or runs out of time. A unit held for nothing is better than one sold twice.
+  - The same orders are the ones the oversell alerts suspect, whether the setting is on or off.
 - A background job cancels unpaid orders after the hold ends, except one whose charge is unsure (asked for, with no
   definite answer yet): that one keeps its items and its code use held, with no time limit, until the provider answers
   or staff cancel it (`orders/unsure-charge.ts`). A payment arriving for an expired order is refused (`ORDER_EXPIRED`)

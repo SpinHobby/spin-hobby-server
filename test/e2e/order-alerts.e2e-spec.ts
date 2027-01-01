@@ -2,8 +2,8 @@ import { createHmac } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { OrderAlertsService } from '../../src/modules/orders/order-alerts.service.js';
 import { OrdersService } from '../../src/modules/orders/orders.service.js';
-import { mockFetch } from '../support/harness.js';
-import { address, startShop } from '../support/shop.js';
+import { mockFetch, seedProduct } from '../support/harness.js';
+import { address, future, startShop } from '../support/shop.js';
 
 /*
  * The shop's side of a paid web order: the "New order #N" email to the owner and staff (ORDER_ALERT_EMAILS), the stock check against
@@ -400,6 +400,150 @@ describe('the stock check after payment', () => {
       const orderId = await checkout('CHB1_V');
       await pay(orderId).expect(200);
       expect((await events(orderId)).map((e) => e.event_type)).not.toContain('check_stock');
+    } finally {
+      mail.restore();
+    }
+  });
+});
+
+describe('an order with an in-stock unit beside a pre-order', () => {
+  let n = 0;
+  /** A mixed order paid through this provider, with `stock` units of the in-stock one in the shop; its alerts have gone out. */
+  const buyMixed = async (through: 'square' | 'paypal', stock: number, onPayment?: string) => {
+    const id = `MIX${++n}`;
+    const item = await seedProduct(pglite, {
+      id,
+      name: `Mixed ${id}`,
+      category: 'Figures',
+      priceCents: 5000,
+      stock,
+    });
+    const preorder = await seedProduct(pglite, {
+      id: `${id}PRE`,
+      name: 'Coming figure',
+      category: 'Figures',
+      priceCents: 5000,
+      stock: 0,
+      availability: 'preorder',
+      orderBy: future(20),
+      releaseMonth: '2099-06-01',
+    });
+    await http
+      .put('/admin/settings')
+      .set('Authorization', owner.auth)
+      .send({ payment_provider: through })
+      .expect(200);
+    const started = await http
+      .post('/checkout/intent')
+      .send({
+        quote: {
+          items: [
+            { variationId: item, quantity: 1 },
+            { variationId: preorder, quantity: 1 },
+          ],
+          shippingMethod: 'standard',
+          country: 'CA',
+          province: 'AB',
+        },
+        email: BUYER,
+        billing: address,
+        shipping: address,
+      })
+      .expect(200);
+    const { orderId, paypalOrderId } = started.body as { orderId: number; paypalOrderId: string };
+    if (onPayment) await pglite.query(onPayment, [item]);
+    await (
+      through === 'paypal' ? http.post('/paypal/capture').send({ paypalOrderId }) : pay(orderId)
+    ).expect(200);
+    await alertsDone();
+    expect((await orderRow(orderId)).status).toBe('preorder_reserved');
+    return { orderId, item };
+  };
+  const providersWithPaypal = () =>
+    mockFetch({
+      '/v2/payments/captures': () => ({ id: `REF-${unique()}`, status: 'COMPLETED' }),
+      '/v2/refunds': () => ({ refund: { id: `REF-${unique()}`, status: 'COMPLETED' } }),
+      '/v2/orders': () => ({ order: { id: `SQ-${unique()}` } }),
+      '/v2/payments': () => ({ payment: { id: `PAY-${unique()}`, status: 'COMPLETED' } }),
+      '/v1/oauth2/token': () => ({ access_token: 'tok' }),
+      '/capture': () => ({
+        status: 'COMPLETED',
+        purchase_units: [
+          { payments: { captures: [{ id: `CAP-${unique()}`, status: 'COMPLETED' }] } },
+        ],
+      }),
+      '/v2/checkout/orders': () => ({ id: `PP-${unique()}` }),
+      'api.resend.com': () => ({ id: `e-${unique()}` }),
+    });
+  const checks = async (orderId: number) =>
+    (await events(orderId)).filter((e) => e.event_type === 'check_stock');
+  const checkMails = (m: ReturnType<typeof mockFetch>, orderId: number) =>
+    toShop(m).filter((e) => e.subject.startsWith(`Check stock: order #${orderId}`));
+
+  it.each([
+    ['paypal', '1', '0', undefined],
+    ['paypal', '1', '0', 'on'],
+    ['square', '0', '-1', undefined],
+  ] as const)(
+    'paid through %s gets its "Check stock" alert once (Square counts %s, then %s; the hold setting %s)',
+    async (through, enough, short, setting) => {
+      delete process.env.STAFF_EMAILS;
+      if (setting) process.env.HOLD_PAYPAL_UNITS = setting;
+      const mail = providersWithPaypal();
+      try {
+        const { orderId, item } = await buyMixed(through, 1);
+        await squareCount(item, enough);
+        await alertsDone();
+        expect(await checks(orderId)).toEqual([]);
+
+        for (let i = 0; i < 2; i++) {
+          await squareCount(item, short);
+          await alertsDone();
+        }
+        const found = await checks(orderId);
+        expect(found).toHaveLength(1);
+        // the in-stock unit alone, never the pre-order
+        expect(found[0].data.items).toMatchObject([{ variation_id: item, quantity: 1 }]);
+        expect(checkMails(mail, orderId)).toHaveLength(1);
+
+        // refunded in full: a later shortfall no longer points at it
+        await http
+          .post(`/admin/orders/${orderId}/refund`)
+          .set('Authorization', owner.auth)
+          .send({ restock: false })
+          .expect(200);
+        await squareCount(item, '-3');
+        await alertsDone();
+        expect(await checks(orderId)).toHaveLength(1);
+      } finally {
+        mail.restore();
+        delete process.env.HOLD_PAYPAL_UNITS;
+      }
+    },
+  );
+
+  it('flagged right after its payment is not flagged or emailed again by a later count', async () => {
+    delete process.env.STAFF_EMAILS;
+    const mail = providersWithPaypal();
+    try {
+      const { orderId, item } = await buyMixed(
+        'paypal',
+        1,
+        // another order paid for the same unit before Square's last count, outside Square and beside a pre-order as well
+        `with other as (
+           insert into public.orders (status, provider, subtotal_cents, shipping_cents, total_cents, shipping_method, billing_email,
+                                      billing_address, shipping_address, paid_at)
+           values ('preorder_reserved', 'paypal', 1, 0, 1, 'standard', 'earlier@example.com', '{}', '{}', now() - interval '2 days')
+           returning id)
+         insert into public.order_items (order_id, square_item_id, square_variation_id, name, unit_price_cents, quantity, is_preorder)
+         select id, left($1::text, -2), $1, 'Same unit', 1, 1, false from other
+         union all select id, 'GONE', 'GONE_V', 'Pre-order', 1, 1, true from other`,
+      );
+      expect(await checks(orderId)).toHaveLength(1);
+      await squareCount(item, '1');
+      await alertsDone();
+      expect(await checks(orderId)).toHaveLength(1);
+      expect(checkMails(mail, orderId)).toEqual([]);
     } finally {
       mail.restore();
     }

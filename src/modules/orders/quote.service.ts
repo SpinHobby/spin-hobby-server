@@ -311,7 +311,8 @@ export class QuoteService {
    *  - sales of Square-sourced items that Square hasn't reported back yet (paid after the stock
    *    snapshot was last synced). Hand-entered items are decremented when paid, so they never appear here, and
    *  - with HOLD_PAYPAL_UNITS on, units of Square-sourced items that were not paid through Square (OUTSIDE_SQUARE): its count never
-   *    takes those off, so they stay spoken for after a later sync, until the order is shipped.
+   *    takes those off, so they stay spoken for after a later sync, until the order is shipped;
+   *    in-stock units bought beside a pre-order too.
    * `excludeOrderId` lets an order be re-checked against everyone else's holds.
    */
   async held(
