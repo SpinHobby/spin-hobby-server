@@ -13,8 +13,9 @@ OWNER_EMAILS=tingjayj@gmail.com
 # optional, comma separated: STAFF_EMAILS=helper1@example.com,helper2@example.com
 ```
 
-The first time a listed email signs in, its profile is promoted automatically. Roles set by hand
-are never downgraded. Without restarting, the Supabase SQL editor works too:
+A listed email gets its role at the first sign-in after the address is confirmed: with the 6-digit
+code emailed at sign-up, or by signing in with Google or Discord. Until then the account is an
+ordinary customer. Roles set by hand are never downgraded. Without restarting, the Supabase SQL editor works too:
 
 ```sql
 update public.profiles set role = 'owner' where email = 'tingjayj@gmail.com';

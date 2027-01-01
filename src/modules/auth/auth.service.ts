@@ -140,11 +140,6 @@ export class AuthService {
       [payload.sub],
     );
     if (!profile) return null;
-    const role = bootstrapRole(profile.email, profile.role);
-    if (role !== profile.role) {
-      await this.db.exec('update public.profiles set role = $2 where id = $1', [profile.id, role]);
-      this.logger.log(`Promoted ${profile.email} to ${role} from OWNER_EMAILS/STAFF_EMAILS.`);
-    }
     let verified = Boolean(profile.email_verified_at);
     if (!verified && viaTrustedProvider(payload)) {
       // Google and Discord only hand over an address they have confirmed themselves.
@@ -153,6 +148,12 @@ export class AuthService {
         [profile.id],
       );
       verified = true;
+    }
+    // A listed address gives its role only once the person has shown it is theirs. A role already stored on the profile stands.
+    const role = verified ? bootstrapRole(profile.email, profile.role) : profile.role;
+    if (role !== profile.role) {
+      await this.db.exec('update public.profiles set role = $2 where id = $1', [profile.id, role]);
+      this.logger.log(`Promoted ${profile.email} to ${role} from OWNER_EMAILS/STAFF_EMAILS.`);
     }
     return {
       id: profile.id,
@@ -194,7 +195,7 @@ export function viaTrustedProvider(payload: JWTPayload): boolean {
   return providers.some((p) => p === 'google' || p === 'discord');
 }
 
-/** Env-listed emails get at least that role. Never demotes a role set by hand. */
+/** Env-listed emails get at least that role; only asked for a confirmed email. Never demotes a role set by hand. */
 export function bootstrapRole(email: string, current: AppRole): AppRole {
   const listed = envRoleFor(email);
   if (!listed) return current;

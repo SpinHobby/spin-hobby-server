@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mockFetch, signUp } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
 
@@ -101,6 +101,58 @@ describe('registration', () => {
     expect(
       (await http.get('/auth/me').set('Authorization', owner.auth).expect(200)).body.user,
     ).toMatchObject({ emailVerified: true, welcomed: true });
+  });
+
+  describe('an address listed in OWNER_EMAILS or STAFF_EMAILS', () => {
+    const saved = {
+      OWNER_EMAILS: process.env.OWNER_EMAILS,
+      STAFF_EMAILS: process.env.STAFF_EMAILS,
+    };
+    beforeAll(() => {
+      process.env.OWNER_EMAILS = `${saved.OWNER_EMAILS}, new-owner@example.com, known-owner@example.com`;
+      process.env.STAFF_EMAILS = 'new-staff@example.com';
+    });
+    afterAll(() => {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    });
+    const me = async (auth: string) =>
+      (await http.get('/auth/me').set('Authorization', auth).expect(200)).body.user;
+    const storedRole = async (id: string) =>
+      (await pglite.query<{ role: string }>('select role from public.profiles where id = $1', [id]))
+        .rows[0].role;
+
+    it.each([
+      ['new-owner@example.com', 'owner', '/admin/accounts'],
+      ['new-staff@example.com', 'staff', '/admin/orders'],
+    ])('gives %s the %s role only once the email is confirmed', async (email, role, route) => {
+      const fresh = await signUp(pglite, email, undefined, { fresh: true });
+      expect(await me(fresh.auth)).toMatchObject({
+        role: 'customer',
+        emailVerified: false,
+        welcomed: false,
+      });
+      await http.get(route).set('Authorization', fresh.auth).expect(403);
+      expect(await storedRole(fresh.id)).toBe('customer');
+
+      const { code } = await sendCode(fresh.auth);
+      await http
+        .post('/auth/email-code/confirm')
+        .set('Authorization', fresh.auth)
+        .send({ code })
+        .expect(200);
+      expect(await me(fresh.auth)).toMatchObject({ role, emailVerified: true });
+      await http.get(route).set('Authorization', fresh.auth).expect(200);
+      expect(await storedRole(fresh.id)).toBe(role);
+    });
+
+    it('promotes an account whose email is already confirmed at its next sign-in', async () => {
+      const known = await signUp(pglite, 'known-owner@example.com');
+      expect(await me(known.auth)).toMatchObject({ role: 'owner', emailVerified: true });
+      expect(await storedRole(known.id)).toBe('owner');
+    });
   });
 
   it('saves the welcome step: name and phone, and only what was sent', async () => {
