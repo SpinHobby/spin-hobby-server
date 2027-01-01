@@ -679,6 +679,53 @@ describe('asking for a review after an order shipped', () => {
     }
   });
 
+  it('near the email limit it waits without queueing, and checks again before it asks', async () => {
+    const order = await shippedOrder('limited@example.com', ['NIP1'], 12);
+    const gone = await shippedOrder('limitedstop@example.com', ['NIP1'], 12);
+    const asked = async () =>
+      (
+        await pglite.query<{ at: string | null }>(
+          'select review_request_at as at from public.orders where id = $1',
+          [order.id],
+        )
+      ).rows[0].at;
+    let answer: () => unknown = () => ({ id: 'mail' });
+    const mail = mockFetch({ 'api.resend.com': () => answer() });
+    const mine = () => sent(mail).filter((m) => m.to[0].startsWith('limited'));
+    try {
+      await withAddress(async () => {
+        process.env.RESEND_DAILY_LIMIT = '10';
+        await pglite.query(
+          `insert into public.email_usage (day, sent) values ((now() at time zone 'utc')::date, 8)
+           on conflict (day) do update set sent = excluded.sent`,
+        );
+        expect((await scheduler.run()).reviews).toBe(0);
+        expect(mine()).toHaveLength(0);
+        expect(await asked()).toBeNull();
+
+        process.env.RESEND_DAILY_LIMIT = '0';
+        answer = () => new Response('{}', { status: 429 });
+        expect((await scheduler.run()).reviews).toBe(0);
+        expect(await asked()).toBeNull();
+        expect((await pglite.query('select 1 from public.email_queue')).rows).toHaveLength(0);
+
+        await http.post(`/reviews/stop?token=${gone.review_token}`).expect(200);
+        mail.calls.length = 0;
+        answer = () => {
+          throw new Error('socket hang up');
+        };
+        expect((await scheduler.run()).reviews).toBe(0);
+        expect(await asked()).not.toBeNull(); // it may have left: not asked again
+        await scheduler.run();
+        expect(mine().map((m) => m.to[0])).toEqual(['limited@example.com']);
+      });
+    } finally {
+      process.env.RESEND_DAILY_LIMIT = '0';
+      await pglite.query('delete from public.email_usage');
+      mail.restore();
+    }
+  });
+
   it('leaves out what was already reviewed, and anyone who said stop', async () => {
     const reviewed = await shippedOrder('reviewed@example.com', ['NIP1'], 12);
     await pglite.query(

@@ -300,7 +300,8 @@ order?": the items with a link to each one's reviews, the order number (a guest 
   address on it. The server's start-up log says whether requests are on, and why not.
 - Never twice for an order (`orders.review_request_at`), never for an item that order already reviewed, never to an address that
   said stop, and never for an order that shipped more than 45 days ago (so turning it on does not write to last year's customers).
-- At most 20 a round, and it waits behind order emails when Resend's limit is near, like the other opted-in emails.
+- At most 20 a round. It never queues (`queue: false`): near Resend's limit for news, or when Resend answers "wait" (429), the round
+  stops, and the order is checked again before a later round asks. If sending fails outright, it is not tried again.
 - Its stop link (`/reviews/stop`) stops these and cart reminders for that address. Emails about an order still come.
 
 There is no "delivered" email: the shop does not hear from the carrier when a parcel arrives, so this email is also the one that

@@ -45,11 +45,14 @@ export class ReviewRequestService {
     );
     let sent = 0;
     for (const order of due) {
-      // marked first, so a crash or a slow mail provider can never ask twice
-      await this.db.exec('update public.orders set review_request_at = $2 where id = $1', [
-        order.id,
-        now.toISOString(),
-      ]);
+      if (await this.email.willQueue('news')) break; // near Resend's limit: the rest wait for a later round
+      // marked first, so a crash, a slow mail provider or a second server can never ask twice
+      const marked = await this.db.one(
+        `update public.orders set review_request_at = $2
+          where id = $1 and review_request_at is null returning id`,
+        [order.id, now.toISOString()],
+      );
+      if (!marked) continue;
       // one row per product, and only what this order has not reviewed yet
       const items = await this.db.many<{ id: string; name: string; imageUrl: string | null }>(
         `select distinct on (i.square_item_id) i.square_item_id as id, i.name, i.image_url as "imageUrl"
@@ -61,15 +64,32 @@ export class ReviewRequestService {
         [order.id],
       );
       if (!items.length) continue;
-      const ok = await this.email
-        .send(
+      // never queued: a queued request would go out later, perhaps after the shopper said stop or wrote the review
+      const result = await this.email
+        .deliver(
           order.billing_email,
           'How is your Spin Hobby order?',
           this.email.reviewRequestHtml(order.id, items, order.review_token),
           'news',
+          { queue: false },
         )
-        .catch(() => false);
-      if (ok) sent++;
+        .catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+      if (result === 'sent') {
+        sent++;
+        continue;
+      }
+      if (result === 'no-room') {
+        // not sent and not kept: take the mark back, so a later round checks the order again and asks
+        await this.db.exec(
+          'update public.orders set review_request_at = null where id = $1 and review_request_at = $2',
+          [order.id, now.toISOString()],
+        );
+        break;
+      }
+      // it may still have left, so it is not tried again
+      this.logger.warn(
+        `A review request was not sent (${result === 'failed' ? 'the mail provider refused it' : result}); it will not be tried again.`,
+      );
     }
     if (sent) this.logger.log(`Asked ${sent} shopper${sent === 1 ? '' : 's'} for a review.`);
     return sent;
