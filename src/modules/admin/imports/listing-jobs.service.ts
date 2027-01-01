@@ -439,6 +439,8 @@ export class ListingJobsService {
         productRect: details.productRect,
         photoSide: parsePhotoOptions(job.options).photoSide,
         cropped,
+        // only a draft made again asks for a full draft (tryDraftAgain)
+        job: { id: jobId, remake: !!parsePhotoOptions(job.options).fullDraft },
       },
       clean,
     );

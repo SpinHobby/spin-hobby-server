@@ -111,6 +111,9 @@ function draftPhotos(r: CardRow): { key: PhotoKey; url: string; edited: boolean 
     .map((p) => ({ ...p, url: edits[p.key] ?? p.url, edited: !!edits[p.key] }));
 }
 
+/** The key of a new draft for a photo whose earlier draft was handled: the photo's own and the listing job's id (36 characters), within the column's 128. */
+const keyOfJob = (sourceKey: string, jobId: string) => `${sourceKey.slice(0, 91)}-${jobId}`;
+
 /** What the web lookup read the product as; null when it did not. */
 const readAs = (details: Record<string, unknown>): string | null =>
   (details as Partial<DraftInput['details']>).lookup?.read ?? null;
@@ -339,6 +342,8 @@ export class ImportsService {
       photoSide?: PhotoSide;
       /** The original cropped to the product, when the app made it: the server makes it otherwise. */
       cropped?: { buffer: Buffer; mimetype: string } | null;
+      /** The listing job it answers; `remake` when a draft was to be made again, rather than a photo uploaded. Left out when the app sends it by itself. */
+      job?: { id: string; remake: boolean };
     } = {},
     clean: { buffer: Buffer; mimetype: string } | null = null,
   ): Promise<{ id: string; created: boolean; status: ImportStatus; keptOriginal: boolean }> {
@@ -349,12 +354,12 @@ export class ImportsService {
     if (clean && !IMAGE_TYPES[clean.mimetype])
       throw new AppError('The clean photo must be a WebP, JPEG or PNG image.');
     const crop = source.cropped ? await receivedCrop(source.cropped) : null;
-    const existing = await this.db.one<ImportRow>(
-      'select * from public.product_imports where source_key = $1',
-      [draft.sourceKey],
-    );
-    if (existing && existing.status !== 'draft')
-      return { id: existing.id, created: false, status: existing.status, keptOriginal: false };
+    const earlier = await this.earlierDraft(draft.sourceKey, source);
+    // a person uploaded the photo on purpose, and its draft was added or rejected: a new draft beside it, with a key of its own
+    const anew = !!earlier && earlier.status !== 'draft' && !!source.job && !source.job.remake;
+    if (earlier && earlier.status !== 'draft' && !anew)
+      return { id: earlier.id, created: false, status: earlier.status, keptOriginal: false };
+    const existing = anew ? null : earlier;
     const stored = await this.storage.uploadImage(image.buffer, image.mimetype, 'imports');
     const storedCutout = cutout
       ? (await this.storage.uploadImage(cutout.buffer, cutout.mimetype, 'imports')).url
@@ -420,7 +425,7 @@ export class ImportsService {
     const row = await this.db.one<{ id: string }>(
       'insert into public.product_imports (source_key, title, description, category, series, details, image_url, token_id, cutout_url, original_url, cropped_url, clean_url) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) returning id',
       [
-        draft.sourceKey,
+        anew ? keyOfJob(draft.sourceKey, source.job!.id) : draft.sourceKey,
         draft.title,
         draft.description,
         draft.category,
@@ -435,6 +440,31 @@ export class ImportsService {
       ],
     );
     return { id: row!.id, created: true, status: 'draft' as const, keptOriginal: !!originalUrl };
+  }
+
+  /**
+   * What is here already for a photo that is sent: the row with its key. For a listing job a draft still to review comes first: the one that was
+   * made again (it holds the job's photo), or the one a photo uploaded again was given (`keyOfJob`).
+   */
+  private async earlierDraft(
+    sourceKey: string,
+    source: { originalUrl?: string | null; job?: { id: string } },
+  ): Promise<ImportRow | null> {
+    if (source.job) {
+      const own = keyOfJob(sourceKey, source.job.id);
+      const draft = await this.db.one<ImportRow>(
+        `select * from public.product_imports
+          where status = 'draft'
+            and (original_url = $1::text or source_key = $2
+              or (length(source_key) = length($3::text) and left(source_key, length($3::text) - 36) = left($3::text, -36)))
+          order by coalesce(original_url = $1::text, false) desc, created_at desc limit 1`,
+        [source.originalUrl ?? null, sourceKey, own],
+      );
+      if (draft) return draft;
+    }
+    return this.db.one<ImportRow>('select * from public.product_imports where source_key = $1', [
+      sourceKey,
+    ]);
   }
 
   /** The draft's mark with only the listings the shop has: the app says which they are, and one may have gone since it asked. */
