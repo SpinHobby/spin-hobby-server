@@ -12,6 +12,8 @@ export const NEWS_SHARE = 0.8;
  * every place news has each day before the emails shoppers asked for about one item (restock alerts, new arrivals) get a turn.
  */
 export const BROADCAST_SHARE = 0.6;
+/** An email taken from the queue longer ago than this was never settled (its server stopped): it may be taken again. */
+const CLAIM_MINUTES = 10;
 
 export interface QueuedEmail {
   id: number;
@@ -91,12 +93,36 @@ export class EmailQuotaService {
     );
   }
 
-  /** Waiting emails, most important and oldest first. */
-  waiting(limit: number) {
+  /**
+   * Takes up to `limit` waiting emails to send now, most important and oldest first. Taken in one step, so two servers (during a
+   * deploy) never take the same one; an email whose server stopped before settling it is free again after CLAIM_MINUTES.
+   */
+  claim(limit: number) {
     return this.db.many<QueuedEmail>(
-      `select id, to_email, subject, html, kind, idempotency_key from public.email_queue
-        where sent_at is null order by priority, created_at limit $1`,
-      [limit],
+      `with next as materialized (
+         select id from public.email_queue
+          where sent_at is null and failed_at is null
+            and (next_try_at is null or next_try_at <= now())
+            and (sending_at is null or sending_at < now() - make_interval(mins => $2))
+          order by priority, created_at, id limit $1
+          for update skip locked
+       ), taken as (
+         update public.email_queue q set sending_at = now() from next where q.id = next.id
+         returning q.id, q.to_email, q.subject, q.html, q.kind, q.idempotency_key, q.priority, q.created_at
+       )
+       select id, to_email, subject, html, kind, idempotency_key from taken
+        order by priority, created_at, id`,
+      [limit, CLAIM_MINUTES],
+    );
+  }
+
+  /** Gives back emails that were taken but not tried, or told to wait: a later round takes them, and it does not count as a try. */
+  async release(ids: number[], error?: string) {
+    if (!ids.length) return;
+    await this.db.exec(
+      `update public.email_queue set sending_at = null, last_error = coalesce($2, last_error)
+        where id = any($1::bigint[])`,
+      [ids, error?.slice(0, 300) ?? null],
     );
   }
 
@@ -104,18 +130,40 @@ export class EmailQuotaService {
     await this.db.exec('update public.email_queue set sent_at = now() where id = $1', [id]);
   }
 
+  /** This try did not work: the next one is 10 minutes later, then 20, 40 and so on, at most 6 hours. */
   async markFailed(id: number, error: string) {
     await this.db.exec(
-      'update public.email_queue set attempts = attempts + 1, last_error = $2 where id = $1',
+      `update public.email_queue
+          set attempts = attempts + 1, last_error = $2, sending_at = null,
+              next_try_at = now() + make_interval(mins => least(10 * power(2, least(attempts, 10)), 360)::int)
+        where id = $1`,
       [id, error.slice(0, 300)],
     );
+  }
+
+  /** Resend refuses this email itself: it is not tried again. */
+  async markRefused(id: number, error: string) {
+    await this.db.exec(
+      `update public.email_queue
+          set attempts = attempts + 1, last_error = $2, sending_at = null, failed_at = now()
+        where id = $1`,
+      [id, error.slice(0, 300)],
+    );
+  }
+
+  /** How many emails were given up in the last 30 days, for Admin > Dashboard. */
+  async refusedLately() {
+    const row = await this.db.one<{ n: number }>(
+      `select count(*)::int as n from public.email_queue where failed_at > now() - interval '30 days'`,
+    );
+    return row?.n ?? 0;
   }
 
   /** For Admin > Dashboard: how many wait, by kind, and since when. */
   async waitingSummary() {
     const rows = await this.db.many<{ kind: EmailKind; n: number; oldest: string }>(
       `select kind, count(*)::int as n, min(created_at) as oldest from public.email_queue
-        where sent_at is null group by kind`,
+        where sent_at is null and failed_at is null group by kind`,
     );
     const byKind = { code: 0, order: 0, welcome: 0, news: 0 } as Record<EmailKind, number>;
     for (const r of rows) byKind[r.kind] = r.n;

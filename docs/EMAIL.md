@@ -112,6 +112,12 @@ Resend's free plan allows about 100 emails a day and 3,000 a month (check resend
 - every 10 minutes (`EMAIL_QUEUE_INTERVAL_MINUTES`) waiting emails go out while there is room: codes first, then orders, welcome
   emails, news; oldest first within each.
 
+Each waiting email is taken by one server before it is sent, so two servers during a deploy never send the same one, and every try uses
+one `Idempotency-Key`. After a failed try it waits 10 minutes, then 20, 40 and so on up to 6 hours. An email Resend refuses for itself
+(an address it does not accept) is given up at once (`failed_at`) and holds up nothing; `GET /admin/email-usage` counts these as
+`failed` for 30 days. When Resend refuses the shop instead (the key, the sending domain), nothing is given up: the whole queue waits
+until the settings are right, and the server log says so.
+
 A sign-up code that has to wait lasts 2 days instead of 30 minutes (its email says so), and the website tells the new customer
 their code is in line and they can shop meanwhile.
 

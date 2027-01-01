@@ -29,6 +29,7 @@ import {
   supportEmail,
 } from '../../config/email.config.js';
 import { EmailQuotaService, type EmailKind } from './email-quota.service.js';
+import { describeAnswer, refusalOf, type ResendAnswer } from './resend-answer.js';
 import { EMAIL_COLORS, emailButton, emailLayout, trackingUrl } from './layout.js';
 import { layoutMedium, tagEmailLinks, type EmailMedium } from './utm.js';
 
@@ -238,7 +239,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     let status: number;
     let problem = '';
     try {
-      status = await this.toResend(to, subject, page, key);
+      ({ status } = await this.toResend(to, subject, page, key));
     } catch (e) {
       if (!keepOnOutage) throw e;
       status = 0; // no answer (a timeout or the network)
@@ -305,32 +306,53 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
 
   private async drainOnce() {
     const quota = this.quota!;
-    const batch = await quota.waiting(Math.min(50, await quota.room('code')));
+    const room = Math.min(50, await quota.room('code'));
+    const batch = room > 0 ? await quota.claim(room) : [];
     let sent = 0;
-    for (const e of batch) {
-      if ((await quota.room(e.kind)) <= 0) continue;
+    for (const [i, e] of batch.entries()) {
+      if ((await quota.room(e.kind)) <= 0) {
+        await quota.release([e.id]);
+        continue;
+      }
       const key = e.idempotency_key ?? `email-queue-${e.id}`;
-      const status = await this.toResend(e.to_email, e.subject, e.html, key).catch(() => 0);
-      if (status === 200) {
+      const answer = await this.toResend(e.to_email, e.subject, e.html, key).catch(
+        (error: unknown): ResendAnswer => ({
+          status: 0,
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      if (answer.status === 200) {
         await quota.count();
         await quota.markSent(e.id);
         sent++;
-      } else {
-        await quota.markFailed(e.id, `Resend ${status}`);
-        if (status === 429) break; // Resend says wait: try again next round
+        continue;
       }
+      const error = describeAnswer(answer);
+      const refusal = refusalOf(answer);
+      if (refusal === 'wait' || refusal === 'account') {
+        // nothing is wrong with this email: keep it and the rest as they are, and try again next round
+        await quota.release([e.id], error);
+        await quota.release(batch.slice(i + 1).map((rest) => rest.id));
+        if (refusal === 'account')
+          this.logger.warn(
+            `Resend does not take email from this shop (${error}): the queue waits.`,
+          );
+        break;
+      }
+      if (refusal === 'email') await quota.markRefused(e.id, error);
+      else await quota.markFailed(e.id, error);
     }
     if (sent) this.logger.log(`Sent ${sent} waiting email(s).`);
     return sent;
   }
 
-  /** One email through Resend's API; the HTTP status (200 = accepted). */
+  /** One email through Resend's API: the HTTP status (200 = accepted), and what it says when it refuses. */
   private async toResend(
     to: string,
     subject: string,
     page: string,
     idempotencyKey?: string,
-  ): Promise<number> {
+  ): Promise<ResendAnswer> {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
@@ -349,8 +371,17 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       }),
       signal: AbortSignal.timeout(8_000), // a slow mail provider must never hold up the caller for long
     });
-    if (!res.ok) this.logger.warn(`Resend rejected an email to ${masked(to)}: ${res.status}`);
-    return res.ok ? 200 : res.status;
+    if (res.ok) return { status: 200 };
+    this.logger.warn(`Resend rejected an email to ${masked(to)}: ${res.status}`);
+    const body = (await res.json().catch(() => null)) as {
+      name?: unknown;
+      message?: unknown;
+    } | null;
+    return {
+      status: res.status,
+      name: typeof body?.name === 'string' ? body.name : undefined,
+      message: typeof body?.message === 'string' ? body.message : undefined,
+    };
   }
 
   /** Local: drops the email into Mailpit's inbox (open MAILPIT_URL in a browser to read it). */

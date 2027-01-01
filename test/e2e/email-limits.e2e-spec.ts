@@ -163,6 +163,100 @@ describe("Resend's plan limits", () => {
     }
   });
 
+  describe('sending what waits', () => {
+    const waits = (to: string, set = '') =>
+      pglite.query(
+        `insert into public.email_queue (to_email, subject, html, kind, priority ${set && ', sending_at'})
+         values ($1, 'Your order', '<p>x</p>', 'order', 1 ${set && `, ${set}`})`,
+        [to],
+      );
+    const rows = async <T extends object>(columns: string) =>
+      (await pglite.query<T>(`select ${columns} from public.email_queue order by id`)).rows;
+    const to = (m: ReturnType<typeof mockFetch>) => m.calls.map((c) => c.body.to[0]);
+
+    it('tries a lost one again after a while, with the same key', async () => {
+      await waits('a@gmail.com');
+      const keys: string[] = [];
+      const mail = mockFetch({
+        'api.resend.com': (init) => {
+          keys.push(keyOf(init));
+          if (keys.length === 1) throw new Error('timeout');
+          return { id: 'e' };
+        },
+      });
+      try {
+        expect(await email.drain()).toBe(0);
+        expect(await email.drain()).toBe(0); // not yet
+        expect(keys).toHaveLength(1);
+        const [row] = await rows<{ attempts: number; minutes: number }>(
+          'attempts, round(extract(epoch from next_try_at - now()) / 60)::int as minutes',
+        );
+        expect(row).toEqual({ attempts: 1, minutes: 10 });
+        await pglite.query('update public.email_queue set next_try_at = now()');
+        expect(await email.drain()).toBe(1);
+        expect(keys[0]).toBeTruthy();
+        expect(keys[1]).toBe(keys[0]);
+      } finally {
+        mail.restore();
+      }
+    });
+
+    it('gives up an address Resend refuses, sends the ones behind it, and tells staff', async () => {
+      await waits('bad@gmail.com');
+      await waits('good@gmail.com');
+      const mail = mockFetch({
+        'api.resend.com': (init) =>
+          String(init?.body).includes('bad@')
+            ? new Response('{"name":"validation_error","message":"Invalid `to` field."}', {
+                status: 422,
+              })
+            : { id: 'e' },
+      });
+      try {
+        expect(await email.drain()).toBe(1);
+        expect(await email.drain()).toBe(0);
+        expect(to(mail)).toEqual(['bad@gmail.com', 'good@gmail.com']);
+      } finally {
+        mail.restore();
+      }
+      const usage = await http
+        .get('/admin/email-usage')
+        .set('Authorization', owner.auth)
+        .expect(200);
+      expect(usage.body).toMatchObject({ waiting: { total: 0 }, failed: 1 });
+    });
+
+    it.each([401, 429])('gives up nothing and stops when Resend answers %i', async (status) => {
+      await waits('a@gmail.com');
+      await waits('b@gmail.com');
+      let answer: () => unknown = () => new Response('{}', { status });
+      const mail = mockFetch({ 'api.resend.com': () => answer() });
+      try {
+        expect(await email.drain()).toBe(0);
+        expect(to(mail)).toEqual(['a@gmail.com']);
+        expect(await rows('attempts, sending_at, next_try_at, failed_at')).toEqual(
+          Array(2).fill({ attempts: 0, sending_at: null, next_try_at: null, failed_at: null }),
+        );
+        answer = () => ({ id: 'e' });
+        expect(await email.drain()).toBe(2);
+      } finally {
+        mail.restore();
+      }
+    });
+
+    it('leaves one another server is sending, unless that server stopped long ago', async () => {
+      await waits('busy@gmail.com', 'now()');
+      await waits('stale@gmail.com', "now() - interval '11 minutes'");
+      const mail = mockFetch({ 'api.resend.com': () => ({ id: 'e' }) });
+      try {
+        expect(await email.drain()).toBe(1);
+        expect(to(mail)).toEqual(['stale@gmail.com']);
+      } finally {
+        mail.restore();
+      }
+    });
+  });
+
   it('tells a new customer their code is on its way later, and makes it last until it arrives', async () => {
     process.env.RESEND_DAILY_LIMIT = '5';
     await sentToday(5);
