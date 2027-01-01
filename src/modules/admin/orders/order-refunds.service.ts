@@ -798,8 +798,8 @@ export class OrderRefundsService {
   /**
    * The Square half: adds each line's units back to Square's count the way the shop already does when a sale elsewhere is
    * cancelled (SquareCatalogClient.adjustStock, as for a cancelled eBay sale: NONE to IN_STOCK). One key per order and variation
-   * and a fixed time (when our own half was done), so a retry repeats the same request and Square counts it once. Returns why it
-   * failed, or nothing.
+   * and a fixed time (when our own half was done) name the change, so a retry, even days later, counts once (adjustStock sees to the
+   * time Square accepts). Returns why it failed, or nothing.
    */
   private async restockSquare(
     order: Order,

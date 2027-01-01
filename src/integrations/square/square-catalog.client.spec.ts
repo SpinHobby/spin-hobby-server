@@ -1,5 +1,5 @@
 import type { SquareClient } from 'square';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CASHIER_CATEGORY_ID, SQUARE_CATALOG_API_VERSION } from '../../config/square.config.js';
 import { SquareCatalogClient } from './square-catalog.client.js';
 
@@ -802,5 +802,97 @@ describe('SquareCatalogClient.getInventoryCounts', () => {
     expect(await counted(waste, inStock)).toEqual({ V1: 0 });
     expect(await counted(waste)).toEqual({});
     expect(await counted({ quantity: '2' })).toEqual({ V1: 2 });
+  });
+});
+
+describe('SquareCatalogClient.adjustStock', () => {
+  const client = new SquareCatalogClient();
+  const { inventory } = (client as unknown as { client: SquareClient }).client;
+  const AT = '2026-12-01T10:00:00.000Z';
+  const HOUR = 60 * 60_000;
+  const send = vi.spyOn(inventory, 'batchCreateChanges');
+  const ask = vi.spyOn(inventory, 'batchGetChanges');
+  /** One try, this many hours after the change happened, with Square listing these earlier adjustments. */
+  const tryAfter = async (hours: number, ...made: Record<string, string>[]) => {
+    vi.setSystemTime(Date.parse(AT) + hours * HOUR);
+    ask.mockResolvedValue(listed(...made.map((adjustment) => ({ adjustment }))) as never);
+    await client.adjustStock('V1', -2, 'ebay-sale-1', AT);
+  };
+  const sent = () => {
+    const request = send.mock.calls.at(-1)![0];
+    return { key: request.idempotencyKey, ...request.changes![0].adjustment };
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    send.mockReset().mockResolvedValue({});
+    ask.mockReset();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  afterAll(() => {
+    send.mockRestore();
+    ask.mockRestore();
+  });
+
+  it('sends the very same request again within 12 hours, without asking first', async () => {
+    await tryAfter(0);
+    expect(sent()).toMatchObject({
+      key: 'ebay-sale-1',
+      referenceId: 'ebay-sale-1',
+      occurredAt: AT,
+      fromState: 'IN_STOCK',
+      toState: 'SOLD',
+      quantity: '2',
+    });
+    await tryAfter(11);
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('much later, sends a time Square still takes under a new key, the same for every try of that half day', async () => {
+    await tryAfter(49);
+    expect(ask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        catalogObjectIds: ['V1'],
+        locationIds: ['LOC1'],
+        types: ['ADJUSTMENT'],
+      }),
+    );
+    expect(sent()).toMatchObject({
+      key: 'ebay-sale-1-r4',
+      referenceId: 'ebay-sale-1',
+      occurredAt: '2026-12-03T10:00:00.000Z',
+    });
+    await tryAfter(59);
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+    await tryAfter(60);
+    expect(sent().key).toBe('ebay-sale-1-r5');
+  });
+
+  it('sends nothing when an earlier try was applied after all', async () => {
+    const same = { fromState: 'IN_STOCK', toState: 'SOLD', quantity: '2', occurredAt: AT };
+    await tryAfter(49, { ...same, quantity: '1' }, { ...same, referenceId: 'ebay-sale-1' });
+    await tryAfter(49, same); // made before references were sent
+    expect(send).not.toHaveBeenCalled();
+    // other changes of the same unit are not it
+    await tryAfter(
+      49,
+      { ...same, referenceId: 'ebay-sale-2' },
+      { ...same, quantity: '1' },
+      { ...same, occurredAt: '2026-12-01T10:30:00.000Z' },
+    );
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('sends nothing when Square cannot say, and keeps a long key within its limit', async () => {
+    vi.setSystemTime(Date.parse(AT) + 30 * HOUR);
+    ask.mockRejectedValue(new Error('Service unavailable'));
+    await expect(client.adjustStock('V1', 1, 'k', AT)).rejects.toThrow('Service unavailable');
+    expect(send).not.toHaveBeenCalled();
+    ask.mockResolvedValue(listed() as never);
+    await client.adjustStock('V1', 1, 'k'.repeat(200), AT);
+    expect(sent().key).toBe(`${'k'.repeat(125)}-r2`);
   });
 });

@@ -68,6 +68,7 @@ const providers = (fakes: Fakes = {}) =>
     '/v2/refunds': () =>
       fakes.refund?.() ?? { refund: { id: `SQR-${unique()}`, status: 'COMPLETED' } },
     '/v2/inventory/changes/batch-create': () => fakes.inventory?.() ?? { counts: [] },
+    '/v2/inventory/changes/batch-retrieve': () => ({ changes: [] }),
     '/v2/orders': () => ({ order: { id: `SQ-${unique()}` } }),
     '/v2/payments': () => ({
       payment: { id: `PAY-${unique()}`, status: 'COMPLETED', receipt_url: 'https://sq/r' },
@@ -295,6 +296,37 @@ describe('a full refund puts the items back on sale', () => {
       'restock_failed',
       'restocked',
     ]);
+  });
+
+  it('"Put items back on sale" still works when Square was down for days', async () => {
+    const paid = await buy([SQR], 'square');
+    let squareDown = true;
+    const fake = providers({
+      inventory: () =>
+        squareDown
+          ? new Response(JSON.stringify({ errors: [{ detail: 'Service unavailable' }] }), {
+              status: 400,
+            })
+          : { counts: [] },
+    });
+    try {
+      await refund(paid.id, { restock: true }).expect(200);
+      await pglite.query(
+        "update public.orders set shop_restocked_at = now() - interval '2 days' where id = $1",
+        [paid.id],
+      );
+      squareDown = false;
+      const restock = () =>
+        http.post(`/admin/orders/${paid.id}/restock`).set('Authorization', owner.auth).expect(200);
+      expect((await restock()).body).toMatchObject({ restocked: true });
+      const sent = callsTo(fake, '/v2/inventory/changes/batch-create');
+      const { occurred_at } = sent.at(-1)!.body.changes[0].adjustment;
+      expect(Date.now() - Date.parse(occurred_at)).toBeLessThan(24 * 60 * 60_000); // all Square takes
+      await restock();
+      expect(callsTo(fake, '/v2/inventory/changes/batch-create')).toHaveLength(sent.length);
+    } finally {
+      fake.restore();
+    }
   });
 
   it('a refund that leaves restock out (the older Refund button) restocks nothing; "Put items back on sale" does it later', async () => {
