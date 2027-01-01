@@ -14,6 +14,7 @@ import {
 } from '../../config/orders.config.js';
 import { normalizeCode } from '../discounts/discount-math.js';
 import { DiscountsService } from '../discounts/discounts.service.js';
+import { FREE_SHIPPING_CODE } from '../discounts/free-shipping-code.js';
 import { OrderAlertsService, type StockIssue } from './order-alerts.service.js';
 import { pickupContact, type OrderDeliveryColumns } from './delivery.js';
 import { localPickupInstructions } from '../../config/pickup.config.js';
@@ -889,7 +890,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     if (!this.email.configured) return;
     try {
       const order = await this.db.one<OrderRow & OrderDeliveryColumns>(
-        'select * from public.orders where id = $1',
+        `select o.*, ${FREE_SHIPPING_CODE} from public.orders o where o.id = $1`,
         [orderId],
       );
       if (!order?.billing_email) return;

@@ -80,8 +80,11 @@ export interface Quote {
   totalCents: number;
   currency: 'CAD';
   warnings: QuoteWarning[];
-  /** The code that applied, e.g. { code: 'SPRING10', label: '10% off' }; null when none was given or it can't be used. */
-  discount: { code: string; label: string } | null;
+  /**
+   * The code that applied, e.g. { code: 'SPRING10', label: '10% off' }; null when none was given or it can't be used. A free-shipping
+   * code also says `freeShipping: true` (left out otherwise): `discountCents` is then 0 and the cheapest shipping option is free.
+   */
+  discount: { code: string; label: string; freeShipping?: true } | null;
   /** Why the code that was typed doesn't apply ("That code has expired."), else null. Doesn't stop checkout. */
   discountMessage: string | null;
   /** The courier options for this cart and address, cheapest first, with the free-shipping rule applied. */
@@ -607,16 +610,23 @@ export class QuoteService {
         { email: input.email ?? null, userId: input.userId ?? null },
         tx,
       ));
-    const applied = typed ? applyDiscount(counted, subtotal, { usedByBuyer }) : null;
-    const discount =
-      rule && applied && !applied.message ? { code: rule.code, label: discountLabel(rule) } : null;
+    const applied = typed ? applyDiscount(counted, subtotal, { usedByBuyer, pickup }) : null;
+    const discount: Quote['discount'] =
+      rule && applied && !applied.message
+        ? {
+            code: rule.code,
+            label: discountLabel(rule),
+            ...(rule.kind === 'shipping' ? { freeShipping: true as const } : {}),
+          }
+        : null;
     const discountCents = discount ? applied!.cents : 0;
     // the code's last use went to the asker's own order that was just paid
     const discountMessage =
       applied?.message && settled?.paid && rule && settled.discountCode === rule.code
         ? `That code was used on your order #${settled.orderId}.`
         : (applied?.message ?? null);
-    // courier options for what can be bought (not lines that dropped out), priced with the free-shipping rule on the discounted goods;
+    // courier options for what can be bought (not lines that dropped out), priced with the free-shipping rule on the discounted goods
+    // or the free-shipping code;
     // none at all for pickup (no courier, no threshold)
     const shipping = pickup
       ? { options: [] as ShippingOption[], live: false }
@@ -631,6 +641,7 @@ export class QuoteService {
           settings,
           Math.max(0, subtotal - Math.min(discountCents, subtotal)),
           tx,
+          !!discount?.freeShipping,
         );
     const chosen = pickup
       ? null

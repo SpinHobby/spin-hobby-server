@@ -60,6 +60,8 @@ export interface OrderRow {
   /** What a discount code took off the goods; total = subtotal - discount + shipping + tax. */
   discount_code: string | null;
   discount_cents: number;
+  /** Not a column: the code gave free shipping (discounts/free-shipping-code.ts), where a query asks for it. */
+  free_shipping_code?: boolean;
   shipping_cents: number;
   tax_cents: number;
   total_cents: number;
