@@ -118,6 +118,10 @@ const keyOfJob = (sourceKey: string, jobId: string) => `${sourceKey.slice(0, 91)
 const readAs = (details: Record<string, unknown>): string | null =>
   (details as Partial<DraftInput['details']>).lookup?.read ?? null;
 
+/** The maker's page the draft's official photos were found on. */
+const officialPage = (r: Pick<ImportRow, 'details'>): string | undefined =>
+  (r.details as Partial<DraftInput['details']>).official?.pageUrl;
+
 /** The draft's edited photos, by photo. */
 const editsOf = (r: Pick<ImportRow, 'edited_photos'>): Partial<Record<PhotoKey, string>> =>
   r.edited_photos ?? {};
@@ -781,7 +785,7 @@ export class ImportsService {
           const offered = draftPhotos({ ...row, edited_photos: {} }).find(
             (p) => p.key === c.key,
           )!.url;
-          const copy = await this.copyOfficialPhoto(offered);
+          const copy = await this.copyOfficialPhoto(offered, officialPage(row));
           made.push(copy);
           urls.set(c.key, copy);
         } else {
@@ -939,7 +943,7 @@ export class ImportsService {
     const url = asOffered
       ? (draftPhotos({ ...row, edited_photos: {} }).find((p) => p.key === key)?.url ?? photo.url)
       : photo.url;
-    if (isOfficialKey(key) && !editsOf(row)[key]) return this.fetchOfficial(url);
+    if (isOfficialKey(key) && !editsOf(row)[key]) return this.fetchOfficial(url, officialPage(row));
     const bytes = await downloadPhoto(url);
     return {
       bytes,
@@ -993,30 +997,30 @@ export class ImportsService {
     return row;
   }
 
-  /** The maker's photo, read from the maker's own site only (no redirect elsewhere). */
-  private async fetchOfficial(url: string): Promise<{ bytes: Buffer; type: string }> {
+  /**
+   * The maker's photo, read from the maker's own site only (no redirect elsewhere). The maker's page it was found on goes with it as the Referer:
+   * one-piece.com refuses a picture asked for without it.
+   */
+  private async fetchOfficial(
+    url: string,
+    pageUrl: string | undefined,
+  ): Promise<{ bytes: Buffer; type: string }> {
     if (!isOfficialUrl(url))
       throw new AppError("The official photo is not on a maker's site.", 400);
-    const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(20_000) }).catch(
-      () => null,
-    );
+    const res = await fetch(url, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(20_000),
+      headers: pageUrl && isOfficialUrl(pageUrl) ? { Referer: new URL(pageUrl).href } : {},
+    }).catch(() => null);
     const type = (res?.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
     if (!res?.ok || !IMAGE_TYPES[type])
       throw new AppError("The maker's photo could not be downloaded.", 502);
     return { bytes: Buffer.from(await res.arrayBuffer()), type };
   }
 
-  /** A copy of the maker's photo in our own storage, so the quick add treats it like any other photo. Only makers' official sites, never a redirect elsewhere. */
-  private async copyOfficialPhoto(url: string): Promise<string> {
-    if (!isOfficialUrl(url))
-      throw new AppError("The official photo is not on a maker's site.", 400);
-    const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(20_000) }).catch(
-      () => null,
-    );
-    const type = (res?.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
-    if (!res?.ok || !IMAGE_TYPES[type])
-      throw new AppError("The maker's photo could not be downloaded.", 502);
-    const bytes = Buffer.from(await res.arrayBuffer());
+  /** A copy of the maker's photo in our own storage, so the quick add treats it like any other photo. */
+  private async copyOfficialPhoto(url: string, pageUrl: string | undefined): Promise<string> {
+    const { bytes, type } = await this.fetchOfficial(url, pageUrl);
     return (await this.storage.uploadImage(bytes, type, 'imports')).url;
   }
 

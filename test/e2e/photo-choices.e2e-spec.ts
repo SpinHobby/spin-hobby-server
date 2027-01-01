@@ -269,6 +269,68 @@ describe("the maker's other photos", () => {
   });
 });
 
+describe("downloading the maker's photo", () => {
+  it('names the maker’s page it is from, as some makers’ sites ask, for the editor and when it is added', async () => {
+    const bytes = await studio();
+    const asked: { url: string; referer: string | null }[] = [];
+    const storageFetch = globalThis.fetch;
+    const maker = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (!url.includes('furyuprize.com') && !url.includes('one-piece.com'))
+        return storageFetch(input, init);
+      expect(init?.redirect).toBe('error');
+      asked.push({ url, referer: new Headers(init?.headers).get('referer') });
+      return new Response(new Uint8Array(bytes), { headers: { 'content-type': 'image/jpeg' } });
+    });
+    const add = vi
+      .spyOn(quickAdd, 'add')
+      .mockResolvedValue({ id: 'SQ_MAKER', name: 'x', photos: 1 });
+    vi.spyOn(photos, 'list').mockResolvedValue({ shown: [], hidden: [] });
+    try {
+      const as = await worker();
+      const imageUrl = 'https://img.one-piece.com/a.jpg';
+      const r = await http
+        .post('/gleamshelf/imports')
+        .set(as)
+        .field(
+          'draft',
+          JSON.stringify({
+            sourceKey: 'choices-official-page',
+            title: 'Rem Figure',
+            official: {
+              imageUrl,
+              pageUrl: 'https://furyuprize.com/item/レム',
+              more: ['https://furyuprize.com/b.jpg'],
+            },
+          }),
+        )
+        .attach('photo', bytes, { filename: 'p.jpg', contentType: 'image/jpeg' })
+        .expect(200);
+      await http.get(`/admin/imports/${r.body.id}/photos/official2/file`).set(asStaff).expect(200);
+      await http
+        .post(`/admin/imports/${r.body.id}/add`)
+        .set(asStaff)
+        .send({
+          name: 'Rem',
+          priceCents: 1000,
+          stockCount: 1,
+          hidden: true,
+          photos: [{ key: 'official', square: true }],
+        })
+        .expect(200);
+      const referer = 'https://furyuprize.com/item/%E3%83%AC%E3%83%A0';
+      expect(asked).toEqual([
+        { url: 'https://furyuprize.com/b.jpg', referer },
+        { url: imageUrl, referer },
+      ]);
+      expect(add).toHaveBeenCalledTimes(1);
+    } finally {
+      maker.mockRestore();
+      vi.restoreAllMocks();
+    }
+  });
+});
+
 describe('choosing which photos go where', () => {
   it('sends the ones for Square in order, keeps eBay copies of the ones for eBay, and keeps the cut-out behind its Square photo', async () => {
     const d = await draftFromUpload('choices-3.jpg');
