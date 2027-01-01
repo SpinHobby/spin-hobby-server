@@ -63,6 +63,7 @@ describe('cart quote', () => {
       'PREORDER_CLOSED',
     ]);
     expect(res.body.lines).toEqual([
+      expect.objectContaining({ variationId: 'CHB1_V', quantity: 1 }), // what the limit allows
       expect.objectContaining({
         variationId: 'FIG1_V',
         quantity: 3,
@@ -227,9 +228,26 @@ describe('checkout', () => {
     expect(count.rows[0].n).toBe(1); // only the PayPal order above
   });
 
+  const count = async () =>
+    (await pglite.query<any>('select count(*)::int as n from public.orders')).rows[0].n;
+
+  it('creates no order for more of an item than one customer may have', async () => {
+    const before = await count();
+    const res = await http
+      .post('/checkout/intent')
+      .send(body([{ variationId: 'CHB1_V', quantity: 2 }]))
+      .expect(409);
+    expect(res.body).toMatchObject({
+      code: 'CART_CHANGED',
+      quote: {
+        lines: [{ variationId: 'CHB1_V', quantity: 1 }],
+        warnings: [{ code: 'LIMIT_EXCEEDED' }],
+      },
+    });
+    expect(await count()).toBe(before);
+  });
+
   it('creates no order for a cart that holds an item gone from the catalog', async () => {
-    const count = async () =>
-      (await pglite.query<any>('select count(*)::int as n from public.orders')).rows[0].n;
     const before = await count();
     const res = await http
       .post('/checkout/intent')
