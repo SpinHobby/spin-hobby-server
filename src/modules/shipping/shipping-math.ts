@@ -50,7 +50,7 @@ export interface ShippingOption extends Rate {
   /** Stable across quotes ("canadapost:Expedited"), so the option picked on the quote is the one paid for. */
   id: string;
   fullCents: number;
-  /** Free because the goods reached the free-shipping threshold. */
+  /** Free because the goods reached the free-shipping threshold, or a free-shipping code applies. */
   free: boolean;
 }
 
@@ -62,12 +62,14 @@ export const optionId = (carrier: string, service: string) =>
 
 /**
  * The options a shopper sees, cheapest first, one per carrier and service. Once the goods reach the free-shipping threshold the cheapest
- * option is free and every other one costs only what it adds on top of the cheapest.
+ * option is free and every other one costs only what it adds on top of the cheapest. A free-shipping code (`freeByCode`) does exactly the
+ * same whatever the goods come to.
  */
 export function shippingOptions(
   rates: Rate[],
   goodsCents: number,
   freeThresholdCents: number,
+  freeByCode = false,
 ): ShippingOption[] {
   const seen = new Set<string>();
   const sorted = rates
@@ -81,7 +83,7 @@ export function shippingOptions(
     })
     .slice(0, MAX_OPTIONS);
   const cheapest = sorted[0]?.cents ?? 0;
-  const freeShipping = freeThresholdCents > 0 && goodsCents >= freeThresholdCents;
+  const freeShipping = freeByCode || (freeThresholdCents > 0 && goodsCents >= freeThresholdCents);
   return sorted.map((r) => ({
     ...r,
     id: optionId(r.carrier, r.service),

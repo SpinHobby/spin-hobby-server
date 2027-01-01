@@ -246,6 +246,19 @@ describe('cartTotals', () => {
     expect(t.totalCents).toBe(1999);
   });
 
+  it('makes standard shipping free with a free-shipping code, and taxes the goods alone', () => {
+    // 3900 at 5% = 195
+    expect(cartTotals(lines(3900), 'standard', settings, 0.05, 0, true)).toEqual({
+      subtotalCents: 3900,
+      discountCents: 0,
+      shippingCents: 0,
+      taxCents: 195,
+      totalCents: 4095,
+    });
+    // express stays full price, as it does over the free-shipping amount
+    expect(cartTotals(lines(3900), 'express', settings, 0, 0, true).shippingCents).toBe(1999);
+  });
+
   it('accepts numeric strings from the database', () => {
     const fromDb = {
       shipping_standard_cents: '899',
