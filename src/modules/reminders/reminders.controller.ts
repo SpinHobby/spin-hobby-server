@@ -16,6 +16,7 @@ import { RateLimit } from '../../common/guards/rate-limit.guard.js';
 import { escapeHtml as escape } from '../../common/html.js';
 import { email as emailValue } from '../../common/validation/rules.js';
 import { storefrontUrl } from '../../config/app.config.js';
+import { supportEmail } from '../../config/email.config.js';
 import { Access, CurrentUser } from '../auth/access.js';
 import type { AppUser } from '../auth/auth.service.js';
 import { publicProduct } from '../catalog/product.mapper.js';
@@ -114,7 +115,13 @@ export class RemindersController {
         'Stop cart reminders?',
         `<p>We won't email you about carts you leave behind.</p>${button(token, 'Stop cart reminders')}`,
       );
-    await this.carts.stop(token);
+    if (!(await this.carts.stop(token)))
+      return page(
+        res,
+        'Link not recognised',
+        `<p>We don't know this link, so nothing was changed. To stop cart reminders, email <a href="mailto:${escape(supportEmail())}">${escape(supportEmail())}</a>.</p>`,
+        404,
+      );
     return page(
       res,
       'Cart reminders stopped',

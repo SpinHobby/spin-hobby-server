@@ -272,6 +272,8 @@ by the reminders scheduler every 15 minutes; tables `cart_reminders` and `cart_r
   Carts past that wait for a later round, or are forgotten 7 days after they were last saved.
 - Never after the same email has paid for an order, and never to an address that said stop. A guest who ticks the box again after a
   stop gets no reminder; signed in with that address confirmed, ticking it is a new yes.
+- The stop link works for 90 days after the reminder, although the cart is deleted 7 days after it was last saved: `cart_reminder_links`
+  keeps the address and the link's token that long, never the cart. A link we do not know says so instead of "Done".
 - It never queues (`queue: false`): near Resend's limit for news, or when Resend answers "wait" (429), the round stops and the cart is
   checked again (paid, stopped, sold) before a later round sends it. If sending fails outright, it is not tried again.
 

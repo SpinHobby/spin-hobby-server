@@ -16,6 +16,11 @@ export const FORGET_AFTER_DAYS = 7;
 export const ONE_REMINDER_EVERY_DAYS = 7;
 /** At most this many reminders from the whole shop in any 24 hours, so they leave room for the other news emails of the day. */
 export const REMINDERS_A_DAY = 30;
+/**
+ * How long a reminder's stop link works after it was sent, though the cart itself is forgotten sooner. Canada's anti-spam law expects
+ * at least 60 days.
+ */
+export const STOP_LINK_DAYS = 90;
 /** At most this many in one round. */
 const PER_ROUND = 50;
 
@@ -65,23 +70,34 @@ export class CartReminderService {
     return this.products(row.lines);
   }
 
-  /** Stops cart reminders for the email behind `token`, now and later. */
+  /**
+   * Stops cart reminders for the email behind `token`, now and later. The link of a reminder that was sent goes on working for
+   * STOP_LINK_DAYS, also once the cart is gone, and again after a first stop. False when we do not know the token: nothing is recorded.
+   */
   async stop(token: string) {
-    const row = await this.db.one<{ email: string }>(
-      'delete from public.cart_reminders where token = $1 returning email',
-      [token],
-    );
-    if (!row) return false;
-    await this.db.exec(
-      'insert into public.email_opt_outs (email) values ($1) on conflict do nothing',
-      [row.email],
-    );
-    // kept apart from email_opt_outs, which ticking the cart box can clear: a yes to cart reminders is not a yes to marketing email
-    await this.db.exec(
-      'insert into public.marketing_stops (email) values ($1) on conflict (email) do update set stopped_at = now()',
-      [row.email],
-    );
-    return true;
+    return this.db.transaction(async (tx) => {
+      const row = await this.db.one<{ email: string }>(
+        `select email from public.cart_reminders where token = $1
+         union all select email from public.cart_reminder_links where token = $1
+         limit 1`,
+        [token],
+        tx,
+      );
+      if (!row) return false;
+      await this.db.exec('delete from public.cart_reminders where email = $1', [row.email], tx);
+      await this.db.exec(
+        'insert into public.email_opt_outs (email) values ($1) on conflict do nothing',
+        [row.email],
+        tx,
+      );
+      // kept apart from email_opt_outs, which ticking the cart box can clear: a yes to cart reminders is not a yes to marketing email
+      await this.db.exec(
+        'insert into public.marketing_stops (email) values ($1) on conflict (email) do update set stopped_at = now()',
+        [row.email],
+        tx,
+      );
+      return true;
+    });
   }
 
   /** Sends the reminders that are due. Returns how many went out. */
@@ -90,6 +106,10 @@ export class CartReminderService {
     await this.db.exec(
       `delete from public.cart_reminders where updated_at < $1::timestamptz - make_interval(days => $2)`,
       [now.toISOString(), FORGET_AFTER_DAYS],
+    );
+    await this.db.exec(
+      `delete from public.cart_reminder_links where sent_at < $1::timestamptz - make_interval(days => $2)`,
+      [now.toISOString(), STOP_LINK_DAYS],
     );
     if (!this.email.configured) return 0;
     const lately = await this.db.one<{ n: number }>(

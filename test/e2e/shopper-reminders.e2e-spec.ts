@@ -240,6 +240,90 @@ describe('cart reminders (opt-in at checkout)', () => {
     await save('kept@example.com', []).expect(200);
   });
 
+  describe('the stop link once the cart is gone', () => {
+    /** Saves a cart, sends its reminder and returns the token in it. */
+    const remind = async (email: string) => {
+      await save(email, line).expect(200);
+      await age(email, 4);
+      const mail = resend();
+      try {
+        expect((await scheduler.run()).carts).toBe(1);
+      } finally {
+        mail.restore();
+      }
+      return /reminders\/stop\?token=([0-9a-f-]{36})/.exec(sent(mail)[0].html)![1];
+    };
+    const marketingStop = async (email: string) =>
+      (await pglite.query('select 1 from public.marketing_stops where email = $1', [email])).rows
+        .length === 1;
+    const quietRound = async () => {
+      const mail = resend();
+      try {
+        await scheduler.run();
+      } finally {
+        mail.restore();
+      }
+    };
+    /** Eight days on: the next round forgets the cart. */
+    const forget = async (email: string) => {
+      await age(email, 8 * 24);
+      await quietRound();
+      expect(
+        await one(`select 1 from public.cart_reminders where email = '${email}'`),
+      ).toBeUndefined();
+    };
+
+    it('still records the stop, from the page and again on a second click', async () => {
+      const token = await remind('day8@example.com');
+      await forget('day8@example.com');
+      await http.get(`/checkout/cart-reminder/${token}`).expect(404);
+      for (let i = 0; i < 2; i++) {
+        const done = await http.get(`/reminders/stop?token=${token}&confirm=1`).expect(200);
+        expect(done.text).toContain('Done.');
+      }
+      expect(await stopped('day8@example.com')).toBe(true);
+      expect(await marketingStop('day8@example.com')).toBe(true);
+    });
+
+    it("still records the stop from the mail app's own button", async () => {
+      const token = await remind('day8click@example.com');
+      await forget('day8click@example.com');
+      await http.post(`/reminders/stop?token=${token}`).expect(200, { success: true });
+      expect(await stopped('day8click@example.com')).toBe(true);
+      expect(await marketingStop('day8click@example.com')).toBe(true);
+    });
+
+    it('still records the stop after the box was unticked', async () => {
+      const token = await remind('untick@example.com');
+      await save('untick@example.com', []).expect(200);
+      await http.get(`/reminders/stop?token=${token}&confirm=1`).expect(200);
+      expect(await stopped('untick@example.com')).toBe(true);
+    });
+
+    it('says so when it does not know the link, and records nothing', async () => {
+      const before = (await pglite.query('select 1 from public.email_opt_outs')).rows.length;
+      const res = await http
+        .get('/reminders/stop?token=00000000-0000-4000-8000-000000000000&confirm=1')
+        .expect(404);
+      expect(res.text).toContain('Link not recognised');
+      expect(res.text).not.toContain('Done');
+      expect((await pglite.query('select 1 from public.email_opt_outs')).rows).toHaveLength(before);
+    });
+
+    it('forgets the address 90 days after the reminder', async () => {
+      await pglite.query(
+        `insert into public.cart_reminder_links (token, email, sent_at) values
+           (gen_random_uuid(), 'd89@example.com', now() - interval '89 days'),
+           (gen_random_uuid(), 'd91@example.com', now() - interval '91 days')`,
+      );
+      await quietRound();
+      const { rows } = await pglite.query<{ email: string }>(
+        "select email from public.cart_reminder_links where email in ('d89@example.com', 'd91@example.com')",
+      );
+      expect(rows).toEqual([{ email: 'd89@example.com' }]);
+    });
+  });
+
   it('sends at most 30 reminders a day from the whole shop', async () => {
     await pglite.query('delete from public.cart_reminder_links');
     await pglite.query(
