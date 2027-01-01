@@ -391,8 +391,11 @@ export class ImportsService {
       receivedAt: new Date().toISOString(),
     });
     if (existing) {
-      await this.db.exec(
-        'update public.product_imports set title = $2, description = $3, category = $4, series = $5, details = $6, image_url = $7, token_id = $8, cutout_url = $9, original_url = $10, cropped_url = $11, clean_url = $12 where id = $1',
+      // a person's edits were of the photos replaced here; only the photo as taken can still be the same one
+      const { original, ...edits } = editsOf(existing);
+      const kept = !!original && !!originalUrl && originalUrl === existing.original_url;
+      const replaced = await this.db.one<{ id: string }>(
+        "update public.product_imports set title = $2, description = $3, category = $4, series = $5, details = $6, image_url = $7, token_id = $8, cutout_url = $9, original_url = $10, cropped_url = $11, clean_url = $12, edited_photos = $13::jsonb where id = $1 and status = 'draft' returning id",
         [
           existing.id,
           draft.title,
@@ -406,8 +409,19 @@ export class ImportsService {
           originalUrl,
           croppedUrl,
           storedClean,
+          JSON.stringify(kept ? { original } : {}),
         ],
       );
+      if (!replaced) {
+        // added or rejected while the files were being stored: it stays as it is
+        await this.storage
+          .deleteImages(
+            [stored.url, storedCutout, storedClean, croppedUrl].filter((u): u is string => !!u),
+          )
+          .catch(() => undefined);
+        const { status } = await this.draftRow(existing.id);
+        return { id: existing.id, created: false, status, keptOriginal: false };
+      }
       await this.storage
         .deleteImages(
           [
@@ -416,6 +430,8 @@ export class ImportsService {
             existing.original_url,
             existing.cropped_url,
             existing.clean_url,
+            ...Object.values(edits),
+            kept ? null : original,
           ].filter((u): u is string => !!u && u !== originalUrl),
         )
         .catch(() => undefined);
