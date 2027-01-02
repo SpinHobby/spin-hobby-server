@@ -345,9 +345,9 @@ describe('20261225090500_traffic_tests', () => {
   });
 });
 
-describe('20270102130000_moved_products', () => {
+describe('20270103130000_moved_products', () => {
   it('records where products already moved went, is closed to direct reads, and is safe to run twice', async () => {
-    const FILE = '20270102130000_moved_products.sql';
+    const FILE = '20270103130000_moved_products.sql';
     const { pglite } = await createDatabase({ migrations: FILES.filter((f) => f < FILE) });
     const admin = await signUp(pglite, 'mover@example.com', 'staff');
     await seedProduct(pglite, { id: 'SQ1', name: 'Moved', category: 'Other', priceCents: 1000 });
