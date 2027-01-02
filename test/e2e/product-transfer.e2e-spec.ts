@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { CASHIER_CATEGORY_ID } from '../../src/config/square.config.js';
 import { SquareCatalogClient } from '../../src/integrations/square/square-catalog.client.js';
+import { OrdersService } from '../../src/modules/orders/orders.service.js';
 import { mockFetch } from '../support/harness.js';
 import { address, future, startShop } from '../support/shop.js';
 
@@ -645,6 +646,88 @@ describe('move a product into Square', () => {
         .set(as(owner))
         .expect(409);
       expect(failed.body.code).toBe('OPEN_CHECKOUT');
+      await expectUntouched(id, net);
+      expect(await sellable(id)).toBe(true);
+    } finally {
+      net.restore();
+      Object.values(spies).forEach((s) => s.mockRestore());
+    }
+  });
+
+  /** One unit bought on pre-order and paid, of a hand-entered product that has arrived since. Returns the order's number. */
+  const paidPreorder = async (id: string) => {
+    const set = (availability: string) =>
+      http
+        .patch(`/admin/products/${id}`)
+        .set(as(staff))
+        .send({ availability, order_by_date: future(20).slice(0, 10) })
+        .expect(200);
+    await set('preorder');
+    const orderId = await openCheckout(`${id}-v`);
+    await shop.app.get(OrdersService).markPaid(orderId, `PAY-${orderId}`, null, { source: 'test' });
+    await set('auto');
+    const { rows } = await pglite.query<{ status: string }>(
+      'select status from public.orders where id = $1',
+      [orderId],
+    );
+    expect(rows[0].status).toBe('preorder_reserved');
+    return orderId;
+  };
+
+  it('waits for paid pre-orders: nothing is made in Square until they have shipped', async () => {
+    await pglite.query("delete from public.catalog_products where square_item_id = 'SQ_NEW'"); // an earlier test's move
+    const id = await createLocal('Pre-order mover', { stockCount: 4 });
+    const orderId = await paidPreorder(id);
+    const spies = squareSpies();
+    const net = fakes({ name: 'Pre-order mover' });
+    try {
+      const refused = await http
+        .post(`/admin/products/${id}/transfer-to-square`)
+        .set(as(owner))
+        .expect(409);
+      expect(refused.body).toMatchObject({
+        code: 'PREORDERS_TO_SHIP',
+        error: `This product has a paid pre-order still to ship (order #${orderId}), and its units are kept for it here. Ship or refund it first, then move the product.`,
+      });
+      expect(spies.create).not.toHaveBeenCalled();
+      await expectUntouched(id, net);
+      expect(await sellable(id)).toBe(true);
+      expect(await stockOf(id)).toBe(4);
+
+      await http
+        .post(`/admin/orders/${orderId}/ship`)
+        .set(as(staff))
+        .send({ carrier: 'Canada Post', trackingNumber: 'T1' })
+        .expect(200);
+      await http.post(`/admin/products/${id}/transfer-to-square`).set(as(owner)).expect(200);
+      expect(spies.stock).toHaveBeenLastCalledWith('SQ_NEW_V', 3); // the unit sent is not given to Square
+    } finally {
+      net.restore();
+      Object.values(spies).forEach((s) => s.mockRestore());
+    }
+  });
+
+  it('a pre-order found paid at the last step undoes the move', async () => {
+    await pglite.query("delete from public.catalog_products where square_item_id = 'SQ_NEW'");
+    const id = await createLocal('Late pre-order mover');
+    const orderId = await paidPreorder(id);
+    const setStatus = (status: string) =>
+      pglite.query('update public.orders set status = $2 where id = $1', [orderId, status]);
+    await setStatus('cancelled');
+    const spies = squareSpies();
+    const net = fakes({ name: 'Late pre-order mover' });
+    spies.photos.mockImplementation(async (_id, _name, buffers) => {
+      await setStatus('preorder_reserved');
+      return buffers.length;
+    });
+    try {
+      const failed = await http
+        .post(`/admin/products/${id}/transfer-to-square`)
+        .set(as(owner))
+        .expect(409);
+      expect(failed.body.code).toBe('PREORDERS_TO_SHIP');
+      expect(failed.body.error).toMatch(/The move was undone/);
+      expect(spies.remove).toHaveBeenCalledWith('SQ_NEW');
       await expectUntouched(id, net);
       expect(await sellable(id)).toBe(true);
     } finally {
