@@ -4,6 +4,7 @@ import { email, positiveInteger, stringValue } from '../../../common/validation/
 import type { QuoteInput } from '../../orders/quote.service.js';
 import { normalizePostal } from '../../shipping/shipping-math.js';
 import { deliveryMethod, type DeliveryMethod } from '../../orders/delivery.js';
+import { itemHoldTokens } from '../../orders/item-holds.js';
 import { holdToken } from '../../orders/own-hold.js';
 
 export const MAX_CART_LINES = 40;
@@ -160,6 +161,13 @@ export class QuoteRequestDto implements QuoteInput {
    */
   @Rule(holdToken)
   holdToken: string | null = null;
+
+  /**
+   * The tokens from the links of items kept for this shopper (optional, at most 10; orders/item-holds.ts). Anything else is ignored,
+   * and so is all of it while the server's ITEM_HOLDS is off.
+   */
+  @Rule(itemHoldTokens)
+  itemHolds: string[] = [];
 
   /**
    * An order whose payment the buyer never heard back about (optional). The answer then carries `aboutOrder`: how that payment stands

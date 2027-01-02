@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { AppError } from '../../common/errors.js';
-import { holdPaypalUnits, orderHoldMinutes } from '../../config/orders.config.js';
+import { holdPaypalUnits, itemHoldsOn, orderHoldMinutes } from '../../config/orders.config.js';
 import { Db, type Queryable } from '../../database/db.service.js';
 import { StoreService } from '../store/store.service.js';
 import { applyDiscount, discountLabel, normalizeCode } from '../discounts/discount-math.js';
@@ -19,6 +19,13 @@ import {
   holdTokenHash,
   type HoldOwner,
 } from './own-hold.js';
+import {
+  HOLD_OPEN,
+  chargingWithHold,
+  checkoutsWithHold,
+  unitsKept,
+  type HoldClaim,
+} from './item-holds.js';
 import { HELD_FOR_CANCELLED } from './held-payment.js';
 import { OUTSIDE_SQUARE } from './outside-square.js';
 import { RESERVED_PREORDER } from './reserved-preorder.js';
@@ -51,6 +58,8 @@ export interface QuoteInput {
   address?: string | null;
   /** `pickup`: collected in Calgary (free, Alberta tax, no courier); `ship` when left out. See delivery.ts. */
   delivery?: DeliveryMethod;
+  /** The tokens of items kept for this shopper (item-holds.ts): those units are not counted against them. */
+  itemHolds?: string[] | null;
 }
 export interface QuoteLine {
   variationId: string;
@@ -315,7 +324,8 @@ export class QuoteService {
    *    (AdminOrdersService.ship), so once the item is sold from stock they are kept for those buyers, and
    *  - with HOLD_PAYPAL_UNITS on, units of Square-sourced items that were not paid through Square (OUTSIDE_SQUARE): its count never
    *    takes those off, so they stay spoken for after a later sync, until the order is shipped;
-   *    in-stock units bought beside a pre-order too.
+   *    in-stock units bought beside a pre-order too, and
+   *  - with ITEM_HOLDS on, units kept for a shopper who asked for the item (item-holds.ts), except `claim`'s own.
    * `excludeOrderId` lets an order be re-checked against everyone else's holds.
    */
   async held(
@@ -324,6 +334,8 @@ export class QuoteService {
     excludeOrderId?: number,
     /** The buyer's own releasable checkouts (ownReleasable), left out the way the next checkout will cancel them. */
     alsoExclude: number[] = [],
+    /** The kept items the asker proves are theirs. Those linked to the orders left out above are always theirs too. */
+    claim: Pick<HoldClaim, 'tokens' | 'holdIds'> = {},
   ): Promise<Map<string, number>> {
     if (!variationIds.length) return new Map();
     const rows = await this.db.many<{ variation_id: string; held: number }>(
@@ -347,7 +359,11 @@ export class QuoteService {
       [variationIds, excludeOrderId ?? null, orderHoldMinutes(), alsoExclude, holdPaypalUnits()],
       tx,
     );
-    return new Map(rows.map((r) => [r.variation_id, Number(r.held)]));
+    const held = new Map(rows.map((r) => [r.variation_id, Number(r.held)]));
+    const orderIds = [...alsoExclude, ...(excludeOrderId ? [excludeOrderId] : [])];
+    for (const [id, kept] of await unitsKept(this.db, variationIds, { ...claim, orderIds }, tx))
+      held.set(id, (held.get(id) ?? 0) + kept);
+    return held;
   }
 
   /**
@@ -466,6 +482,37 @@ export class QuoteService {
   }
 
   /**
+   * The items kept for whoever holds these tokens: until when, and whether one can still be bought (a unit sold at a booth meanwhile is
+   * gone for them too). A token that is wrong, used or past its time gives nothing.
+   */
+  async keptFor(tokens: string[]) {
+    if (!itemHoldsOn() || !tokens.length) return [];
+    const rows = await this.db.many<{
+      product_id: string;
+      variation_id: string;
+      expires_at: string;
+      quantity: number | null;
+    }>(
+      `select v.square_item_id as product_id, h.square_variation_id as variation_id, h.expires_at, i.quantity
+         from public.item_holds h
+         join public.catalog_variations v on v.square_variation_id = h.square_variation_id
+         left join public.inventory_snapshots i on i.square_variation_id = h.square_variation_id
+        where h.token_hash = any($1::text[]) and ${HOLD_OPEN}
+        order by h.created_at, h.id`,
+      [tokens.map(holdTokenHash)],
+    );
+    const ids = rows.map((r) => r.variation_id);
+    const own = await checkoutsWithHold(this.db, tokens, ids);
+    const held = await this.held(ids, undefined, undefined, own, { tokens });
+    return rows.map((r) => ({
+      productId: r.product_id,
+      variationId: r.variation_id,
+      until: r.expires_at,
+      available: r.quantity === null || Number(r.quantity) > (held.get(r.variation_id) ?? 0),
+    }));
+  }
+
+  /**
    * Fetches the courier rates for this cart now, outside any transaction, so that pricing the order inside one (with the stock locked)
    * reuses them instead of waiting on the courier. Best effort: a failure here just means the flat prices.
    */
@@ -550,7 +597,14 @@ export class QuoteService {
     const own = options.releasing
       ? options.releasing
       : options.owner
-        ? await this.ownReleasable(options.owner, { variationIds: ids, code: typedCode }, tx)
+        ? [
+            ...(await this.ownReleasable(
+              options.owner,
+              { variationIds: ids, code: typedCode },
+              tx,
+            )),
+            ...(await checkoutsWithHold(this.db, input.itemHolds, ids, tx)),
+          ]
         : [];
     // The asker's own checkout whose charge may still go through (a Square 5xx, 409 or 429): its unit and its claimed use of the code
     // are theirs, so they are not told it sold or was used up, but that it is still being checked (`paymentChecking`). Nothing is
@@ -558,7 +612,16 @@ export class QuoteService {
     // provider gives a definite answer or staff cancel the order (unsure-charge.ts).
     const charging =
       options.owner && !options.releasing
-        ? await this.ownCharging(options.owner, { variationIds: ids, code: typedCode }, tx)
+        ? [
+            ...new Set([
+              ...(await this.ownCharging(
+                options.owner,
+                { variationIds: ids, code: typedCode },
+                tx,
+              )),
+              ...(await chargingWithHold(this.db, input.itemHolds, ids, tx)),
+            ]),
+          ]
         : [];
     // How the asker's own unsure payment for these ended, when nothing of theirs is still being checked (ownSettled): a paid order's
     // units and code use are taken by it, so they are named as theirs below, never as sold or used up by someone else.
@@ -566,7 +629,9 @@ export class QuoteService {
       options.owner && !charging.length
         ? await this.ownSettled(options.owner, { variationIds: ids, code: typedCode }, tx)
         : null;
-    const held = await this.held(ids, tx, options.excludeOrderId, [...own, ...charging]);
+    const held = await this.held(ids, tx, options.excludeOrderId, [...own, ...charging], {
+      tokens: input.itemHolds,
+    });
     const [settings, tax] = await Promise.all([
       this.store.settings(tx),
       this.db.one<{ rate: number }>(

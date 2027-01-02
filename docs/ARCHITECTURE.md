@@ -280,6 +280,15 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   - **Limit:** a part refund does not say which units it was for, so the order keeps holding all of them until it ships, is
     refunded in full or runs out of time. A unit held for nothing is better than one sold twice.
   - The same orders are the ones the oversell alerts suspect, whether the setting is on or off.
+- **A found item can be kept for the shopper who asked for it.** With `ITEM_HOLDS=on` (off by default), staff answering a request
+  in Admin > Requests may pick one of the people waiting and 1 to 7 days. Their email's link carries a token (only its hash is
+  stored, in `item_holds`), and until the time passes that unit counts as held for every quote and checkout without the token
+  (`orders/item-holds.ts`). Shoppers' pages show the item as sold out with `kept: true` while no other unit is left.
+  - A hold never creates stock: a unit sold at a booth meanwhile is gone for its shopper too, and Admin shows the hold as broken.
+    With several holds and too few units, the first kept is served first.
+  - A checkout made with the token is linked to the hold, which is not counted beside that order. The payment closes it; an order
+    let go unpaid gives the unit back to the hold. Nothing ends a hold on a timer: the queries compare the times.
+  - The email with the link never waits in the email queue. If it is refused, nothing is kept and the request waits again.
 - A background job cancels unpaid orders after the hold ends, except one whose charge is unsure (asked for, with no
   definite answer yet): that one keeps its items and its code use held, with no time limit, until the provider answers
   or staff cancel it (`orders/unsure-charge.ts`). A payment arriving for an expired order is refused (`ORDER_EXPIRED`)

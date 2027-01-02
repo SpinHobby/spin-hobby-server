@@ -14,6 +14,12 @@ export const orderHoldMinutes = () => {
  */
 export const holdPaypalUnits = () => env('HOLD_PAYPAL_UNITS')?.trim().toLowerCase() === 'on';
 
+/**
+ * ITEM_HOLDS=on: when staff answer "Ask us to find one", they can keep one unit for one of the people who asked, for 1 to 7 days
+ * (orders/item-holds.ts). Off by default. Turn it on only with the website's `foundItemHolds` feature, which opens the email's link.
+ */
+export const itemHoldsOn = () => env('ITEM_HOLDS')?.trim().toLowerCase() === 'on';
+
 /** How often (minutes) unpaid orders past their hold are expired. */
 export const orderExpiryIntervalMinutes = () => envNumber('ORDER_EXPIRY_INTERVAL_MINUTES', 10);
 

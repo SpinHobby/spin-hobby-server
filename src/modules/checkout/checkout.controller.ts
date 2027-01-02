@@ -7,6 +7,7 @@ import { QuoteService } from '../orders/quote.service.js';
 import { PaymentsService } from '../payments/payments.service.js';
 import { CheckoutConfigService } from './checkout-config.service.js';
 import { CheckoutIntentDto } from './dto/checkout-intent.dto.js';
+import { KeptItemsDto } from './dto/kept-items.dto.js';
 import { PayPalCaptureDto } from './dto/paypal-capture.dto.js';
 import { QuoteRequestDto } from './dto/quote-request.dto.js';
 import { SquarePaymentDto } from './dto/square-payment.dto.js';
@@ -48,6 +49,17 @@ export class CheckoutController {
   }
 
   /**
+   * The items kept for whoever has these links' tokens (orders/item-holds.ts): until when, and whether one can still be bought. A POST,
+   * so the tokens stay out of addresses and logs. Always empty while the server's ITEM_HOLDS is off.
+   */
+  @RateLimit({ limit: 60, windowMs: 60_000 })
+  @Post('cart/kept')
+  @HttpCode(200)
+  async kept(@Body() dto: KeptItemsDto) {
+    return { success: true, items: await this.quotes.keptFor(dto.tokens) };
+  }
+
+  /**
    * Creates the order and holds its stock. Answers 409 `CART_CHANGED` with a fresh quote when prices or
    * stock moved since the shopper last saw them.
    */
@@ -60,7 +72,7 @@ export class CheckoutController {
     @Ip() address: string,
   ) {
     const started = await this.payments.start(
-      { ...dto.quote, address },
+      { ...dto.quote, address, itemHolds: dto.itemHolds },
       {
         email: dto.email,
         billing: dto.billing,

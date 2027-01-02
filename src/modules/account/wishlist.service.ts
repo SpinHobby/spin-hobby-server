@@ -3,6 +3,7 @@ import { AppError } from '../../common/errors.js';
 import type { StorefrontProductRow } from '../../database/rows.js';
 import { Db } from '../../database/db.service.js';
 import { publicProduct } from '../catalog/product.mapper.js';
+import { withoutKept } from '../orders/item-holds.js';
 
 /** A wishlist row: a storefront product plus when it was saved. */
 type WishlistRow = StorefrontProductRow & { addedAt: string };
@@ -20,7 +21,10 @@ export class WishlistService {
         where w.user_id = $1 order by w.created_at desc`,
       [userId],
     );
-    return rows.map((r) => ({ ...publicProduct(r), addedAt: r.addedAt }));
+    return withoutKept(
+      this.db,
+      rows.map((r) => ({ ...publicProduct(r), addedAt: r.addedAt })),
+    );
   }
 
   async add(userId: string, squareItemId: string) {
