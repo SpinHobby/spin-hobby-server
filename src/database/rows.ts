@@ -321,7 +321,11 @@ export interface HeroSlideRow {
 export interface StoreEventRow {
   id: string;
   name: string;
+  /** The building it is held in ("Genesis Centre"). */
+  venue: string | null;
   city: string | null;
+  /** The event's own website (https). */
+  link: string | null;
   start_date: string | null;
   end_date: string | null;
   booth_info: string | null;

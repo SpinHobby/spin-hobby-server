@@ -1,7 +1,9 @@
-import { Body, Controller, Get, Param, Put } from '@nestjs/common';
+import { Body, Controller, Get, Param, Put, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import { CspReportsService } from '../analytics/csp-reports.service.js';
 import { Access } from '../auth/access.js';
 import { AiBudgetDto } from './dto/ai-budget.dto.js';
+import { CspSummaryQuery } from './dto/csp-summary.dto.js';
 import { OpsService } from './ops.service.js';
 
 /** Owner-only operations: AI spend limits and database size. */
@@ -28,5 +30,19 @@ export class OpsController {
   @Get('database')
   async database() {
     return { success: true, ...(await this.ops.databaseSize()) };
+  }
+}
+
+/** Owner-only numbers for the admin: what the website's security policy reported. */
+@ApiTags('Ops')
+@Controller('admin/ops')
+@Access('owner')
+export class AdminOpsController {
+  constructor(private readonly csp: CspReportsService) {}
+
+  /** What the Content-Security-Policy would block over the last `days`, and whether that was a clean run (Admin > Settings). */
+  @Get('csp')
+  async cspSummary(@Query() query: CspSummaryQuery) {
+    return { success: true, ...(await this.csp.summary(query.days)) };
   }
 }

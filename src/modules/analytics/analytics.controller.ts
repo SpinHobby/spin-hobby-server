@@ -5,13 +5,14 @@ import { RateLimit, RateLimiter, SkipRateLimit } from '../../common/guards/rate-
 import { Access } from '../auth/access.js';
 import { AnalyticsService } from './analytics.service.js';
 import { parseCspReport } from './csp-report.js';
+import { CspReportsService } from './csp-reports.service.js';
 import { SourceReportQuery } from './dto/source-report.dto.js';
 import { TestReportQuery } from './dto/test-report.dto.js';
 import { parseEvents } from './events.js';
 import { parseTests } from './experiments.js';
 import { parseSource } from './source.js';
 
-/** Content-Security-Policy reports logged per address (see cspReport). */
+/** Content-Security-Policy reports logged and counted per address (see cspReport). */
 const cspReportLimiter = new RateLimiter();
 
 const text = (v: unknown, max: number) =>
@@ -21,7 +22,10 @@ const text = (v: unknown, max: number) =>
 @ApiTags('Analytics')
 @Controller()
 export class AnalyticsController {
-  constructor(private readonly analytics: AnalyticsService) {}
+  constructor(
+    private readonly analytics: AnalyticsService,
+    private readonly csp: CspReportsService,
+  ) {}
 
   /**
    * A batch of shopping steps from one page: `{ events: [{ name: "product_view", productId }], source?, tests? }` (at most 20; names
@@ -75,8 +79,7 @@ export class AnalyticsController {
   cspReport(@Body() body: unknown, @Ip() ip: string) {
     const violations = parseCspReport(body);
     if (!violations) throw new AppError('Send a CSP violation report.');
-    if (cspReportLimiter.hit(ip ?? 'unknown', 30, 60_000).allowed)
-      this.analytics.cspViolations(violations);
+    if (cspReportLimiter.hit(ip ?? 'unknown', 30, 60_000).allowed) this.csp.record(violations);
   }
 
   /** Visits, product views, add-to-carts, checkouts, paid orders and home page clicks over the last `days` (default 30), for the dashboard. */

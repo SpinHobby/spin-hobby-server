@@ -4,8 +4,8 @@ import { AppError } from '../../common/errors.js';
 import { reportError } from '../../integrations/sentry/sentry.js';
 import { Db } from '../../database/db.service.js';
 import { REFUNDED_CENTS_SQL } from '../admin/orders/order-refunds.service.js';
-import type { CspViolation } from './csp-report.js';
 import { TEST_VERSIONS, TRAFFIC_TESTS, type TestGroup } from './experiments.js';
+import { SALE_STATUSES } from './sale-statuses.js';
 import { UNKNOWN_SOURCE, type VisitSource } from './source.js';
 
 export const EVENTS = ['visit', 'product_view', 'add_to_cart', 'checkout_view'] as const;
@@ -51,7 +51,6 @@ const PER_PRODUCT = new Set<AnalyticsEvent>([
   'reach_add',
   'sold_similar_click',
 ]);
-const SALE_STATUSES = ['paid', 'preorder_reserved', 'fulfilled', 'shipped', 'refunded'];
 
 interface SourceKey {
   source: string;
@@ -99,7 +98,6 @@ export interface ClientErrorReport {
 @Injectable()
 export class AnalyticsService {
   private readonly logger = new Logger('ClientError');
-  private readonly cspLogger = new Logger('CSP');
 
   constructor(private readonly db: Db) {}
 
@@ -285,17 +283,6 @@ export class AnalyticsService {
       `${report.message}${report.page ? ` (on ${report.page})` : ''}${report.release ? ` [${report.release}]` : ''}`,
     );
     reportError(error);
-  }
-
-  /**
-   * Content-Security-Policy violations the website's visitors' browsers reported, one log line each ("CSP" in the server's logs),
-   * so the owner can see what the policy would block before it is enforced. Not sent to Sentry: a stray report is not an error.
-   */
-  cspViolations(violations: CspViolation[]) {
-    for (const v of violations)
-      this.cspLogger.warn(
-        `${v.reportOnly ? 'would block' : 'blocked'} ${v.directive} ${v.blocked} on ${v.page}${v.source ? ` (from ${v.source})` : ''}`,
-      );
   }
 
   /**

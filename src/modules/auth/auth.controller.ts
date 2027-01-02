@@ -36,8 +36,8 @@ export class AuthController {
   @RateLimit({ limit: 10, windowMs: 60_000 })
   @Post('login')
   @HttpCode(200)
-  login(@Body() dto: LoginDto) {
-    return this.signIn.login(dto.email, dto.password);
+  login(@Body() dto: LoginDto, @Ip() ip: string) {
+    return this.signIn.login(dto.email, dto.password, ip);
   }
 
   /** Staging only: remembers this browser (signed in as the staging admin) for one-click sign-in. */
@@ -94,16 +94,26 @@ export class AuthController {
   @Post('password')
   @Access('user')
   @HttpCode(200)
-  password(@Body() dto: ChangePasswordDto, @Headers('authorization') authorization = '') {
-    return this.signIn.changePassword(authorization.replace(/^Bearer\s+/i, ''), dto.password);
+  password(
+    @Body() dto: ChangePasswordDto,
+    @CurrentUser() user: AppUser,
+    @Ip() ip: string,
+    @Headers('authorization') authorization = '',
+  ) {
+    return this.signIn.changePassword(
+      authorization.replace(/^Bearer\s+/i, ''),
+      dto.password,
+      user.email,
+      ip,
+    );
   }
 
   /** Trades a refresh token for a fresh session. */
   @RateLimit({ limit: 30, windowMs: 60_000 })
   @Post('refresh')
   @HttpCode(200)
-  refresh(@Body() dto: RefreshDto) {
-    return this.signIn.refresh(dto.refreshToken);
+  refresh(@Body() dto: RefreshDto, @Ip() ip: string) {
+    return this.signIn.refresh(dto.refreshToken, ip);
   }
 
   /** Where to send the browser for Google/Discord sign-in; Supabase redirects back with tokens in the URL hash. */

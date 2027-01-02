@@ -11,6 +11,9 @@ export class JsonErrorFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
     const res = host.switchToHttp().getResponse<Response>();
     if (exception instanceof AppError) {
+      const wait = exception.extra?.retryAfterSeconds;
+      if (exception.status === 429 && typeof wait === 'number')
+        res.setHeader('Retry-After', String(wait));
       res.status(exception.status).json({
         success: false,
         error: exception.message,
