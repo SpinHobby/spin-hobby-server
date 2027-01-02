@@ -247,9 +247,9 @@ export class ProductTransferService {
    * Square gives the product a new id; the old id stays on past orders. If it stops half way, running it again
    * continues where it stopped (it never creates a second copy in Square).
    *
-   * Nobody can check out with the product while it moves (takeOffSale), and it is not moved while someone already is or a paid pre-order
-   * waits for its units: the count Square gets must still be the shop's own count, all of it free to sell, when the old row is retired. Whenever the move ends without that, the product is
-   * back on sale here.
+   * Nobody can check out with the product while it moves (takeOffSale), and it is not moved while someone already is or a paid
+   * pre-order waits for its units: the count Square gets must still be the shop's own count, all of it free to sell, when the old row
+   * is retired. Whenever the move ends without that, the product is back on sale here.
    */
   async transferToSquare(adminId: string, itemId: string) {
     if (!squareAccessToken() || !squareLocationId())
