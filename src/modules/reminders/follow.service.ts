@@ -30,6 +30,8 @@ export const ALL_PREORDERS = 'every new pre-order';
 @Injectable()
 export class FollowService {
   private readonly logger = new Logger(FollowService.name);
+  /** Weekly digest followers whose last try met a 5xx: they go last in the next round. Kept in memory, a restart only forgets the order. */
+  private metOutage = new Set<string>();
 
   constructor(
     private readonly db: Db,
@@ -155,7 +157,8 @@ export class FollowService {
    * The weekly digest: each "every new pre-order" follower whose last digest (or sign-up) is a week old gets the pre-orders announced
    * since then that are still open, in one email, longest waiting first. Nothing new: nothing sent, and they're checked again next
    * time. Never queues: when Resend's limit for news is near, or Resend says wait or is down (two 5xx in a row: a single one may be
-   * that email's own, and must not hold up everyone behind it), the round stops and everyone left is picked up in a later one.
+   * that email's own, and must not hold up everyone behind it), the round stops and everyone left is picked up in a later one, those
+   * that met a 5xx after the others.
    * Returns how many emails went out.
    */
   async digestDue(now = new Date()) {
@@ -175,10 +178,13 @@ export class FollowService {
         order by coalesce(last_sent_at, created_at), id`,
       [weekAgo],
     );
+    this.metOutage = new Set(due.map((f) => f.id).filter((id) => this.metOutage.has(id)));
+    const last = new Set(this.metOutage);
+    const queue = [...due.filter((f) => !last.has(f.id)), ...due.filter((f) => last.has(f.id))];
     let sent = 0;
     let tried = 0;
     let down = 0;
-    for (const f of due) {
+    for (const f of queue) {
       if (tried >= DIGESTS_A_ROUND) break;
       const products = await this.db.many<StorefrontProductRow>(
         `select p.* from public.storefront_products p
@@ -221,6 +227,8 @@ export class FollowService {
         )
         .catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
       down = result === 'down' ? down + 1 : 0;
+      if (result === 'down') this.metOutage.add(f.id);
+      else this.metOutage.delete(f.id);
       if (result === 'sent') {
         sent++;
         continue;

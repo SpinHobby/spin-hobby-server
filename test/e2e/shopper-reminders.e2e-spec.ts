@@ -602,14 +602,15 @@ describe('weekly digest of every new pre-order', () => {
         down = false;
         expect((await scheduler.run()).digests).toBe(3);
         expect((await scheduler.run()).digests).toBe(0);
+        // those that met the outage go after the others
         expect(digests(mail).slice(2)).toEqual([
+          'third@example.com',
           'first@example.com',
           'second@example.com',
-          'third@example.com',
         ]);
         // the second try is the same email to Resend, in case the first was taken after all
         expect(keys[0]).toBeTruthy();
-        expect(keys.slice(2, 4)).toEqual(keys.slice(0, 2));
+        expect(keys.slice(3)).toEqual(keys.slice(0, 2));
         expect(new Set(keys).size).toBe(3);
       } finally {
         mail.restore();
@@ -629,6 +630,23 @@ describe('weekly digest of every new pre-order', () => {
         expect(await lastSent()).toEqual([false, true, true]);
         expect((await scheduler.run()).digests).toBe(0);
         expect(digests(mail).at(-1)).toBe('stuck@example.com');
+      } finally {
+        mail.restore();
+      }
+    });
+
+    it('reaches everyone behind two followers whose emails are always answered with a 5xx', async () => {
+      await due('stuck1@example.com', 'stuck2@example.com', 'next@example.com', 'last@example.com');
+      const mail = mockFetch({
+        'api.resend.com': (init) =>
+          String(init?.body).includes('stuck')
+            ? new Response('{}', { status: 500 })
+            : { id: 'mail' },
+      });
+      try {
+        expect((await scheduler.run()).digests).toBe(0); // it looks like an outage
+        expect((await scheduler.run()).digests).toBe(2);
+        expect(await lastSent()).toEqual([false, false, true, true]);
       } finally {
         mail.restore();
       }
