@@ -219,8 +219,9 @@ To try it on your computer: `EMAIL_BROADCASTS=on SHOP_MAILING_ADDRESS="1 Example
 
 Someone who follows "every new pre-order" gets one email a week with what was announced since their last one
 (`FollowService.digestDue`). It is news, so it stops at 80% of Resend's limit. It never queues: at the limit, or when Resend answers
-"wait" (429) or is down (5xx), the round stops and everyone left is picked up in a later round, longest waiting first, at most 50 a
-round. The week is taken before sending and given back when the round stops that way. When Resend refuses the email or gives no answer,
+"wait" (429) or is down (a 5xx twice in a row), the round stops and everyone left is picked up in a later round, longest waiting
+first, at most 50 a round. The week is taken before sending and given back after such an answer; after a single 5xx the round goes on
+with the next follower. When Resend refuses the email or gives no answer,
 a warning is logged and that digest is not tried again.
 
 ## New arrivals of a series, maker or character

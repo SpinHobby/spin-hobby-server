@@ -154,8 +154,9 @@ export class FollowService {
   /**
    * The weekly digest: each "every new pre-order" follower whose last digest (or sign-up) is a week old gets the pre-orders announced
    * since then that are still open, in one email, longest waiting first. Nothing new: nothing sent, and they're checked again next
-   * time. Never queues: when Resend's limit for news is near, or Resend says wait or is down (5xx), the round stops and everyone left
-   * is picked up in a later one. Returns how many emails went out.
+   * time. Never queues: when Resend's limit for news is near, or Resend says wait or is down (two 5xx in a row: a single one may be
+   * that email's own, and must not hold up everyone behind it), the round stops and everyone left is picked up in a later one.
+   * Returns how many emails went out.
    */
   async digestDue(now = new Date()) {
     if (!this.email.configured) return 0;
@@ -176,6 +177,7 @@ export class FollowService {
     );
     let sent = 0;
     let tried = 0;
+    let down = 0;
     for (const f of due) {
       if (tried >= DIGESTS_A_ROUND) break;
       const products = await this.db.many<StorefrontProductRow>(
@@ -218,17 +220,19 @@ export class FollowService {
           },
         )
         .catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+      down = result === 'down' ? down + 1 : 0;
       if (result === 'sent') {
         sent++;
         continue;
       }
-      if (result === 'no-room') {
+      if (result === 'no-room' || result === 'down') {
         // not sent and not kept: give the week back, so a later round sends it
         await this.db.exec('update public.follows set last_sent_at = $2 where id = $1', [
           f.id,
           f.last_sent_at,
         ]);
-        break;
+        if (result === 'no-room' || down >= 2) break;
+        continue;
       }
       // it may still have left, so it is not tried again
       this.logger.warn(
