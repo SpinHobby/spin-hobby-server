@@ -13,6 +13,13 @@ export class AppError extends Error {
   }
 }
 
+/** The password does not belong to the email. The only sign-in failure that counts as a guess (auth/password-tries.ts). */
+export class WrongPasswordError extends AppError {
+  constructor() {
+    super('Wrong email or password.', 401);
+  }
+}
+
 /** Readable text for a caught value of unknown type (for log messages). */
 export function errorText(error: unknown): string {
   if (error instanceof Error) return error.message;

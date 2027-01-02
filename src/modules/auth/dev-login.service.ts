@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { SignJWT } from 'jose';
-import { AppError } from '../../common/errors.js';
+import { AppError, WrongPasswordError } from '../../common/errors.js';
 import { Db } from '../../database/db.service.js';
 import type { SignupDto } from './dto/signup.dto.js';
 import { SessionService, type Session } from './session.service.js';
@@ -74,7 +74,7 @@ export class DevLogin {
         .map((e) => e.split(':')[0])
         .includes(email);
     if (!profile || password !== (own ?? this.password()) || !allowed) {
-      throw new AppError('Wrong email or password.', 401);
+      throw new WrongPasswordError();
     }
     const expiresAt = Math.floor(Date.now() / 1000) + 3600;
     const jwt = new SignJWT({ email, role: 'authenticated' })
