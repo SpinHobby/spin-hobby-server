@@ -33,12 +33,21 @@ export class OpsController {
   }
 }
 
-/** Owner-only numbers for the admin: what the website's security policy reported. */
+/** Owner-only, for Admin > Settings: what the website's security policy reported, and the checklist of server settings. */
 @ApiTags('Ops')
 @Controller('admin/ops')
 @Access('owner')
 export class AdminOpsController {
-  constructor(private readonly csp: CspReportsService) {}
+  constructor(
+    private readonly csp: CspReportsService,
+    private readonly ops: OpsService,
+  ) {}
+
+  /** Which server settings are set, what each missing one costs and where to set it. Never a value (setup-checklist.ts). */
+  @Get('setup')
+  async setup() {
+    return { success: true, ...(await this.ops.setup()) };
+  }
 
   /** What the Content-Security-Policy would block over the last `days`, and whether that was a clean run (Admin > Settings). */
   @Get('csp')

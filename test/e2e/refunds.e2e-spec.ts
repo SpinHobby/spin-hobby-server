@@ -565,6 +565,85 @@ describe('items of a product that was moved to Square since the order', () => {
     }
   });
 
+  describe('bought on pre-order and shipped', () => {
+    /** A hand-entered product sold on pre-order, one paid order for it, and then `arrived` units in our own count. */
+    const preordered = async (arrived: number) => {
+      const figure = await handEntered(0);
+      const set = (availability: string) =>
+        http
+          .patch(`/admin/products/${figure.id}`)
+          .set('Authorization', staff.auth)
+          .send({ availability, order_by_date: future(10).slice(0, 10) })
+          .expect(200);
+      await set('preorder');
+      const o = await buy([figure.variation], 'paypal');
+      expect(o.status).toBe('preorder_reserved');
+      await set('auto');
+      await setStock(figure.variation, arrived);
+      return { figure, id: o.id as number };
+    };
+    const ship = async (id: number) => {
+      const fake = providers();
+      try {
+        await http
+          .post(`/admin/orders/${id}/ship`)
+          .set('Authorization', staff.auth)
+          .send({ trackingNumber: 'T-9', carrier: 'Canada Post' })
+          .expect(200);
+      } finally {
+        fake.restore();
+      }
+    };
+    /** Refunds the order with "put back on sale" ticked; returns what Square was asked to add. */
+    const refundAndRestock = async (id: number) => {
+      const fake = providers();
+      try {
+        expect((await refund(id, { restock: true }).expect(200)).body.restocked).toBe(true);
+        return adjustments(fake);
+      } finally {
+        fake.restore();
+      }
+    };
+
+    it('go back into our own count, as many as shipping took off it', async () => {
+      const { figure, id } = await preordered(3);
+      await ship(id);
+      expect(await stock(figure.variation)).toBe(2);
+      expect(await refundAndRestock(id)).toEqual([]);
+      expect(await stock(figure.variation)).toBe(3);
+
+      const none = await preordered(0); // the count was never raised: shipping took nothing off it
+      await ship(none.id);
+      await refundAndRestock(none.id);
+      expect(await stock(none.figure.variation)).toBe(0);
+    });
+
+    it('add nothing when the order never took any off: not shipped, or shipped before that was recorded', async () => {
+      const unsent = await preordered(3);
+      await refundAndRestock(unsent.id);
+      expect(await stock(unsent.figure.variation)).toBe(3);
+
+      const old = await preordered(3);
+      await ship(old.id);
+      await setStock(old.figure.variation, 3);
+      await pglite.query(
+        "update public.order_events set data = data - 'own_preorders' where order_id = $1 and event_type = 'shipped'",
+        [old.id],
+      );
+      await refundAndRestock(old.id);
+      expect(await stock(old.figure.variation)).toBe(3);
+    });
+
+    it('go to Square when the product was moved there after they shipped', async () => {
+      const { figure, id } = await preordered(3);
+      await ship(id);
+      await moveToSquare(figure);
+      expect(await refundAndRestock(id)).toEqual([
+        expect.objectContaining({ variation: figure.moved, quantity: '1' }),
+      ]);
+    });
+  });
+
   it('are never said to be back when nobody knows where the product went', async () => {
     await setStock(SQR, 1);
     const figure = await handEntered(1);

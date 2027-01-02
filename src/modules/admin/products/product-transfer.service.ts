@@ -6,6 +6,7 @@ import { SquareCatalogClient } from '../../../integrations/square/square-catalog
 import { squareAccessToken, squareLocationId } from '../../../config/square.config.js';
 import { PhotoCleanupService } from '../../catalog/photo-cleanup.service.js';
 import { lockStock } from '../../orders/lock-stock.js';
+import { RESERVED_PREORDER } from '../../orders/reserved-preorder.js';
 import { SquareSyncService } from '../../square-sync/square-sync.service.js';
 import { StoreService } from '../../store/store.service.js';
 import { AdminLog } from '../admin-log.service.js';
@@ -37,6 +38,23 @@ const openCheckout = () =>
     409,
     'OPEN_CHECKOUT',
   );
+
+/** Paid pre-orders still wait for their units, which are kept back from the shop's own count: Square's would sell them to others. */
+const preordersToShip = (orderIds: number[]) => {
+  const more = orderIds.length - 5;
+  const numbers =
+    orderIds
+      .slice(0, 5)
+      .map((id) => `#${id}`)
+      .join(', ') + (more > 0 ? ` and ${more} more` : '');
+  return new AppError(
+    orderIds.length === 1
+      ? `This product has a paid pre-order still to ship (order ${numbers}), and its units are kept for it here. Ship or refund it first, then move the product.`
+      : `This product has ${orderIds.length} paid pre-orders still to ship (orders ${numbers}), and their units are kept for them here. Ship or refund them first, then move the product.`,
+    409,
+    'PREORDERS_TO_SHIP',
+  );
+};
 
 /** Square's own message, shown to the admin instead of a generic server error. */
 function fromSquare(error: unknown): never {
@@ -229,9 +247,9 @@ export class ProductTransferService {
    * Square gives the product a new id; the old id stays on past orders. If it stops half way, running it again
    * continues where it stopped (it never creates a second copy in Square).
    *
-   * Nobody can check out with the product while it moves (takeOffSale), and it is not moved while someone already is: the count
-   * Square gets must still be the shop's own count when the old row is retired. Whenever the move ends without that, the product is
-   * back on sale here.
+   * Nobody can check out with the product while it moves (takeOffSale), and it is not moved while someone already is or a paid
+   * pre-order waits for its units: the count Square gets must still be the shop's own count, all of it free to sell, when the old row
+   * is retired. Whenever the move ends without that, the product is back on sale here.
    */
   async transferToSquare(adminId: string, itemId: string) {
     if (!squareAccessToken() || !squareLocationId())
@@ -341,16 +359,29 @@ export class ProductTransferService {
     return ids;
   }
 
-  /** Whether an unpaid order for any of these is open: inside its hold, or with a payment that may still arrive. */
-  private async hasOpenCheckout(variationIds: string[], tx: Queryable): Promise<boolean> {
-    return !!(await this.db.one(
+  /**
+   * Why a product with these variations can't be handed over to Square now, or null when it can: an unpaid order for one is open (inside
+   * its hold, or with a payment that may still arrive), or a paid pre-order of one has not shipped. Read under lockVariations.
+   */
+  private async notYet(variationIds: string[], tx: Queryable): Promise<AppError | null> {
+    const open = await this.db.one(
       `select 1 from public.orders o
          join public.order_items it on it.order_id = o.id
         where o.status = 'pending' and it.square_variation_id = any($1::text[])
         limit 1`,
       [variationIds],
       tx,
-    ));
+    );
+    if (open) return openCheckout();
+    const preorders = await this.db.many<{ id: number }>(
+      `select distinct o.id from public.orders o
+         join public.order_items oi on oi.order_id = o.id
+        where ${RESERVED_PREORDER} and oi.square_variation_id = any($1::text[])
+        order by o.id`,
+      [variationIds],
+      tx,
+    );
+    return preorders.length ? preordersToShip(preorders.map((o) => o.id)) : null;
   }
 
   /** The product's own stock count, which a payment or refund can't change until `tx` ends. */
@@ -365,21 +396,21 @@ export class ProductTransferService {
 
   /**
    * Before anything happens in Square: the product can't be bought from here on, and its stock is read as it is then. Refused while
-   * someone is checking out with it; it then stays on sale, or comes back on sale if a restart cut an earlier move short.
+   * an order still counts on it here (notYet); it then stays on sale, or comes back on sale if a restart cut an earlier move short.
    */
   private async takeOffSale(product: LocalProduct): Promise<number | null> {
-    const ready = await this.db.transaction(async (tx) => {
+    const { refused, stock } = await this.db.transaction(async (tx) => {
       const ids = await this.lockVariations(product.square_item_id, tx);
-      const open = await this.hasOpenCheckout(ids, tx);
+      const refused = await this.notYet(ids, tx);
       await this.db.exec(
         'update public.catalog_variations set is_sellable = $2 where square_item_id = $1',
-        [product.square_item_id, open],
+        [product.square_item_id, !!refused],
         tx,
       );
-      return open ? null : { stock: await this.lockedStock(product, tx) };
+      return { refused, stock: refused ? null : await this.lockedStock(product, tx) };
     });
-    if (!ready) throw openCheckout();
-    return ready.stock;
+    if (refused) throw refused;
+    return stock;
   }
 
   /** The move did not happen: the product can be bought here again. Never hides why the move failed. */
@@ -538,9 +569,10 @@ export class ProductTransferService {
       throw new AppError('The new Square item has not arrived in our database yet.', 502);
 
     await this.db.transaction(async (tx) => {
-      // Square must take over exactly what the shop has now: nobody is paying for a unit, and none was sold or added since the copy.
-      if (await this.hasOpenCheckout(await this.lockVariations(oldId, tx), tx))
-        throw openCheckout();
+      // Square must take over exactly what the shop has now: nobody is paying for a unit or waiting for one they paid for, and none
+      // was sold or added since the copy.
+      const refused = await this.notYet(await this.lockVariations(oldId, tx), tx);
+      if (refused) throw refused;
       if ((await this.lockedStock(product, tx)) !== product.stock)
         throw new AppError('The stock changed while the product was being moved.', 409);
       // Series, JAN code, featured, shop category, pre-order dates ... The sync may have given the Square item details of its own,

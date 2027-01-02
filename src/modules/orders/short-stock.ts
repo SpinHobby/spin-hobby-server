@@ -61,11 +61,25 @@ const MOVED = (
     where e.order_id = ${order} and e.event_type = 'stock_moved' and i ->> 'variation_id' = ${variation})`;
 
 /**
- * The units of the lines (`it`, grouped by variation) of `order` that it has: what its payment really took off the stock, and what
- * restocks have moved to it or from it since. That is what refunding it frees.
+ * Units of `variation` that shipping `order` took off the shop's own count: a pre-order's, which its payment does not take
+ * (AdminOrdersService.ship notes them in its `shipped` event). Null for any other line, and for an order shipped before this was noted.
+ */
+const TAKEN_AT_SHIPPING = (order: string, variation: string) => `(select (i ->> 'quantity')::int
+     from public.order_events e
+     cross join lateral jsonb_array_elements(e.data -> 'own_preorders') i
+    where e.order_id = ${order} and e.event_type = 'shipped' and i ->> 'variation_id' = ${variation}
+    limit 1)`;
+
+/** This line (`it`) took its units off the shop's own count: when it was paid, or for a pre-order when it shipped. */
+export const TOOK_UNITS = `(not it.is_preorder or ${TAKEN_AT_SHIPPING('it.order_id', 'it.square_variation_id')} is not null)`;
+
+/**
+ * The units of the lines (`it`, grouped by variation) of `order` that it has: what its payment (or, for a pre-order, shipping it)
+ * really took off the stock, and what restocks have moved to it or from it since. That is what refunding it frees.
  */
 export const UNITS_OF = (order: string) =>
-  `(least(sum(it.quantity), ${LEFT_AT_PAYMENT(order, 'it.square_variation_id')})
+  `(least(sum(it.quantity), ${LEFT_AT_PAYMENT(order, 'it.square_variation_id')},
+      ${TAKEN_AT_SHIPPING(order, 'it.square_variation_id')})
     + ${MOVED(order, 'it.square_variation_id')})::int`;
 
 /** The orders that order $1's freed units went to (MOVE_TO_WAITING), with how many each got; none when all went on sale. */
@@ -75,7 +89,10 @@ export const MOVED_FROM = `select (e.data ->> 'to_order')::bigint as "orderId", 
  where e.order_id = $1 and e.event_type = 'stock_moved' and e.data ->> 'to_order' is not null
  group by 1 order by 1`;
 
-/** Of a line's order (`o`) and its product's move to Square (`m`): its payment took the units off our own count, before the move. */
+/**
+ * Of a line's order (`o`) and its product's move to Square (`m`): its payment took the units off our own count, before the move. So did
+ * shipping a pre-order that is noted to have taken its own: that is only noted while the product is still here.
+ */
 export const TAKEN_BEFORE_MOVE = `m.stock_tracked
       and coalesce((o.provider_metadata ->> 'payment_recorded_at')::timestamptz, o.paid_at, o.created_at) < m.moved_at`;
 
@@ -101,7 +118,7 @@ export const MOVE_TO_WAITING = `with freed as (
       from public.order_items it
       join public.orders o on o.id = it.order_id
       left join public.moved_products m on m.old_item_id = it.square_item_id and m.old_variation_id = it.square_variation_id
-     where it.order_id = $1 and not it.is_preorder
+     where it.order_id = $1 and ${TOOK_UNITS}
        and case when m.old_item_id is null
                 then exists (select 1 from public.catalog_products p
                                join public.inventory_snapshots s on s.square_variation_id = it.square_variation_id
