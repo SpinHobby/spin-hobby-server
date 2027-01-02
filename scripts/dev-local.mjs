@@ -230,6 +230,8 @@ const api = spawn(process.execPath, [nestCli, 'start', '--watch'], {
     SALE_EVENTS: process.env.SALE_EVENTS ?? 'on',
     // notes on wishlist products can be saved in local runs; WISHLIST_NOTES=off in the shell gives the live site's default
     WISHLIST_NOTES: process.env.WISHLIST_NOTES ?? 'on',
+    // the contact form takes messages in local runs (they land in Mailpit); CONTACT_FORM=off in the shell gives the live site's default
+    CONTACT_FORM: process.env.CONTACT_FORM ?? 'on',
     // the newer homepage blocks (fresh, under35) are in the layout for local runs; FINDS_BLOCKS=off leaves them out
     FINDS_BLOCKS: process.env.FINDS_BLOCKS ?? 'on',
     // links and pictures in emails (mascots, icons) point at the local website, which has them before the live site does

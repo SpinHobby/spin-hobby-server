@@ -92,6 +92,23 @@ through PayPal never reach it, so the unshipped ones are taken off Square's coun
 is one short), and the email says how many it left out. That rule assumes nobody lowers Square's count by hand for a PayPal sale
 before it ships; if staff do, the email is a false alarm, and it says so.
 
+## Messages from the contact form
+
+The website's help page has a contact form (behind its `contactForm` flag) for shoppers whose device has no mail app. Each message
+(`POST /contact`, `src/modules/contact/`) is one email to `SUPPORT_EMAIL` with Reply-To set to the shopper, so **Reply** answers them.
+
+- **It is off unless `CONTACT_FORM=on`.** Off, a message is refused with 404 and the code `CONTACT_FORM_OFF`. Switch it on before the
+  website's flag, and check first that someone reads `SUPPORT_EMAIL` (default info@spinhobby.com).
+- It holds the topic, name, email, message, and the order number and product when given. When an order has that number and that email,
+  the email links to it in Admin; when none does, the email says so. Only staff see this: the shopper's answer is the same either way.
+- The shopper gets no automatic reply, because anyone can type someone else's address.
+- It counts as an order email in Resend's limits below, and waits in the queue like one at the limit or while Resend is down
+  (`email_queue.reply_to` keeps the shopper's address). `CONTACT_DAILY_LIMIT` (default 20, UTC day, counted in `email_usage.contact`)
+  keeps these from using up the room receipts need. One sender can try 10 times an hour, counting refused and failed tries.
+- When the message is neither sent nor queued (no email set up, the address not on `EMAIL_ALLOWLIST`, the daily limit, Resend refusing that one
+  email), the answer is an error, and the website keeps the text and offers the shop's email address. It never says sent when it was not.
+- On staging the subject starts with `[Staging]`.
+
 ## Resend's limits: counted, and queued when reached
 
 Resend's free plan allows about 100 emails a day and 3,000 a month (check resend.com/pricing). The API counts every email it sends

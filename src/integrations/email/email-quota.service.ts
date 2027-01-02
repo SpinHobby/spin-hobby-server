@@ -21,6 +21,8 @@ export interface QueuedEmail {
   subject: string;
   html: string;
   kind: EmailKind;
+  /** Where a reply goes, for an email that names someone else than the shop (the contact form); else null. */
+  reply_to?: string | null;
   /** The key its first try was sent with, if it was tried. */
   idempotency_key: string | null;
 }
@@ -70,6 +72,29 @@ export class EmailQuotaService {
     );
   }
 
+  /**
+   * Takes one of today's places (UTC day) for a message from the website's contact form; false when `limit` of them are taken. Counted in
+   * the database, so a restart or a second server does not start again from none.
+   */
+  async takeContactPlace(limit: number) {
+    if (limit <= 0) return false;
+    const row = await this.db.one(
+      `insert into public.email_usage as u (day, contact) values ((now() at time zone 'utc')::date, 1)
+       on conflict (day) do update set contact = u.contact + 1 where u.contact < $1
+       returning contact`,
+      [limit],
+    );
+    return Boolean(row);
+  }
+
+  /** Gives the place back when the message could not be sent after all. */
+  async giveContactPlaceBack() {
+    await this.db.exec(
+      `update public.email_usage set contact = greatest(0, contact - 1)
+        where day = (now() at time zone 'utc')::date`,
+    );
+  }
+
   async enqueue(
     to: string,
     subject: string,
@@ -77,10 +102,12 @@ export class EmailQuotaService {
     kind: EmailKind,
     error?: string,
     idempotencyKey?: string,
+    replyTo?: string,
   ) {
+    // reply_to is named only when there is one: receipts must still be kept if that column's migration has not run
     await this.db.exec(
-      `insert into public.email_queue (to_email, subject, html, kind, priority, last_error, idempotency_key)
-       values ($1, $2, $3, $4, $5, $6, $7)`,
+      `insert into public.email_queue (to_email, subject, html, kind, priority, last_error, idempotency_key${replyTo ? ', reply_to' : ''})
+       values ($1, $2, $3, $4, $5, $6, $7${replyTo ? ', $8' : ''})`,
       [
         to,
         subject,
@@ -89,6 +116,7 @@ export class EmailQuotaService {
         PRIORITY[kind],
         error?.slice(0, 300) ?? null,
         idempotencyKey ?? null,
+        ...(replyTo ? [replyTo] : []),
       ],
     );
   }
@@ -98,6 +126,7 @@ export class EmailQuotaService {
    * deploy) never take the same one; an email whose server stopped before settling it is free again after CLAIM_MINUTES.
    */
   claim(limit: number) {
+    // every column, not reply_to by name, for the same reason as in enqueue
     return this.db.many<QueuedEmail>(
       `with next as materialized (
          select id from public.email_queue
@@ -108,9 +137,9 @@ export class EmailQuotaService {
           for update skip locked
        ), taken as (
          update public.email_queue q set sending_at = now() from next where q.id = next.id
-         returning q.id, q.to_email, q.subject, q.html, q.kind, q.idempotency_key, q.priority, q.created_at
+         returning q.*
        )
-       select id, to_email, subject, html, kind, idempotency_key from taken
+       select * from taken
         order by priority, created_at, id`,
       [limit, CLAIM_MINUTES],
     );

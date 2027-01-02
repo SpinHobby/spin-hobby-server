@@ -140,3 +140,17 @@ export const mailingListDailyConfirms = () => {
   const n = envNumber('MAILING_LIST_DAILY_CONFIRMS', 30);
   return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 30;
 };
+
+/**
+ * The website's contact form (`POST /contact`): off unless CONTACT_FORM is exactly `on`. Each message is one email to supportEmail(), so
+ * check that address is read before switching it on.
+ */
+export const contactFormOn = () => env('CONTACT_FORM')?.trim().toLowerCase() === 'on';
+/**
+ * At most this many contact form messages a day (UTC), from everyone together (`CONTACT_DAILY_LIMIT`, default 20; 0 takes none). They count
+ * as order emails in Resend's limits, so without a limit of their own they could use up the room receipts need.
+ */
+export const contactDailyLimit = () => {
+  const n = envNumber('CONTACT_DAILY_LIMIT', 20);
+  return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 20;
+};
