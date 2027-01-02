@@ -7,6 +7,7 @@ import { Db } from '../../../database/db.service.js';
 import { squareAccessToken, squareLocationId } from '../../../config/square.config.js';
 import { SquareCatalogClient } from '../../../integrations/square/square-catalog.client.js';
 import { StorageService } from '../../../integrations/storage/storage.service.js';
+import { lockStock } from '../../orders/lock-stock.js';
 import { cropToArtworkRegion } from '../../cashier/image-processing.js';
 import { SquareSyncService } from '../../square-sync/square-sync.service.js';
 import { StoreService } from '../../store/store.service.js';
@@ -85,7 +86,7 @@ export class QuickAddService {
 
   /**
    * Adds units to the stock of something already listed: in Square, or in our database for a product kept only there. Returns the new count.
-   * `once` names this one addition: trying it again with the same name (after an error, or an answer that never came) counts in Square once.
+   * `once` names this one addition: trying it again with the same name (after an error, or an answer that never came) counts once.
    */
   async addStock(
     adminId: string,
@@ -106,19 +107,8 @@ export class QuickAddService {
       [itemId],
     );
     if (!product) throw notFound('Product');
-    if (product.source === 'manual' && product.variation_id) {
-      const row = await this.db.one<{ quantity: number }>(
-        `insert into public.inventory_snapshots (square_variation_id, quantity, synced_at) values ($1, $2, now())
-         on conflict (square_variation_id) do update set quantity = coalesce(inventory_snapshots.quantity, 0) + excluded.quantity, synced_at = now()
-         returning quantity`,
-        [product.variation_id, quantity],
-      );
-      await this.log.write(adminId, 'product.stock_added', itemId, {
-        quantity,
-        next: row!.quantity,
-      });
-      return row!.quantity;
-    }
+    if (product.source === 'manual' && product.variation_id)
+      return this.addHere(adminId, itemId, product.variation_id, quantity, once);
     if (product.source !== 'square' || !product.variation_id)
       throw new AppError('This product cannot be restocked here. Edit it in its drawer.');
     const next = product.untracked
@@ -126,6 +116,37 @@ export class QuickAddService {
       : await this.addInSquare(adminId, itemId, product.variation_id, quantity, once);
     await this.log.write(adminId, 'product.stock_added', itemId, { quantity, next });
     return next;
+  }
+
+  /** Adds the units to our own count, unless this addition is already in the admin log, written together with it. */
+  private addHere(
+    adminId: string,
+    itemId: string,
+    variationId: string,
+    quantity: number,
+    once: string,
+  ): Promise<number> {
+    return this.db.transaction(async (tx) => {
+      await lockStock(this.db, [variationId], tx); // the same press sent twice takes turns
+      const done = await this.db.one<{ quantity: number | null }>(
+        `select (select quantity from public.inventory_snapshots where square_variation_id = $3) as quantity
+           from public.admin_logs
+          where action = 'product.stock_added' and target = $1 and data @> $2::jsonb limit 1`,
+        [itemId, JSON.stringify({ once, quantity }), variationId],
+        tx,
+      );
+      if (done) return done.quantity ?? 0;
+      const row = await this.db.one<{ quantity: number }>(
+        `insert into public.inventory_snapshots (square_variation_id, quantity, synced_at) values ($1, $2, now())
+         on conflict (square_variation_id) do update set quantity = coalesce(inventory_snapshots.quantity, 0) + excluded.quantity, synced_at = now()
+         returning quantity`,
+        [variationId, quantity],
+        tx,
+      );
+      const next = row!.quantity;
+      await this.log.write(adminId, 'product.stock_added', itemId, { quantity, next, once }, tx);
+      return next;
+    });
   }
 
   /** Square keeps no count of it yet: it gets one, what it reports (normally nothing) and the new units. */
