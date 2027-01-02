@@ -83,6 +83,21 @@ const chunks = <T>(list: T[], size: number): T[][] =>
     list.slice(i * size, (i + 1) * size),
   );
 
+/** The in-stock count of a variation in Square's answer to a stock change, or null when it has none. */
+function inStockCount(
+  counts: {
+    catalogObjectId?: string | null;
+    state?: string | null;
+    quantity?: string | null;
+  }[] = [],
+  variationId: string,
+): number | null {
+  const counted = counts.find(
+    (c) => c.catalogObjectId === variationId && (c.state ?? 'IN_STOCK') === 'IN_STOCK',
+  );
+  return counted?.quantity != null ? Number(counted.quantity) : null;
+}
+
 /**
  * Square catalog calls for the cashier tool: searching items, creating and editing them, and stock counts.
  * (Checkout, refunds and the catalog sync use `SquareHttpClient` instead.)
@@ -901,10 +916,7 @@ export class SquareCatalogClient {
         },
       ],
     });
-    const counted = (answer?.counts ?? []).find(
-      (c) => c.catalogObjectId === variationId && (c.state ?? 'IN_STOCK') === 'IN_STOCK',
-    );
-    return counted?.quantity != null ? Number(counted.quantity) : null;
+    return inStockCount(answer?.counts, variationId);
   }
 
   /**
@@ -915,14 +927,16 @@ export class SquareCatalogClient {
    * counts once. Within 12 hours the very same request is sent again. After that Square would refuse the old time (and may have
    * forgotten the key), so Square is first asked whether an earlier try was applied, and if not the change is sent with a later time and
    * a key of its own, again the same for each try of the next 12 hours. When Square cannot say, nothing is sent and this throws.
+   *
+   * Returns the in-stock count Square reports in its answer, or null when it reports none or nothing had to be sent.
    */
   async adjustStock(
     variationId: string,
     delta: number,
     idempotencyKey: string,
     occurredAt = new Date().toISOString(),
-  ): Promise<void> {
-    if (!delta) return;
+  ): Promise<number | null> {
+    if (!delta) return null;
     const locationId = squareLocationId();
     const key = idempotencyKey.slice(0, MAX_KEY);
     const adjustment = {
@@ -937,9 +951,9 @@ export class SquareCatalogClient {
     };
     const first = Date.parse(occurredAt);
     const steps = Math.max(0, Math.floor((Date.now() - first) / ADJUSTMENT_STEP_MS)) || 0;
-    if (steps && (await this.adjustmentMade(adjustment))) return;
+    if (steps && (await this.adjustmentMade(adjustment))) return null;
     const suffix = steps ? `-r${steps}` : '';
-    await this.client.inventory.batchCreateChanges({
+    const answer = await this.client.inventory.batchCreateChanges({
       idempotencyKey: key.slice(0, MAX_KEY - suffix.length) + suffix,
       changes: [
         {
@@ -953,6 +967,7 @@ export class SquareCatalogClient {
         },
       ],
     });
+    return inStockCount(answer?.counts, variationId);
   }
 
   /**

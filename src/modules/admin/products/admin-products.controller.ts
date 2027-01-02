@@ -148,7 +148,12 @@ export class AdminProductsController {
   ) {
     return {
       success: true,
-      stockCount: await this.quickAdd.addStock(admin.id, squareItemId, dto.quantity),
+      stockCount: await this.quickAdd.addStock(
+        admin.id,
+        squareItemId,
+        dto.quantity,
+        dto.requestKey,
+      ),
     };
   }
 

@@ -75,22 +75,39 @@ export const MOVED_FROM = `select (e.data ->> 'to_order')::bigint as "orderId", 
  where e.order_id = $1 and e.event_type = 'stock_moved' and e.data ->> 'to_order' is not null
  group by 1 order by 1`;
 
+/** Of a line's order (`o`) and its product's move to Square (`m`): its payment took the units off our own count, before the move. */
+export const TAKEN_BEFORE_MOVE = `m.stock_tracked
+      and coalesce((o.provider_metadata ->> 'payment_recorded_at')::timestamptz, o.paid_at, o.created_at) < m.moved_at`;
+
 /** Locks the stock of order $1's lines, so two refunds that free the same unit take turns. */
 export const LOCK_STOCK_OF = `select 1 from public.inventory_snapshots
   where square_variation_id in (select square_variation_id from public.order_items where order_id = $1)
   order by square_variation_id
     for update`;
 
+/** The same for its products since moved to Square, whose own stock row is gone. Run after LOCK_STOCK_OF. */
+export const LOCK_MOVED_OF = `select 1 from public.moved_products
+  where old_item_id in (select square_item_id from public.order_items where order_id = $1)
+  order by old_item_id
+    for update`;
+
 /**
  * Order $1 frees its hand-entered units (a refund that restocks): those that paid, unshipped orders ($2, AWAITING_DECISION) are still
- * short of move to them, the oldest order first, instead of going on sale. Run under LOCK_STOCK_OF, before UNITS_OF is put back.
+ * short of move to them, the oldest order first, instead of going on sale, here or (for a product since moved there) in Square. Run
+ * under LOCK_STOCK_OF and LOCK_MOVED_OF, before UNITS_OF is put back.
  */
 export const MOVE_TO_WAITING = `with freed as (
     select it.square_variation_id as variation_id, ${UNITS_OF('$1')} as quantity
       from public.order_items it
-      join public.catalog_products p on p.square_item_id = it.square_item_id and p.source = 'manual'
-      join public.inventory_snapshots s on s.square_variation_id = it.square_variation_id and s.quantity is not null
+      join public.orders o on o.id = it.order_id
+      left join public.moved_products m on m.old_item_id = it.square_item_id and m.old_variation_id = it.square_variation_id
      where it.order_id = $1 and not it.is_preorder
+       and case when m.old_item_id is null
+                then exists (select 1 from public.catalog_products p
+                               join public.inventory_snapshots s on s.square_variation_id = it.square_variation_id
+                              where p.square_item_id = it.square_item_id and p.source = 'manual' and s.quantity is not null)
+                else ${TAKEN_BEFORE_MOVE}
+           end
      group by it.square_variation_id),
   waiting as (
     select o.id as order_id, it.square_variation_id as variation_id, sum(it.quantity) - ${UNITS_OF('o.id')} as short

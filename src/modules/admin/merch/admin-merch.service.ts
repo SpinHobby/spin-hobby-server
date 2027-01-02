@@ -139,6 +139,23 @@ export class AdminMerchService {
     return row ? { ...publicProduct(row), source: 'manual' } : { id: itemId };
   }
 
+  /** Refuses the save when the count is not what the change was made from. Locks the row, so a sale at the same moment waits its turn. */
+  private async checkStock(variationId: string | null, expected: number | null, tx: Queryable) {
+    const row = await this.db.one<{ quantity: number | null }>(
+      'select quantity from public.inventory_snapshots where square_variation_id = $1 for update',
+      [variationId],
+      tx,
+    );
+    const stockCount = row?.quantity ?? null;
+    if (stockCount === expected) return;
+    throw new AppError(
+      `The stock ${stockCount === null ? 'is no longer tracked' : `changed to ${stockCount}`} while you were editing, so nothing was saved. Check it and save again.`,
+      409,
+      'STOCK_CHANGED',
+      { stockCount },
+    );
+  }
+
   /** Saves the fields that were sent. Only for hand-entered products. */
   async update(adminId: string, itemId: string, dto: UpdateManualProductDto) {
     if (!isManualId(itemId)) throw new AppError(SQUARE_OWNED);
@@ -148,8 +165,11 @@ export class AdminMerchService {
     );
     if (!product) throw notFound('Product');
     const { name, category, description, priceCents, stockCount, imageUrls, photoReplaces } = dto;
+    const { expectedStock } = dto;
     const changes = sentFields({ name, category, description });
     await this.db.transaction(async (tx) => {
+      if (expectedStock !== undefined)
+        await this.checkStock(product.default_variation_id, expectedStock, tx);
       const columns = Object.keys(changes);
       if (columns.length) {
         await this.db.exec(

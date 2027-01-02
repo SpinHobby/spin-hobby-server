@@ -96,6 +96,17 @@ export interface OrderItemRow {
   created_at: string;
 }
 
+/** Where a hand-entered product went when it was moved into Square (its own row is deleted). Past orders keep the old ids. */
+export interface MovedProductRow {
+  old_item_id: string;
+  old_variation_id: string;
+  square_item_id: string;
+  square_variation_id: string;
+  /** False when the shop kept no count for it as it moved. */
+  stock_tracked: boolean;
+  moved_at: string;
+}
+
 export interface OrderEventRow {
   id: number;
   order_id: number;

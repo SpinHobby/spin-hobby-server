@@ -21,6 +21,7 @@ import {
 } from './own-hold.js';
 import { HELD_FOR_CANCELLED } from './held-payment.js';
 import { OUTSIDE_SQUARE } from './outside-square.js';
+import { RESERVED_PREORDER } from './reserved-preorder.js';
 import { PAYMENT_RECORDED_AT } from './payment-recorded.js';
 import { CHARGE_UNSURE, EVERY_ATTEMPT_REFUSED } from './unsure-charge.js';
 import {
@@ -309,7 +310,9 @@ export class QuoteService {
    * Units of each variation that are spoken for but not yet reflected in its stock count:
    *  - open checkouts (pending orders inside the hold window, and those whose charge is unsure however old: CHARGE_UNSURE),
    *  - sales of Square-sourced items that Square hasn't reported back yet (paid after the stock
-   *    snapshot was last synced). Hand-entered items are decremented when paid, so they never appear here, and
+   *    snapshot was last synced). Hand-entered items sold from stock are decremented when paid, so they never appear here,
+   *  - paid pre-orders of hand-entered items that have not shipped: their units come off the count when the order ships
+   *    (AdminOrdersService.ship), so once the item is sold from stock they are kept for those buyers, and
    *  - with HOLD_PAYPAL_UNITS on, units of Square-sourced items that were not paid through Square (OUTSIDE_SQUARE): its count never
    *    takes those off, so they stay spoken for after a later sync, until the order is shipped;
    *    in-stock units bought beside a pre-order too.
@@ -337,6 +340,7 @@ export class QuoteService {
             or ${CHARGE_UNSURE}
             or (o.paid_at is not null and o.status not in ('pending', 'cancelled', 'refunded')
                 and coalesce(p.source, 'square') = 'square' and i.synced_at is not null and o.paid_at > i.synced_at)
+            or (p.source = 'manual' and ${RESERVED_PREORDER})
             or ($5::boolean and coalesce(p.source, 'square') = 'square' and ${OUTSIDE_SQUARE})
           )
         group by 1`,

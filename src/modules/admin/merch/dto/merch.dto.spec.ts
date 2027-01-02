@@ -123,6 +123,18 @@ describe('UpdateManualProductDto', () => {
     expect(sentFields(await body(UpdateManualProductDto, {}))).toEqual({});
   });
 
+  it('takes the count a stock change was made from, null for untracked', async () => {
+    expect(
+      sentFields(await body(UpdateManualProductDto, { stockCount: '3', expectedStock: '2' })),
+    ).toEqual({ stockCount: 3, expectedStock: 2 });
+    expect(sentFields(await body(UpdateManualProductDto, { expectedStock: null }))).toEqual({
+      expectedStock: null,
+    });
+    await expect(body(UpdateManualProductDto, { expectedStock: -1 })).rejects.toMatchObject({
+      message: 'Stock must be a whole number of 0 or more.',
+    });
+  });
+
   it('replaces the photos with a validated list', async () => {
     expect(sentFields(await body(UpdateManualProductDto, { imageUrls: [] }))).toEqual({
       imageUrls: [],
