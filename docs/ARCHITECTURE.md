@@ -285,7 +285,8 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   stored, in `item_holds`), and until the time passes that unit counts as held for every quote and checkout without the token
   (`orders/item-holds.ts`). Shoppers' pages show the item as sold out with `kept: true` while no other unit is left.
   - A hold never creates stock: a unit sold at a booth meanwhile is gone for its shopper too, and Admin shows the hold as broken.
-    With several holds and too few units, the first kept is served first.
+    With several holds and too few units, the first kept is served first. Each shopper can only have their own kept
+    unit and what no hold needs. A product moved to Square takes its holds along.
   - A checkout made with the token is linked to the hold, which is not counted beside that order. The payment closes it; an order
     let go unpaid gives the unit back to the hold. Nothing ends a hold on a timer: the queries compare the times.
   - The email with the link never waits in the email queue. If it is refused, nothing is kept and the request waits again.

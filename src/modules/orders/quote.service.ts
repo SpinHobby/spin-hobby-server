@@ -325,7 +325,8 @@ export class QuoteService {
    *  - with HOLD_PAYPAL_UNITS on, units of Square-sourced items that were not paid through Square (OUTSIDE_SQUARE): its count never
    *    takes those off, so they stay spoken for after a later sync, until the order is shipped;
    *    in-stock units bought beside a pre-order too, and
-   *  - with ITEM_HOLDS on, units kept for a shopper who asked for the item (item-holds.ts), except `claim`'s own.
+   *  - with ITEM_HOLDS on, units kept for a shopper who asked for the item (item-holds.ts), except `claim`'s own; with too few
+   *    units for every hold, the oldest are served first.
    * `excludeOrderId` lets an order be re-checked against everyone else's holds.
    */
   async held(
@@ -361,7 +362,8 @@ export class QuoteService {
     );
     const held = new Map(rows.map((r) => [r.variation_id, Number(r.held)]));
     const orderIds = [...alsoExclude, ...(excludeOrderId ? [excludeOrderId] : [])];
-    for (const [id, kept] of await unitsKept(this.db, variationIds, { ...claim, orderIds }, tx))
+    const mine = { ...claim, orderIds };
+    for (const [id, kept] of await unitsKept(this.db, variationIds, held, mine, tx))
       held.set(id, (held.get(id) ?? 0) + kept);
     return held;
   }

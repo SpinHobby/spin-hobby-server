@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { CartReminderService } from '../../src/modules/reminders/cart-reminder.service.js';
 import { RestockNewsService } from '../../src/modules/reminders/restock-news.service.js';
 import { mockFetch, seedProduct } from '../support/harness.js';
 import { address, startShop } from '../support/shop.js';
@@ -109,9 +110,9 @@ const quote = async (variationId: string, itemHolds?: unknown, quantity = 1) =>
       .expect(200)
   ).body;
 const codes = (body: any) => (body.warnings ?? body.quote.warnings).map((w: any) => w.code);
-const intent = (variationId: string, itemHolds?: string[], holdToken?: string) =>
+const intent = (variationId: string, itemHolds?: string[], holdToken?: string, quantity = 1) =>
   http.post('/checkout/intent').send({
-    quote: cart(variationId),
+    quote: cart(variationId, quantity),
     email: 'buyer@example.com',
     billing: address,
     shipping: address,
@@ -282,6 +283,61 @@ describe('with more than one in stock', () => {
   });
 });
 
+describe('two kept for two shoppers', () => {
+  /** One kept for ana, then one for ben; `between` runs after the first. */
+  const keepBoth = async (stock: number, between?: (item: Asked, ana: string) => Promise<void>) => {
+    const item = await asked(['ana', 'ben'], stock);
+    resend = (to) => (to.startsWith('ben.') ? new Response('{}', { status: 422 }) : { id: 'e' });
+    const ana = await keepForAna(item);
+    await between?.(item, ana);
+    resend = () => ({ id: 'e' });
+    await answer(item, 'ben').expect(200);
+    return { item, ana, ben: tokenIn(emailsTo('ben').at(-1)!)! };
+  };
+
+  it('each can buy their own one and not the other’s, whoever was first', async () => {
+    const { item, ana, ben } = await keepBoth(2);
+    for (const token of [ana, ben]) {
+      const two = await quote(item.variation, [token], 2);
+      expect(codes(two)).toEqual(['QTY_REDUCED']);
+      expect(two.lines[0].quantity).toBe(1);
+      expect((await intent(item.variation, [token], undefined, 2).expect(409)).body.code).toBe(
+        'CART_CHANGED',
+      );
+      expect((await kept(token))[0].available).toBe(true);
+    }
+    expect((await adminHolds(item)).map((h: any) => h.state)).toEqual(['kept', 'kept']);
+    const first = (await intent(item.variation, [ana]).expect(200)).body;
+    expect(codes(await quote(item.variation, [ben]))).toEqual([]);
+    const second = (await intent(item.variation, [ben]).expect(200)).body;
+    expect((await adminHolds(item)).map((h: any) => h.state)).toEqual(['checkout', 'checkout']);
+    expect((await pay(first.orderId).expect(200)).body.status).toBe('paid');
+    expect((await pay(second.orderId).expect(200)).body.status).toBe('paid');
+  });
+
+  it('a third one that nobody needs is for either of them too', async () => {
+    const { item, ana, ben } = await keepBoth(3);
+    for (const token of [ana, ben]) {
+      expect(codes(await quote(item.variation, [token], 2))).toEqual([]);
+      expect((await quote(item.variation, [token], 3)).lines[0].quantity).toBe(2);
+    }
+  });
+
+  it('a checkout for two that ran out of time cannot be paid once the other one is kept', async () => {
+    let orderId = 0;
+    const { item, ben } = await keepBoth(2, async (i, ana) => {
+      orderId = (await intent(i.variation, [ana], undefined, 2).expect(200)).body.orderId;
+      await pglite.query(
+        "update public.orders set created_at = now() - interval '2 hours' where id = $1",
+        [orderId],
+      );
+    });
+    await pay(orderId).expect(409);
+    expect(net.calls.filter((c) => c.url.endsWith('/v2/payments'))).toEqual([]);
+    expect(codes(await quote(item.variation, [ben]))).toEqual([]);
+  });
+});
+
 describe('when the unit is gone', () => {
   it('sold at a booth: the shopper sees sold out, is not charged, and staff see the hold as broken', async () => {
     const item = await asked(['ana']);
@@ -434,6 +490,27 @@ describe('other shoppers', () => {
     expect(JSON.stringify(net.calls)).not.toContain('cat@example.com');
     const listed = (await http.get(`/products?ids=${item.listing}`).expect(200)).body.items;
     expect(listed[0]).toMatchObject({ status: 'out', kept: true });
+  });
+
+  it('are not reminded of a kept item left in their cart, only of what they can buy', async () => {
+    const [item, free] = [await asked(['ana']), await asked([])];
+    const email = `cart.${item.listing.toLowerCase()}@example.com`;
+    await http
+      .post('/checkout/cart-reminder')
+      .send({
+        email,
+        lines: [item, free].map((i) => ({ variationId: i.variation, quantity: 1 })),
+      })
+      .expect(200);
+    await pglite.query(
+      "update public.cart_reminders set updated_at = now() - interval '4 hours' where email = $1",
+      [email],
+    );
+    await keepForAna(item);
+    await shop.app.get(CartReminderService).sendDue();
+    const [reminder] = emailsTo('cart');
+    expect(reminder).toContain(`Figure ${free.listing}`);
+    expect(reminder).not.toContain(`Figure ${item.listing}`);
   });
 });
 

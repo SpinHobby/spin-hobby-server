@@ -48,28 +48,34 @@ export interface HoldClaim {
   orderIds?: number[];
 }
 
-/** Units of each variation kept by open holds, besides the asker's own and the ones that came after it. */
+/**
+ * Units of each variation kept by open holds that the asker cannot have, for QuoteService.held. The stock that is not in a checkout
+ * (`inCheckouts`: units per variation) serves the holds oldest first; the asker can have their own holds that are served, and what no
+ * hold needs. So an earlier hold goes before a later one, but only for its own unit. An asker with no hold has every hold against them.
+ */
 export async function unitsKept(
   db: Db,
   variationIds: string[],
+  inCheckouts: Map<string, number>,
   mine: HoldClaim = {},
   tx?: Queryable,
 ): Promise<Map<string, number>> {
   if (!itemHoldsOn() || !variationIds.length) return new Map();
-  const rows = await db.many<{ variation_id: string; kept: number }>(
+  // every hold is for one unit (a check on the table); one whose unit is in a checkout counted in `inCheckouts` is left out here
+  const rows = await db.many<{ variation_id: string; stock: number | null; own: boolean[] }>(
     `with open_holds as (
-       select h.id, h.square_variation_id, h.quantity, h.created_at,
-              (h.token_hash = any($2::text[]) or h.id = any($3::uuid[]) or coalesce(h.order_id = any($4::bigint[]), false)) as own,
+       select h.id, h.square_variation_id, h.created_at,
+              coalesce(h.order_id = any($4::bigint[]), false) as order_left_out,
+              (h.token_hash = any($2::text[]) or h.id = any($3::uuid[])) as claimed,
               ${checkoutHolds('$5')} as in_order
          from public.item_holds h
          left join public.orders o on o.id = h.order_id
         where h.square_variation_id = any($1::text[]) and ${HOLD_OPEN})
-     select h.square_variation_id as variation_id, sum(h.quantity)::int as kept
+     select h.square_variation_id as variation_id, max(i.quantity) as stock,
+            json_agg(h.claimed or h.order_left_out order by h.created_at, h.id) as own
        from open_holds h
-      where not h.own and not h.in_order
-        and not exists (select 1 from open_holds m
-                         where m.own and m.square_variation_id = h.square_variation_id
-                           and (m.created_at, m.id) < (h.created_at, h.id))
+       left join public.inventory_snapshots i on i.square_variation_id = h.square_variation_id
+      where h.order_left_out or not h.in_order
       group by 1`,
     [
       variationIds,
@@ -80,7 +86,21 @@ export async function unitsKept(
     ],
     tx,
   );
-  return new Map(rows.map((r) => [r.variation_id, Number(r.kept)]));
+  return new Map(
+    rows.map((r) => {
+      const left =
+        r.stock === null ? null : Number(r.stock) - (inCheckouts.get(r.variation_id) ?? 0);
+      return [r.variation_id, keptFromAsker(r.own, left)];
+    }),
+  );
+}
+
+/** How many of `left` units (null: not counted) the asker must leave for others. `own`: the holds, oldest first, true for theirs. */
+export function keptFromAsker(own: boolean[], left: number | null): number {
+  const others = own.filter((o) => !o).length;
+  if (left === null) return others;
+  const served = own.slice(0, Math.max(0, left)).filter(Boolean).length;
+  return served ? Math.min(others, left - served) : others;
 }
 
 /**
