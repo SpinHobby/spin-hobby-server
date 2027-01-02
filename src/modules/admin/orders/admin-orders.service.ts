@@ -57,21 +57,26 @@ const ORDER_SEARCH = `($1::text is null
 /** Paid and not shipped yet: a pre-order that has arrived ships from preorder_reserved. */
 const SHIPPABLE = ['paid', 'preorder_reserved', 'fulfilled'];
 
-/** Order $1's pre-ordered hand-entered units, by variation. */
+/** Order $1's pre-ordered hand-entered units, by variation; none for a product since moved to Square. */
 const OWN_PREORDERS = `select it.square_variation_id as variation_id, sum(it.quantity)::int as qty
   from public.order_items it
   join public.catalog_products p on p.square_item_id = it.square_item_id and p.source = 'manual'
  where it.order_id = $1 and it.is_preorder
+   and not exists (select 1 from public.moved_products mp where mp.old_item_id = it.square_item_id)
  group by 1`;
 
 /**
  * Takes them off the shop's own count as they leave (RESERVED_PREORDER kept them for their buyer until now). What an in-stock sale
- * takes off when it is paid: OrdersService.recordPayment.
+ * takes off when it is paid: OrdersService.recordPayment. Returns how many really came off: what a refund may put back.
  */
 const TAKE_OWN_PREORDERS = `update public.inventory_snapshots s
     set quantity = greatest(s.quantity - sent.qty, 0)
-   from (${OWN_PREORDERS}) sent
-  where s.square_variation_id = sent.variation_id and s.quantity is not null`;
+   from (select o.variation_id, o.qty, i.quantity as had
+           from (${OWN_PREORDERS}) o
+           join public.inventory_snapshots i on i.square_variation_id = o.variation_id and i.quantity is not null
+            for update of i) sent
+  where s.square_variation_id = sent.variation_id
+  returning s.square_variation_id as variation_id, least(sent.had, sent.qty)::int as quantity`;
 
 const shippedSubject = (orderId: number) => `Your Spin Hobby order #${orderId} has shipped`;
 
@@ -242,17 +247,27 @@ export class AdminOrdersService {
         [orderId, dto.trackingNumber, dto.carrier],
         tx,
       );
+      const taken =
+        ownPreorders && current.status === 'preorder_reserved'
+          ? await this.db.many<{ variation_id: string; quantity: number }>(
+              TAKE_OWN_PREORDERS,
+              [orderId],
+              tx,
+            )
+          : [];
       await this.db.exec(
         "insert into public.order_events (order_id, actor_id, event_type, data) values ($1, $2, 'shipped', $3)",
         [
           orderId,
           adminId,
-          JSON.stringify({ tracking_number: dto.trackingNumber, carrier: dto.carrier }),
+          JSON.stringify({
+            tracking_number: dto.trackingNumber,
+            carrier: dto.carrier,
+            ...(taken.length ? { own_preorders: taken } : {}),
+          }),
         ],
         tx,
       );
-      if (ownPreorders && current.status === 'preorder_reserved')
-        await this.db.exec(TAKE_OWN_PREORDERS, [orderId], tx);
       // the order's rewards points become usable once its return window has passed
       await this.rewards.startReturnClock(orderId, tx);
       await this.log.write(

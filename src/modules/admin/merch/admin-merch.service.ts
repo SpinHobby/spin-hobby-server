@@ -149,7 +149,7 @@ export class AdminMerchService {
     const stockCount = row?.quantity ?? null;
     if (stockCount === expected) return;
     throw new AppError(
-      `The stock ${stockCount === null ? 'is no longer tracked' : `changed to ${stockCount}`} while you were editing, so nothing was saved. Check it and save again.`,
+      `The stock ${stockCount === null ? 'stopped being tracked' : `changed to ${stockCount}`} while you were editing, so nothing was saved. Check it and save again.`,
       409,
       'STOCK_CHANGED',
       { stockCount },

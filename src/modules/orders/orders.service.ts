@@ -722,6 +722,21 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     takenAt: string | null,
   ): Promise<{ status: string; first: boolean; late: boolean; short: StockIssue[] }> {
     return this.db.transaction(async (tx) => {
+      // takes turns with a move of a hand-entered product to Square: this payment is either seen by the move, or comes after it
+      // (inSquareNow); before the order's row, as in beginCapture
+      const own = await this.db.many<{ id: string }>(
+        `select distinct it.square_variation_id as id
+           from public.order_items it
+           join public.catalog_products p on p.square_item_id = it.square_item_id and p.source = 'manual'
+          where it.order_id = $1`,
+        [orderId],
+        tx,
+      );
+      await lockStock(
+        this.db,
+        own.map((v) => v.id),
+        tx,
+      );
       const current = await this.db.one<
         Pick<OrderRow, 'status' | 'discount_code' | 'provider_metadata' | 'provider_payment_id'>
       >(
@@ -739,6 +754,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       // hand-entered units may have gone to someone else (sold again since a cancel, or to a late payment): read before the sale is
       // taken off below
       const short = await this.db.many<ShortManualItem>(SHORT_MANUAL_ITEMS, [orderId], tx);
+      const inSquare = late ? await this.inSquareNow(orderId, tx) : [];
 
       const preorder = await this.db.one(
         'select 1 from public.order_items where order_id = $1 and is_preorder limit 1',
@@ -747,13 +763,16 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       );
       const status = preorder ? 'preorder_reserved' : 'paid';
       await this.db.exec(
-        // payment_recorded_at: a payment recorded after the fact is still new to staff (AdminOrdersService.newPaid)
+        // payment_recorded_at: a payment recorded after the fact is still new to staff (AdminOrdersService.newPaid). Also noted, by the
+        // clock, for one that came after a move to Square: now() is from before it waited for the move, and a refund compares the two
         `update public.orders set status = $2::public.order_status, provider_payment_id = $3, receipt_url = $4,
                 paid_at = least(coalesce($5::timestamptz, now()), now()),
                 provider_metadata = provider_metadata
-                  || case when $5::timestamptz is null then '{}'::jsonb else jsonb_build_object('payment_recorded_at', now()) end
+                  || case when $6::boolean then jsonb_build_object('payment_recorded_at', clock_timestamp())
+                          when $5::timestamptz is null then '{}'::jsonb
+                          else jsonb_build_object('payment_recorded_at', now()) end
           where id = $1`,
-        [orderId, status, paymentId, receiptUrl, takenAt],
+        [orderId, status, paymentId, receiptUrl, takenAt, inSquare.length > 0],
         tx,
       );
       // Hand-entered products have no other source of truth for stock, so take the sale off now.
@@ -808,7 +827,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         [orderId, JSON.stringify(event)],
         tx,
       );
-      if (late) await this.notePaidAfterCancel(orderId, paymentId, data, tx);
+      if (late) await this.notePaidAfterCancel(orderId, paymentId, data, inSquare, tx);
       if (short.length) await this.noteShortStock(orderId, short, late, tx);
       return {
         status,
@@ -825,15 +844,33 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * The order's hand-entered lines whose product has moved to Square, which was given every unit to sell: a payment recorded now takes
+   * nothing off Square's count, so a person has to. None for a product whose stock is not counted.
+   */
+  private inSquareNow(orderId: number, tx: Queryable) {
+    return this.db.many<{ name: string; quantity: number }>(
+      `select min(it.name) as name, sum(it.quantity)::int as quantity
+         from public.order_items it
+         join public.moved_products m on m.old_item_id = it.square_item_id and m.old_variation_id = it.square_variation_id
+        where it.order_id = $1 and m.stock_tracked
+        group by it.square_variation_id
+        order by min(it.id)`,
+      [orderId],
+      tx,
+    );
+  }
+
+  /**
    * A payment arrived for an order that was already cancelled (by staff while its payment was unanswered, by the hold before the
    * unsure-charge rule, or otherwise): its units and code may have gone to someone else meanwhile, or the buyer may have paid again in
    * another order. Recorded in its history as `paid_after_cancel` (the admin marks the order until it is refunded or shipped, and the
-   * owner and staff get one "Paid after it was cancelled" email, OrderAlertsService.deliverAlerts, `delivered` once it reached them).
+   * owner and staff get one "Paid after it was cancelled" email, OrderAlertsService.deliverAlerts, `delivered` once it reached them). `inSquare`: see inSquareNow.
    */
   private async notePaidAfterCancel(
     orderId: number,
     paymentId: string,
     data: Record<string, unknown>,
+    inSquare: { name: string; quantity: number }[],
     tx: Queryable,
   ) {
     // (a payment check that found nothing after the cancel only noted so, NOTHING_TAKEN: that is not how it was cancelled)
@@ -855,6 +892,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
           cancelled_by: byStaff ? 'staff' : cancel?.event_type === 'expired' ? 'hold' : 'other',
           cancel_event: cancel?.event_type ?? null,
           charge_unanswered: cancel?.data?.charge_unanswered === true,
+          ...(inSquare.length ? { in_square_now: inSquare } : {}),
           delivered: false,
         }),
       ],

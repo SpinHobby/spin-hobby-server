@@ -205,7 +205,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
    * An order email that may be queued also waits there when Resend is down (5xx), gives no answer or does not take email from the
    * shop (the key or the sending domain), so a receipt is not lost to an outage or a wrong setting. A sign-up code does
    * not: the customer asks for a new one, and an old one arriving late would only confuse.
-   * With `waitOnOutage` (and `queue: false`) a 5xx answers 'no-room' too, for a caller that tries again in a later round.
+   * With `waitOnOutage` (and `queue: false`) a 5xx answers 'down' instead of 'failed', for a caller that tries again in a later round.
    * `idempotencyKey` names this one email to Resend, which for a day does not send a second email with the same key.
    */
   async deliver(
@@ -214,7 +214,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     html: string,
     kind: EmailKind,
     options: { queue?: boolean; waitOnOutage?: boolean; idempotencyKey?: string } = {},
-  ): Promise<'sent' | 'queued' | 'failed' | 'no-room'> {
+  ): Promise<'sent' | 'queued' | 'failed' | 'no-room' | 'down'> {
     const queue = options.queue ?? true;
     const transport = mailTransport();
     if (transport === 'off')
@@ -267,7 +267,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       );
       return 'queued';
     }
-    if (!queue && options.waitOnOutage && status >= 500) return 'no-room';
+    if (!queue && options.waitOnOutage && status >= 500) return 'down';
     return 'failed';
   }
 
@@ -797,6 +797,8 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       alsoPaid: number[];
       cancelledBy: 'staff' | 'hold' | 'other';
       chargeUnanswered: boolean;
+      /** Items whose product moved to Square before the payment came: Square still counts their units as free to sell. */
+      inSquare: { name: string; quantity: number }[];
     },
   ) {
     const C = EMAIL_COLORS;
@@ -814,11 +816,18 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
         `<p style="margin:0"><strong>Check stock first.</strong> The shop's count says these may already be gone: ` +
         `${options.short.map((n) => escape(n)).join(', ')}.</p></div>`
       : '';
+    const inSquare = options.inSquare.length
+      ? `<div style="margin:0 0 18px;padding:14px 16px;border-radius:12px;border:2px solid ${C.gold};background:${C.bg}">` +
+        `<p style="margin:0"><strong>Square's count does not know about this order.</strong> These items were moved to Square before ` +
+        `the payment came: ${options.inSquare.map((i) => `${escape(i.quantity)} × ${escape(i.name)}`).join(', ')}. ` +
+        `If you keep them for this buyer, take them off the count in Square yourself, or they can be sold again.</p></div>`
+      : '';
     const also = options.alsoPaid.length
       ? `<p><strong>The same buyer also paid</strong> ${options.alsoPaid.map((id) => `order #${escape(id)}`).join(', ')} for these items: they may have paid twice.</p>`
       : '';
     return (
       short +
+      inSquare +
       `<p>${provider} took <strong>${moneyText(order.total_cents)} CAD</strong> for web order <strong>#${escape(order.id)}</strong>, ` +
       `which had already been cancelled ${how}. Its items were back on sale in between, so they may have been sold again.</p>` +
       `<table style="border-collapse:collapse">${itemRows(items)}</table>` +

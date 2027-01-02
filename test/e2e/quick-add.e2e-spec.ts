@@ -3,7 +3,7 @@ import { SquareCatalogClient } from '../../src/integrations/square/square-catalo
 import { QuickAddDto } from '../../src/modules/admin/products/dto/quick-add.dto.js';
 import { QuickAddService } from '../../src/modules/admin/products/quick-add.service.js';
 import { SquareSyncService } from '../../src/modules/square-sync/square-sync.service.js';
-import { mockFetch } from '../support/harness.js';
+import { mockFetch, seedProduct } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
 
 const shop = await startShop();
@@ -503,6 +503,40 @@ describe('barcode lookup and restock', () => {
       } finally {
         restore(s, net);
       }
+    });
+
+    it('adds the units of one addition once to a hand-entered product too, even sent twice at the same moment', async () => {
+      await seedProduct(pglite, {
+        id: 'manual-QA',
+        name: 'Hand-entered Keychain',
+        category: 'Other',
+        priceCents: 900,
+        stock: 4,
+      });
+      await pglite.query(
+        "update public.catalog_products set source = 'manual' where square_item_id = 'manual-QA'",
+      );
+      const press = async (body: object) =>
+        (
+          await http
+            .post('/admin/products/manual-QA/add-stock')
+            .set(as)
+            .send({ quantity: 2, ...body })
+            .expect(200)
+        ).body.stockCount;
+      expect(
+        await Promise.all([press({ requestKey: 'by-hand-1' }), press({ requestKey: 'by-hand-1' })]),
+      ).toEqual([6, 6]);
+      // one sold since: the answer is the count as it is now
+      await pglite.query(
+        "update public.inventory_snapshots set quantity = 5 where square_variation_id = 'manual-QA_V'",
+      );
+      expect(await press({ requestKey: 'by-hand-1' })).toBe(5);
+      // another press, another quantity, or no key (an older website) is another addition
+      expect(await press({ requestKey: 'by-hand-2' })).toBe(7);
+      expect(await press({ requestKey: 'by-hand-2', quantity: 1 })).toBe(8);
+      expect(await press({})).toBe(10);
+      expect(await press({})).toBe(12);
     });
 
     it('gives a product whose stock was not tracked its first count', async () => {
