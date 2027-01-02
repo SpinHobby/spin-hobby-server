@@ -287,13 +287,13 @@ export function setupChecklist(facts: SetupFacts): SetupGroup[] {
       return {
         ...base,
         state: 'missing',
-        says: `On: only the addresses it names get email, so other shoppers get no receipts or sign-in codes. ${held ? heldSays : 'No alert is held back.'}`,
+        says: `On: only the addresses it names, and the owner and staff addresses, get email, so other shoppers get no receipts or sign-in codes. ${held ? heldSays : 'No alert is held back.'}`,
         fix: 'Empty it on the live shop.',
       };
     return {
       ...base,
       state: held ? 'missing' : 'check',
-      says: `On: only the addresses it names get email. ${held ? heldSays : 'No alert is held back.'}`,
+      says: `On: only the addresses it names, and the owner and staff addresses, get email. ${held ? heldSays : 'No alert is held back.'}`,
       fix: held
         ? 'Add every alert address to it, or empty it.'
         : 'Empty it if other testers should get email too.',
@@ -459,8 +459,16 @@ export function setupChecklist(facts: SetupFacts): SetupGroup[] {
 
   // Square also holds the stock, so with a token set its gaps matter whoever takes the payments
   const squareUsed = provider === 'square' || !!squareAccessToken();
+  // and on the live shop the stock cannot be read at all without these two
+  const stockNeeds = here === 'live' ? ['square.token', 'square.location'] : [];
   const interval = squareSyncIntervalMinutes();
   const syncEvery = Number.isFinite(interval) && interval > 0 ? interval : 0;
+  const refused =
+    'Every message from Square is refused, so an item sold at the till can stay for sale online ' +
+    (syncEvery
+      ? 'until the next sync.'
+      : 'for a long time: the stock sync is off too, so it stays until someone runs a sync.');
+  const messagesRefused = !squareWebhookSignatureKey() || !squareWebhookUrl();
   const lastWebhook = (): Draft => {
     const base = {
       key: 'square.lastWebhook',
@@ -474,7 +482,9 @@ export function setupChecklist(facts: SetupFacts): SetupGroup[] {
       return {
         ...base,
         state: 'check',
-        says: 'None has arrived yet, so sales at the till reach the website only through the stock sync.',
+        says: syncEvery
+          ? 'None has arrived yet, so sales at the till reach the website only through the stock sync.'
+          : 'None has arrived yet, and the stock sync is off too, so sales at the till reach the website only when someone runs a sync.',
         fix: 'Look at the delivery log, and check the webhook key and address above.',
       };
     return m > QUIET_WEBHOOK_DAYS * 1440
@@ -556,7 +566,7 @@ export function setupChecklist(facts: SetupFacts): SetupGroup[] {
         'SQUARE_WEBHOOK_SIGNATURE_KEY',
         'Webhook key',
         squareWebhookSignatureKey(),
-        'Every message from Square is refused, so an item sold at the till can stay for sale online until the next sync.',
+        refused,
         'Copy the signature key from Square Developer, your application, Webhooks.',
         { liveOnly: true },
       ),
@@ -565,7 +575,7 @@ export function setupChecklist(facts: SetupFacts): SetupGroup[] {
         'SQUARE_WEBHOOK_URL',
         'Webhook address',
         squareWebhookUrl(),
-        'Every message from Square is refused, so an item sold at the till can stay for sale online until the next sync.',
+        refused,
         'Set exactly the notification address typed in Square Developer.',
         { liveOnly: true },
       ),
@@ -575,7 +585,9 @@ export function setupChecklist(facts: SetupFacts): SetupGroup[] {
         state: syncEvery ? 'ok' : 'missing',
         says: syncEvery
           ? `Runs ${minutes(syncEvery)}.`
-          : "Off: an item sold at the till leaves the website only when Square's message arrives.",
+          : messagesRefused
+            ? "Off, and Square's messages are refused too, so an item sold at the till stays for sale online until someone runs a sync."
+            : "Off: an item sold at the till leaves the website only when Square's message arrives.",
         fix: 'Set it to 5.',
         where: onServer('SQUARE_SYNC_INTERVAL_MINUTES'),
         liveOnly: true,
@@ -588,7 +600,7 @@ export function setupChecklist(facts: SetupFacts): SetupGroup[] {
         'Check that it has payment.updated, inventory.count.updated and catalog.version.updated.',
         'Square Developer, your application, Webhooks',
       ),
-    ].map(unusedAs(squareUsed, 'Square')),
+    ].map((d) => unusedAs(squareUsed || stockNeeds.includes(d.key), 'Square')(d)),
   );
 
   const paypalUsed = provider === 'paypal';

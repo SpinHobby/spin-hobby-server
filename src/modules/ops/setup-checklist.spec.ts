@@ -163,9 +163,12 @@ describe('the checklist of server settings', () => {
       const held = one(key, { ...staging, EMAIL_ALLOWLIST: 'tester@shop.com' });
       expect(held.state).toBe('missing');
       expect(held.says).toContain('2 addresses of the 3');
+      expect(held.says).toContain('and the owner and staff addresses, get email');
       expect(one(key, { ...staging, EMAIL_ALLOWLIST: '@else.com' }).state).toBe('check');
       // on the live shop it also keeps receipts from shoppers
-      expect(one(key, { ...change, EMAIL_ALLOWLIST: '@else.com' }).state).toBe('missing');
+      const live = one(key, { ...change, EMAIL_ALLOWLIST: '@else.com' });
+      expect(live.state).toBe('missing');
+      expect(live.says).toContain('and the owner and staff addresses, get email');
     });
 
     it('notices alert addresses that can never get email', () => {
@@ -214,7 +217,34 @@ describe('the checklist of server settings', () => {
         ...paypalPays,
         squareWebhook: { ageMinutes: null },
       }).filter((i) => i.group === 'square');
-      expect(new Set(square.map((i) => i.state))).toEqual(new Set(['off']));
+      // but the live shop reads its stock from Square whoever takes the payments
+      expect(keys(square, 'missing')).toEqual(['square.token', 'square.location']);
+      expect(new Set(square.slice(2).map((i) => i.state))).toEqual(new Set(['off']));
+      for (const i of square.slice(0, 2)) expect(i.says).not.toContain('Checkout does not use');
+    });
+
+    it('asks for the Square token on the live shop also when the database does not answer', () => {
+      const facts = { settings: null, squareWebhook: null };
+      expect(keys(list(noSquare, facts), 'missing')).toEqual(['square.token', 'square.location']);
+      const staging = list({ ...noSquare, APP_ENV: 'staging' }, paypalPays);
+      expect(staging.find((i) => i.key === 'square.token')?.state).toBe('off');
+    });
+
+    it('says what a missing webhook setting costs, with and without the stock sync', () => {
+      const off = { SQUARE_SYNC_INTERVAL_MINUTES: '0' };
+      const never = 'until someone runs a sync';
+      for (const [key, name] of [
+        ['square.webhookKey', 'SQUARE_WEBHOOK_SIGNATURE_KEY'],
+        ['square.webhookUrl', 'SQUARE_WEBHOOK_URL'],
+      ]) {
+        expect(one(key, { [name]: undefined }).says).toContain('until the next sync');
+        expect(one(key, { ...off, [name]: undefined }).says).toContain(never);
+        expect(one('square.sync', { ...off, [name]: undefined }).says).toContain(never);
+      }
+      expect(one('square.sync', off).says).toContain("only when Square's message arrives");
+      const none = { squareWebhook: { ageMinutes: null } };
+      expect(one('square.lastWebhook', {}, none).says).toContain('only through the stock sync');
+      expect(one('square.lastWebhook', off, none).says).toContain('only when someone runs a sync');
     });
 
     it("still asks for Square's webhook and sync when Square only holds the stock", () => {
