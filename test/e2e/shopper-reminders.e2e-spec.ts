@@ -585,7 +585,7 @@ describe('weekly digest of every new pre-order', () => {
     });
 
     it('keeps the week and stops the round when Resend is down (5xx), then sends each digest once', async () => {
-      await due('first@example.com', 'second@example.com');
+      await due('first@example.com', 'second@example.com', 'third@example.com');
       const keys: string[] = [];
       let down = true;
       const mail = mockFetch({
@@ -596,17 +596,57 @@ describe('weekly digest of every new pre-order', () => {
       });
       try {
         expect((await scheduler.run()).digests).toBe(0);
-        expect(digests(mail)).toEqual(['first@example.com']);
-        expect(await lastSent()).toEqual([false, false]);
+        expect(digests(mail)).toEqual(['first@example.com', 'second@example.com']); // two in a row: not one email's fault
+        expect(await lastSent()).toEqual([false, false, false]);
         expect(await queued()).toBe(0);
         down = false;
-        expect((await scheduler.run()).digests).toBe(2);
+        expect((await scheduler.run()).digests).toBe(3);
         expect((await scheduler.run()).digests).toBe(0);
-        expect(digests(mail).slice(1)).toEqual(['first@example.com', 'second@example.com']);
+        // those that met the outage go after the others
+        expect(digests(mail).slice(2)).toEqual([
+          'third@example.com',
+          'first@example.com',
+          'second@example.com',
+        ]);
         // the second try is the same email to Resend, in case the first was taken after all
         expect(keys[0]).toBeTruthy();
-        expect(keys[1]).toBe(keys[0]);
-        expect(keys[2]).not.toBe(keys[0]);
+        expect(keys.slice(3)).toEqual(keys.slice(0, 2));
+        expect(new Set(keys).size).toBe(3);
+      } finally {
+        mail.restore();
+      }
+    });
+
+    it('goes on past one follower whose email alone is answered with a 5xx, and tries them again later', async () => {
+      await due('stuck@example.com', 'next@example.com', 'last@example.com');
+      const mail = mockFetch({
+        'api.resend.com': (init) =>
+          String(init?.body).includes('stuck@')
+            ? new Response('{}', { status: 500 })
+            : { id: 'mail' },
+      });
+      try {
+        expect((await scheduler.run()).digests).toBe(2);
+        expect(await lastSent()).toEqual([false, true, true]);
+        expect((await scheduler.run()).digests).toBe(0);
+        expect(digests(mail).at(-1)).toBe('stuck@example.com');
+      } finally {
+        mail.restore();
+      }
+    });
+
+    it('reaches everyone behind two followers whose emails are always answered with a 5xx', async () => {
+      await due('stuck1@example.com', 'stuck2@example.com', 'next@example.com', 'last@example.com');
+      const mail = mockFetch({
+        'api.resend.com': (init) =>
+          String(init?.body).includes('stuck')
+            ? new Response('{}', { status: 500 })
+            : { id: 'mail' },
+      });
+      try {
+        expect((await scheduler.run()).digests).toBe(0); // it looks like an outage
+        expect((await scheduler.run()).digests).toBe(2);
+        expect(await lastSent()).toEqual([false, false, true, true]);
       } finally {
         mail.restore();
       }

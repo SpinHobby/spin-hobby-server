@@ -197,6 +197,7 @@ describe('hand-entered merchandise', () => {
     await save({ stockCount: null, expectedStock: 4 }).expect(200);
     const untracked = await save({ stockCount: 5, expectedStock: 4 }).expect(409);
     expect(untracked.body).toMatchObject({ code: 'STOCK_CHANGED', stockCount: null });
+    expect(untracked.body.error).toContain('The stock stopped being tracked while you were');
     await save({ stockCount: 2, expectedStock: null }).expect(200);
     expect(await now()).toMatchObject({ stockCount: 2 });
   });

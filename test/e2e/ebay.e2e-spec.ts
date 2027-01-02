@@ -519,7 +519,14 @@ describe('keeping stock in step', () => {
     orders = [];
     refuse();
     expect((await sync.checkOrders()).failed).toBe(1);
-    expect((await sync.checkOrders()).failed).toBe(0);
+    sent.length = 0;
+    expect(await sync.checkOrders()).toEqual({ applied: 0, restocked: 1, failed: 0 });
+    // the listing gets the unit back in the same check
+    expect(
+      sent
+        .filter((s) => s.url === 'bulk')
+        .map((s) => (s.body as any).requests[0].shipToLocationAvailability.quantity),
+    ).toEqual([before]);
     expect(adjust.mock.calls.at(-1)).toEqual(refused);
     expect(stock).toBe(before);
     expect(await state()).toMatchObject({ last_error: null, status: 'restocked', error: null });

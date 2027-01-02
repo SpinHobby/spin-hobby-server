@@ -17,6 +17,9 @@ interface ListingRow {
   quantity: number;
 }
 
+/** What became of an order line in a check: taken off Square, put back there, refused by Square, or nothing to do. */
+type LineOutcome = 'applied' | 'restocked' | 'failed' | 'none';
+
 /** Orders are read again from a little before where the last check stopped: a late write on eBay's side must not slip through. */
 const OVERLAP_MS = 15 * 60_000;
 /** Order lines Square still has to take: a sale it refused, or the unit of a cancelled order it did not take back. */
@@ -110,16 +113,18 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
       const from = new Date(Date.parse(c.orders_read_until ?? c.connected_at) - OVERLAP_MS);
       const orders = await this.ebay.ordersChangedSince(from);
       const touched = new Set<string>();
+      const count = (outcome: LineOutcome, sku?: string | null) => {
+        if (outcome === 'none') return;
+        result[outcome]++;
+        if (outcome !== 'failed' && sku) touched.add(sku);
+      };
       for (const order of orders) {
         for (const line of order.lineItems ?? []) {
           const outcome = await this.applyLine(order, line).catch(async (e: unknown) => {
             await this.noteError(e);
             return 'failed' as const;
           });
-          if (outcome === 'applied') result.applied++;
-          if (outcome === 'restocked') result.restocked++;
-          if (outcome === 'failed') result.failed++;
-          if ((outcome === 'applied' || outcome === 'restocked') && line.sku) touched.add(line.sku);
+          count(outcome, line.sku);
         }
       }
       // lines that failed before (Square was down) are tried again even if their order did not change
@@ -127,7 +132,8 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
         `select distinct order_id from public.ebay_order_lines where ${OWED}`,
       )) {
         const again = orders.find((o) => o.orderId === retry.order_id);
-        if (!again) result.failed += await this.retryFailed(retry.order_id);
+        if (!again)
+          for (const line of await this.retryFailed(retry.order_id)) count(line.outcome, line.sku);
       }
       await this.db.exec(
         `update public.ebay_connection set orders_read_until = $1, last_order_check_at = now()${result.failed ? '' : ', last_error = null, last_error_at = null'} where id = 1`,
@@ -250,8 +256,10 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  /** A sale or put-back Square refused earlier: tried again with the same idempotency key, so it counts once. Returns how many still fail. */
-  private async retryFailed(orderId: string): Promise<number> {
+  /** A sale or put-back Square refused earlier: tried again with the same idempotency key, so it counts once. Returns how each line went. */
+  private async retryFailed(
+    orderId: string,
+  ): Promise<{ sku: string | null; outcome: LineOutcome }[]> {
     const lines = await this.db.many<{
       line_item_id: string;
       sku: string | null;
@@ -261,15 +269,15 @@ export class EbaySyncService implements OnModuleInit, OnModuleDestroy {
       `select line_item_id, sku, quantity, ordered_at from public.ebay_order_lines where order_id = $1 and ${OWED}`,
       [orderId],
     );
-    let failed = 0;
+    const tried: { sku: string | null; outcome: LineOutcome }[] = [];
     for (const l of lines) {
       const outcome = await this.applyLine(
         { orderId, creationDate: l.ordered_at ?? undefined, lineItems: [] },
         { lineItemId: l.line_item_id, sku: l.sku ?? undefined, quantity: l.quantity },
       ).catch(() => 'failed' as const);
-      if (outcome === 'failed') failed++;
+      tried.push({ sku: l.sku, outcome });
     }
-    return failed;
+    return tried;
   }
 
   // ---- Square -> eBay ----------------------------------------------------------------------------------------------------------------

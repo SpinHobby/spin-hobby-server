@@ -114,6 +114,8 @@ interface AlertEvent {
     cancelled_by?: 'staff' | 'hold' | 'other';
     charge_unanswered?: boolean;
     stock_checked?: boolean;
+    /** Hand-entered items that moved to Square before the late payment came (OrdersService.inSquareNow). */
+    in_square_now?: { name: string; quantity: number }[];
     amount_cents?: number;
   };
 }
@@ -562,6 +564,7 @@ export class OrderAlertsService implements OnModuleDestroy {
         alsoPaid: (also?.ids ?? []).map(Number),
         cancelledBy: alert.data.cancelled_by ?? 'other',
         chargeUnanswered: alert.data.charge_unanswered === true,
+        inSquare: alert.data.in_square_now ?? [],
       }),
     };
   }
