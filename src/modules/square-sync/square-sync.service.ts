@@ -88,6 +88,8 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
 
   private async runOnce(): Promise<SyncResult> {
     const started = Date.now();
+    // the database's own clock (synced_at is written with it), to its full precision
+    const since = (await this.db.one<{ at: string }>('select now()::text as at'))!.at;
     const categories = await this.categoryNames();
     let cursor: string | undefined;
     let products = 0;
@@ -99,6 +101,8 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
     do {
       const data = await this.square.request('/v2/catalog/search-catalog-items', {
         product_types: ['REGULAR'],
+        // left out, Square leaves archived items out, and one we archived (Zero & hide) would look deleted
+        archived_state: 'ARCHIVED_STATE_ALL',
         limit: 100,
         ...(cursor ? { cursor } : {}),
       });
@@ -119,7 +123,7 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
     } while (cursor);
     const inventory = await this.syncInventory(tracked, untracked);
     // Only a pass that read the whole catalog may retire anything.
-    const retired = await this.retireMissing(seenItems);
+    const retired = await this.retireMissing(seenItems, since);
     await this.tidyPhotos();
     this.logger.log(
       `Square sync: ${products} products, ${variations} variations, ${inventory} stock counts, ${retired} retired, ${hidden} hidden from the website in ${Date.now() - started} ms`,
@@ -364,6 +368,7 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
       // Stamped with when we started reading, so a sale made while we read still counts as unreflected (see QuoteService.held).
       const readAt = new Date();
       const quantities = new Map<string, number>();
+      const countedAt = new Map<string, number>();
       let cursor: string | undefined;
       do {
         const data = await this.square.request('/v2/inventory/counts/batch-retrieve', {
@@ -372,15 +377,26 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
           states: ['IN_STOCK'],
           ...(cursor ? { cursor } : {}),
         });
-        for (const c of data.counts ?? [])
+        for (const c of data.counts ?? []) {
           quantities.set(
             c.catalog_object_id,
             (quantities.get(c.catalog_object_id) ?? 0) + Number(c.quantity ?? 0),
           );
+          const at = Date.parse(c.calculated_at);
+          if (at > (countedAt.get(c.catalog_object_id) ?? 0))
+            countedAt.set(c.catalog_object_id, at);
+        }
         cursor = data.cursor;
       } while (cursor);
       await this.writeInventory(
-        ids.map((id) => ({ id, quantity: Math.max(0, quantities.get(id) ?? 0) })),
+        ids.map((id) => {
+          const at = countedAt.get(id);
+          return {
+            id,
+            quantity: Math.max(0, quantities.get(id) ?? 0),
+            counted_at: at === undefined ? null : new Date(at).toISOString(),
+          };
+        }),
         readAt,
       );
       synced += ids.length;
@@ -388,11 +404,19 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
     return synced;
   }
 
-  private async writeInventory(rows: { id: string; quantity: number | null }[], readAt: Date) {
+  /**
+   * Always writes what the sync read. `counted_at` is when Square worked the count out (not when we read it, which can be later than a
+   * count still on its way to us), so a webhook with an older count is recognised (WebhooksService.applyInventoryCounts).
+   */
+  private async writeInventory(
+    rows: { id: string; quantity: number | null; counted_at?: string | null }[],
+    readAt: Date,
+  ) {
     await this.db.exec(
-      `insert into public.inventory_snapshots (square_variation_id, quantity, synced_at)
-       select r.id, r.quantity, $2::timestamptz from jsonb_to_recordset($1::jsonb) as r(id text, quantity integer)
-       on conflict (square_variation_id) do update set quantity = excluded.quantity, synced_at = excluded.synced_at`,
+      `insert into public.inventory_snapshots as held (square_variation_id, quantity, square_updated_at, synced_at)
+       select r.id, r.quantity, r.counted_at, $2::timestamptz from jsonb_to_recordset($1::jsonb) as r(id text, quantity integer, counted_at timestamptz)
+       on conflict (square_variation_id) do update set quantity = excluded.quantity, synced_at = excluded.synced_at,
+         square_updated_at = greatest(held.square_updated_at, excluded.square_updated_at)`,
       [JSON.stringify(rows), readAt.toISOString()],
     );
     inventoryEvents.changed(rows.filter((r) => r.quantity !== null).map((r) => r.id));
@@ -400,17 +424,22 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Hides Square-sourced products that Square no longer returns (deleted there). Hand-entered products are never
-   * touched. Refuses to act on an empty or suspiciously small result, which more likely means a partial read than a purge.
+   * touched, nor is one written since this pass started (`since`: it was added while we read). Refuses to act on an empty or suspiciously small result, which more likely means a partial read than a purge.
    */
-  private async retireMissing(seen: Set<string>) {
+  private async retireMissing(seen: Set<string>, since: string) {
     if (!seen.size) {
       this.logger.warn('Square returned no items; nothing was retired.');
       return 0;
     }
-    const active = await this.db.many<Pick<CatalogProductRow, 'square_item_id'>>(
-      "select square_item_id from public.catalog_products where source = 'square' and is_active",
+    const active = await this.db.many<
+      Pick<CatalogProductRow, 'square_item_id'> & { before: boolean }
+    >(
+      "select square_item_id, synced_at < $1::timestamptz as before from public.catalog_products where source = 'square' and is_active",
+      [since],
     );
-    const missing = active.map((r) => r.square_item_id).filter((id) => !seen.has(id));
+    const missing = active
+      .filter((r) => r.before && !seen.has(r.square_item_id))
+      .map((r) => r.square_item_id);
     if (!missing.length) return 0;
     if (missing.length / active.length > retireMaxRatio()) {
       this.logger.warn(
@@ -418,11 +447,12 @@ export class SquareSyncService implements OnModuleInit, OnModuleDestroy {
       );
       return 0;
     }
-    await this.db.exec(
-      'update public.catalog_products set is_active = false, synced_at = now() where square_item_id = any($1::text[])',
-      [missing],
+    const retired = await this.db.many(
+      `update public.catalog_products set is_active = false, synced_at = now()
+        where square_item_id = any($1::text[]) and is_active and synced_at < $2::timestamptz returning square_item_id`,
+      [missing, since],
     );
-    this.logger.log(`Retired ${missing.length} product(s) deleted in Square.`);
-    return missing.length;
+    this.logger.log(`Retired ${retired.length} product(s) deleted in Square.`);
+    return retired.length;
   }
 }

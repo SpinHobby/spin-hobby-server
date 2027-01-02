@@ -8,9 +8,9 @@ export const orderHoldMinutes = () => {
 
 /**
  * HOLD_PAYPAL_UNITS=on: units of a Square-stocked product sold through PayPal stay out of other shoppers' reach until the order is
- * shipped (or 30 days after payment). Square never hears of those sales, so without it they can be bought again after Square's next
- * stock update. Off by default: while it is on, staff must not lower Square's count for such an order before it ships, or the unit is
- * taken off twice.
+ * shipped (or 30 days after payment; longer beside a pre-order, orders/outside-square.ts). Square never hears of those sales, so
+ * without it they can be bought again after Square's next stock update. Off by default: while it is on, staff must not lower Square's
+ * count for such an order before it ships, or the unit is taken off twice.
  */
 export const holdPaypalUnits = () => env('HOLD_PAYPAL_UNITS')?.trim().toLowerCase() === 'on';
 

@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SquareClient } from 'square';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CASHIER_CATEGORY_ID, SQUARE_CATALOG_API_VERSION } from '../../config/square.config.js';
 import { SquareCatalogClient } from './square-catalog.client.js';
 
@@ -23,6 +24,27 @@ const json = (body: unknown, status = 200) =>
 
 /** What the last batch-upsert call sent, parsed. */
 const sentObject = () => JSON.parse(fetchMock.mock.calls.at(-1)![1].body).batches[0].objects[0];
+
+describe('SquareCatalogClient.adjustStock', () => {
+  it('sends one adjustment and returns the in-stock count Square answers with', async () => {
+    const client = new SquareCatalogClient();
+    fetchMock.mockResolvedValue(
+      json({ counts: [{ catalog_object_id: 'V1', state: 'IN_STOCK', quantity: '5' }] }),
+    );
+    expect(await client.adjustStock('V1', 2, 'key-1')).toBe(5);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      idempotency_key: 'key-1',
+      changes: [
+        {
+          type: 'ADJUSTMENT',
+          adjustment: { from_state: 'NONE', to_state: 'IN_STOCK', quantity: '2' },
+        },
+      ],
+    });
+    fetchMock.mockResolvedValue(json({}));
+    expect(await client.adjustStock('V1', 2, 'key-2')).toBeNull();
+  });
+});
 
 describe('SquareCatalogClient.createLocationItem', () => {
   const client = new SquareCatalogClient();
@@ -64,6 +86,16 @@ describe('SquareCatalogClient.createLocationItem', () => {
       },
     });
     expect(sentObject().item_data.categories).toBeUndefined();
+  });
+
+  it('has Square count the stock unless asked not to', async () => {
+    const tracked = () =>
+      sentObject().item_data.variations[0].item_variation_data.track_inventory as boolean;
+    fetchMock.mockImplementation(async () => json({ objects: [{ id: 'ITEM1' }] }));
+    await client.createLocationItem(item);
+    expect(tracked()).toBe(true);
+    await client.createLocationItem({ ...item, trackInventory: false });
+    expect(tracked()).toBe(false);
   });
 
   it('marks hidden items with the "not for the website" category next to the shop category', async () => {
@@ -571,6 +603,19 @@ describe('SquareCatalogClient.setItemHidden', () => {
     await client.setItemHidden('ITEM1', true);
   });
 
+  it('refuses to show an archived item, and says what does', async () => {
+    const archived = {
+      ...stored([CASHIER_CATEGORY_ID]),
+      item_data: { ...stored([CASHIER_CATEGORY_ID]).item_data, is_archived: true },
+    };
+    fetchMock.mockResolvedValueOnce(json({ objects: [archived] }));
+    await expect(client.setItemHidden('ITEM1', false)).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('Unarchive & show'),
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1); // nothing was written
+  });
+
   it('makes no write when the item is already in the wanted state', async () => {
     fetchMock.mockResolvedValueOnce(json({ objects: [stored(['CAT1', CASHIER_CATEGORY_ID])] }));
     await client.setItemHidden('ITEM1', true);
@@ -743,5 +788,132 @@ describe('SquareCatalogClient.attachPhotos', () => {
     const saved = await client.attachPhotos('ITEM1', 'Rem', photos, 2048);
     expect(saved).toBe(2);
     expect(attach.mock.calls.map((c) => c[4])).toEqual([true, false, false]); // only the first is the main picture
+  });
+});
+
+/** Square's SDK answers a list as pages that are walked with `for await`. */
+async function* listed<T>(...rows: T[]) {
+  yield* rows;
+}
+
+describe('SquareCatalogClient.getInventoryCounts', () => {
+  const client = new SquareCatalogClient();
+  const { inventory } = (client as unknown as { client: SquareClient }).client;
+  const counted = async (...rows: { state?: string; quantity: string }[]) => {
+    const ask = vi
+      .spyOn(inventory, 'batchGetCounts')
+      .mockResolvedValue(listed(...rows.map((r) => ({ catalogObjectId: 'V1', ...r }))) as never);
+    try {
+      const counts = await client.getInventoryCounts(['V1']);
+      expect(ask).toHaveBeenCalledWith({
+        catalogObjectIds: ['V1'],
+        locationIds: ['LOC1'],
+        states: ['IN_STOCK'],
+      });
+      return counts;
+    } finally {
+      ask.mockRestore();
+    }
+  };
+
+  it('reads only the units in stock, whatever order Square lists the states in', async () => {
+    const inStock = { state: 'IN_STOCK', quantity: '0' };
+    const waste = { state: 'WASTE', quantity: '1' };
+    expect(await counted(inStock, waste)).toEqual({ V1: 0 });
+    expect(await counted(waste, inStock)).toEqual({ V1: 0 });
+    expect(await counted(waste)).toEqual({});
+    expect(await counted({ quantity: '2' })).toEqual({ V1: 2 });
+  });
+});
+
+describe('SquareCatalogClient.adjustStock', () => {
+  const client = new SquareCatalogClient();
+  const { inventory } = (client as unknown as { client: SquareClient }).client;
+  const AT = '2026-12-01T10:00:00.000Z';
+  const HOUR = 60 * 60_000;
+  const send = vi.spyOn(inventory, 'batchCreateChanges');
+  const ask = vi.spyOn(inventory, 'batchGetChanges');
+  /** One try, this many hours after the change happened, with Square listing these earlier adjustments. */
+  const tryAfter = async (hours: number, ...made: Record<string, string>[]) => {
+    vi.setSystemTime(Date.parse(AT) + hours * HOUR);
+    ask.mockResolvedValue(listed(...made.map((adjustment) => ({ adjustment }))) as never);
+    await client.adjustStock('V1', -2, 'ebay-sale-1', AT);
+  };
+  const sent = () => {
+    const request = send.mock.calls.at(-1)![0];
+    return { key: request.idempotencyKey, ...request.changes![0].adjustment };
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    send.mockReset().mockResolvedValue({});
+    ask.mockReset();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  afterAll(() => {
+    send.mockRestore();
+    ask.mockRestore();
+  });
+
+  it('sends the very same request again within 12 hours, without asking first', async () => {
+    await tryAfter(0);
+    expect(sent()).toMatchObject({
+      key: 'ebay-sale-1',
+      referenceId: 'ebay-sale-1',
+      occurredAt: AT,
+      fromState: 'IN_STOCK',
+      toState: 'SOLD',
+      quantity: '2',
+    });
+    await tryAfter(11);
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('much later, sends a time Square still takes under a new key, the same for every try of that half day', async () => {
+    await tryAfter(49);
+    expect(ask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        catalogObjectIds: ['V1'],
+        locationIds: ['LOC1'],
+        types: ['ADJUSTMENT'],
+      }),
+    );
+    expect(sent()).toMatchObject({
+      key: 'ebay-sale-1-r4',
+      referenceId: 'ebay-sale-1',
+      occurredAt: '2026-12-03T10:00:00.000Z',
+    });
+    await tryAfter(59);
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+    await tryAfter(60);
+    expect(sent().key).toBe('ebay-sale-1-r5');
+  });
+
+  it('sends nothing when an earlier try was applied after all', async () => {
+    const same = { fromState: 'IN_STOCK', toState: 'SOLD', quantity: '2', occurredAt: AT };
+    await tryAfter(49, { ...same, quantity: '1' }, { ...same, referenceId: 'ebay-sale-1' });
+    await tryAfter(49, same); // made before references were sent
+    expect(send).not.toHaveBeenCalled();
+    // other changes of the same unit are not it
+    await tryAfter(
+      49,
+      { ...same, referenceId: 'ebay-sale-2' },
+      { ...same, quantity: '1' },
+      { ...same, occurredAt: '2026-12-01T10:30:00.000Z' },
+    );
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('sends nothing when Square cannot say, and keeps a long key within its limit', async () => {
+    vi.setSystemTime(Date.parse(AT) + 30 * HOUR);
+    ask.mockRejectedValue(new Error('Service unavailable'));
+    await expect(client.adjustStock('V1', 1, 'k', AT)).rejects.toThrow('Service unavailable');
+    expect(send).not.toHaveBeenCalled();
+    ask.mockResolvedValue(listed() as never);
+    await client.adjustStock('V1', 1, 'k'.repeat(200), AT);
+    expect(sent().key).toBe(`${'k'.repeat(125)}-r2`);
   });
 });

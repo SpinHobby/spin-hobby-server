@@ -19,6 +19,51 @@ describe('parseDraft cleanFrom', () => {
   });
 });
 
+describe('parseDraft official', () => {
+  const official = (host: string) =>
+    parseDraft({
+      ...base,
+      official: { imageUrl: `https://img.${host}/a.jpg`, pageUrl: `https://${host}/item` },
+    }).details.official;
+
+  it("keeps a photo from each makers' site the app uses (gleamshelf apps/local/src/official.ts)", () => {
+    for (const host of [
+      '1kuji.com',
+      'bsp-prize.jp',
+      'bandaispirits.co.jp',
+      'p-bandai.jp',
+      'tamashiiweb.com',
+      'goodsmile.com',
+      'goodsmile.info',
+      'goodsmileus.com',
+      'furyu-hobby.com',
+      'furyuprize.com',
+      'charahiroba.com',
+      'amakuni.info',
+      'megahobby.jp',
+      'union-creative.jp',
+      'one-piece.com',
+      'segaplaza.jp',
+      'sega-prize.com',
+      'taito.co.jp',
+      'megahouse.co.jp',
+      'kotobukiya.co.jp',
+      'alter-web.jp',
+      'maxfactory.jp',
+    ])
+      expect(official(host), host).toMatchObject({ site: host });
+  });
+
+  it('drops one from a site that only looks like a maker’s', () => {
+    for (const host of [
+      'furyuprize.com.evil.example',
+      'notfuryuprize.com',
+      'one-piece.com.example',
+    ])
+      expect(official(host), host).toBeNull();
+  });
+});
+
 describe('parseDraft altText', () => {
   const alt = (altText?: unknown) => parseDraft({ ...base, altText }).details.altText;
 

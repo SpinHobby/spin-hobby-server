@@ -18,6 +18,7 @@ import { FREE_SHIPPING_CODE } from '../discounts/free-shipping-code.js';
 import { OrderAlertsService, type StockIssue } from './order-alerts.service.js';
 import { pickupContact, type OrderDeliveryColumns } from './delivery.js';
 import { localPickupInstructions } from '../../config/pickup.config.js';
+import { lockStock } from './lock-stock.js';
 import { HOLD_TOKEN_HASH, OWN_CHECKING_MESSAGE, holdTokenHash, newHoldToken } from './own-hold.js';
 import { SHORT_AT_PAYMENT, SHORT_MANUAL_ITEMS, type ShortManualItem } from './short-stock.js';
 import {
@@ -47,6 +48,8 @@ export type CreatedOrder =
 const EXPIRED_MESSAGE = 'This checkout expired. Please check out again.';
 const SOLD_OUT_MESSAGE =
   'Sorry, an item in your order has just sold. You have not been charged. Please review your cart and check out again.';
+const NOTHING_TO_PAY_MESSAGE =
+  "An order of $0.00 can't be placed online yet. Please contact us and we'll set it up for you.";
 const CHECKING_MESSAGE =
   "An item in your order may have just sold, and we're still checking whether your earlier payment attempt went through. Please don't pay again yet. The check usually takes 5 to 10 minutes, but it can take longer: if it went through, we'll email your receipt; if it didn't, you haven't been charged and the order will be cancelled.";
 /** The same status as PaymentsService's "couldn't confirm your payment in time": the outcome of an earlier attempt is not known yet. */
@@ -207,7 +210,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       // Shoppers competing for the same variations queue up here. Locks are taken in sorted order so two
       // carts can never deadlock, and are released when this transaction commits.
       const variationIds = input.items.map((i) => i.variationId).sort();
-      await this.lockStock(variationIds, tx);
+      await lockStock(this.db, variationIds, tx);
       // Checkouts using the same code queue up too (after the stock locks, always in this order), so two can't both take its last use.
       const code = input.discountCode?.trim() ? normalizeCode(input.discountCode) : null;
       if (code)
@@ -276,6 +279,8 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         alreadyBought
       )
         return { changed: quote };
+      // no payment can be taken for nothing, so no such order is made (free shipping prices and a code for all the goods, say)
+      if (quote.totalCents <= 0) throw new AppError(NOTHING_TO_PAY_MESSAGE);
       await this.cancelPending(tx, mine, 'superseded', {});
       const settings = await this.store.settings(tx);
       // The tab keeps one token for all its checkouts: a token the server handed out before is kept for this order too, so a tab
@@ -403,12 +408,6 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     throw new AppError(SOLD_OUT_MESSAGE, 409, 'ORDER_EXPIRED');
   }
 
-  /** Makes checkouts and charges for the same variations take turns until `tx` ends. `variationIds` are sorted: see createFromQuote. */
-  private async lockStock(variationIds: string[], tx: Queryable) {
-    for (const id of variationIds)
-      await this.db.exec('select pg_advisory_xact_lock(hashtext($1))', [`stock:${id}`], tx);
-  }
-
   /** The first stock-tracked variation the order no longer fits (the snapshot minus everyone else's holds), or null. */
   private async shortItem(orderId: number, tx?: Queryable): Promise<string | null> {
     const items = await this.db.many<Pick<OrderItemRow, 'square_variation_id'> & { qty: number }>(
@@ -457,7 +456,11 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         [orderId],
         tx,
       );
-      await this.lockStock(items.map((i) => i.square_variation_id).sort(), tx);
+      await lockStock(
+        this.db,
+        items.map((i) => i.square_variation_id),
+        tx,
+      );
       const order = await this.db.one<
         Pick<
           OrderRow,
@@ -915,6 +918,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
           localPickupInstructions(),
           { late },
         ),
+        'order',
       );
       if (sent)
         await this.db.exec(

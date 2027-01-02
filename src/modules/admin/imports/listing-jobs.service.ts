@@ -417,6 +417,7 @@ export class ListingJobsService {
     cutout: { buffer: Buffer; mimetype: string } | null = null,
     clean: { buffer: Buffer; mimetype: string } | null = null,
     cropped: { buffer: Buffer; mimetype: string } | null = null,
+    transparent: { buffer: Buffer; mimetype: string } | null = null,
   ) {
     const job = await this.db.one<JobRow>('select * from public.listing_jobs where id = $1', [
       jobId,
@@ -439,6 +440,9 @@ export class ListingJobsService {
         productRect: details.productRect,
         photoSide: parsePhotoOptions(job.options).photoSide,
         cropped,
+        transparent,
+        // only a draft made again asks for a full draft (tryDraftAgain)
+        job: { id: jobId, remake: !!parsePhotoOptions(job.options).fullDraft },
       },
       clean,
     );

@@ -54,7 +54,8 @@ on a new API route.
    STAGING_DATABASE_URL='<staging session pooler URI>' npm run seed:staging -- --replace
    ```
    It refuses to run against production.
-6. **Sign in**: create an account on the staging site. `OWNER_EMAILS` makes you the owner there too.
+6. **Sign in**: create an account on the staging site. `OWNER_EMAILS` makes you the
+   owner there too, once the address is confirmed with the emailed code.
 
 ## Admin sign-in on staging
 

@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { Db } from '../../src/database/db.service.js';
 import { SquareCatalogClient } from '../../src/integrations/square/square-catalog.client.js';
 import { QuickAddService } from '../../src/modules/admin/products/quick-add.service.js';
+import { SquareSyncService } from '../../src/modules/square-sync/square-sync.service.js';
 import { mockFetch, seedProduct } from '../support/harness.js';
 import { startShop } from '../support/shop.js';
 
@@ -188,7 +189,7 @@ describe('a product the shop already has', () => {
       .send({ productId: 'REM_AP', quantity: 3 })
       .expect(200);
     expect(done.body).toMatchObject({ productId: 'REM_AP', stockCount: 5 });
-    expect(addStock.mock.calls[0].slice(1)).toEqual(['REM_AP', 3]);
+    expect(addStock.mock.calls[0].slice(1)).toEqual(['REM_AP', 3, `draft-${id}`]);
     const after = (await http.get(`/admin/imports/${id}`).set({ Authorization: staff.auth })).body
       .draft;
     expect(after).toMatchObject({ status: 'added', productId: 'REM_AP', imageUrl: null });
@@ -220,6 +221,42 @@ describe('a product the shop already has', () => {
       .draft;
     expect(after).toMatchObject({ status: 'draft', productId: null });
     addStock.mockRestore();
+  });
+
+  it('adds a draft’s units once, also when it is tried again after an error', async () => {
+    const { token } = await connectedApp();
+    const id = (
+      await send(
+        token,
+        draft({ sourceKey: 'restock-again-1', title: 'Rem Animal Parade Figure (Re:Zero)' }),
+      ).expect(200)
+    ).body.id as string;
+    const restock = () =>
+      http
+        .post(`/admin/imports/${id}/restock`)
+        .set({ Authorization: staff.auth })
+        .send({ productId: 'REM_AP', quantity: 1 });
+    const status = async () =>
+      (await http.get(`/admin/imports/${id}`).set({ Authorization: staff.auth })).body.draft.status;
+    const adjust = vi
+      .spyOn(square, 'adjustStock')
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValue(3);
+    const sync = vi
+      .spyOn(shop.app.get(SquareSyncService), 'syncItems')
+      .mockRejectedValue(new Error('Too many requests'));
+    try {
+      await restock().expect(502);
+      expect(await status()).toBe('draft');
+      // Square has the units now: the draft is done, although reading the product back fails
+      await restock().expect(200);
+      expect(await status()).toBe('added');
+      expect(adjust).toHaveBeenCalledTimes(2);
+      expect(adjust.mock.calls[1]).toEqual(adjust.mock.calls[0]);
+    } finally {
+      adjust.mockRestore();
+      sync.mockRestore();
+    }
   });
 });
 
@@ -696,12 +733,30 @@ describe('deciding on a draft', () => {
     add.mockRestore();
   });
 
+  it('asks how many there are before adding, and keeps the draft', async () => {
+    const { token } = await connectedApp();
+    const id = (await send(token, draft({ sourceKey: 'no-stock-typed-1' })).expect(200)).body
+      .id as string;
+    const add = vi.spyOn(quickAdd, 'add').mockResolvedValue({ id: 'SQ_3', name: 'X', photos: 1 });
+    const res = await http
+      .post(`/admin/imports/${id}/add`)
+      .set({ Authorization: staff.auth })
+      .send({ name: 'Lamy', priceCents: 4500, stockCount: null })
+      .expect(400);
+    expect(res.body.error).toMatch(/how many you have/);
+    expect(add).not.toHaveBeenCalled();
+    add.mockRestore();
+    expect(
+      (await http.get(`/admin/imports/${id}`).set({ Authorization: staff.auth })).body.draft.status,
+    ).toBe('draft');
+  });
+
   it('leaves the draft a draft when the add fails, so it can be tried again', async () => {
     const { token } = await connectedApp();
     const id = (await send(token, draft({ sourceKey: 'add-fails-key1' })).expect(200)).body
       .id as string;
     const add = vi.spyOn(quickAdd, 'add').mockRejectedValueOnce(new Error('Square is down'));
-    const body = { name: 'X', priceCents: 1000 };
+    const body = { name: 'X', stockCount: 1, priceCents: 1000 };
     await http
       .post(`/admin/imports/${id}/add`)
       .set({ Authorization: staff.auth })
@@ -891,6 +946,7 @@ describe('Gleamshelf numbers for the dashboard', () => {
         series: d.series,
         categoryId,
         priceCents: 4500,
+        stockCount: 1,
       })
       .expect(200);
     await http
@@ -902,6 +958,7 @@ describe('Gleamshelf numbers for the dashboard', () => {
         series: d.series,
         categoryId,
         priceCents: 4500,
+        stockCount: 1,
       })
       .expect(200);
     await http

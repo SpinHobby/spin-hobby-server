@@ -33,9 +33,13 @@ select sp.id, sp.name, sp.category, cp.category as square_category, sp.category_
        coalesce(sp.price_cents, 0) as price_cents, sp.stock_count, cardinality(sp.images) as photos,
        coalesce(sp.source, 'square') as source,
        sp.status = 'pre' as preorder,
+       -- the barcode and the category path exactly as the feed reads them (CatalogService.feed)
+       coalesce(nullif(sp.jan_code, ''), nullif(v.upc, '')) as barcode, sp.manufacturer, sp.condition, sp.box_condition,
+       (select path from cat_paths where cat_paths.id = sp.category_id) as category_path,
        (coalesce((select path from cat_paths where cat_paths.id = sp.category_id), '') || ' ' || coalesce(sp.category, '')) ~* $1 as in_menu
   from public.storefront_products sp
   join public.catalog_products cp on cp.square_item_id = sp.id
+  left join public.catalog_variations v on v.square_variation_id = sp.variation_id
  where sp.status in ('in', 'low', 'pre')`;
 
 /** Text whose words are right by definition, for spotting misspellings: series names and spellings, shop category names. */
@@ -72,6 +76,11 @@ export class CatalogHealthService {
         source: string;
         in_menu: boolean;
         preorder: boolean;
+        barcode: string | null;
+        manufacturer: string | null;
+        condition: string | null;
+        box_condition: string | null;
+        category_path: string | null;
       }>(FOR_SALE_SQL, [MENU_PATTERN]),
       this.db.many<KnownSeries>('select id, name, aliases from public.series order by lower(name)'),
       this.db.many<{ text: string }>(TRUSTED_TEXT_SQL),
@@ -93,6 +102,11 @@ export class CatalogHealthService {
       source: r.source,
       inMenu: r.in_menu,
       preorder: r.preorder,
+      barcode: r.barcode,
+      manufacturer: r.manufacturer,
+      categoryPath: r.category_path,
+      condition: r.condition,
+      boxCondition: r.box_condition,
     }));
     const vocab = buildVocabulary(
       trusted.map((t) => t.text),

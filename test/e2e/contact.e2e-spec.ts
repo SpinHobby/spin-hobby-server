@@ -156,9 +156,9 @@ describe('the contact form', () => {
     const res = await post().expect(503);
     expect(res.body.code).toBe('CONTACT_BUSY');
     expect(sent()).toHaveLength(2);
-    expect(await app.get(EmailService).send('buyer@gmail.com', 'Your order', '<p>x</p>')).toBe(
-      true,
-    );
+    expect(
+      await app.get(EmailService).send('buyer@gmail.com', 'Your order', '<p>x</p>', 'order'),
+    ).toBe(true);
     // a new day
     await pglite.exec('update public.email_usage set day = day - 1');
     await post().expect(200);
@@ -178,17 +178,39 @@ describe('the contact form', () => {
     expect(sent()[0]).toMatchObject({ to: ['help@spinhobby.com'], reply_to: 'fan@example.com' });
   });
 
+  it.each([
+    ['is down', () => new Response('{}', { status: 500 })],
+    [
+      'gives no answer',
+      () => {
+        throw new Error('timeout');
+      },
+    ],
+  ])(
+    'waits in the queue when Resend %s, and goes out once, to the same Reply-To',
+    async (_, no) => {
+      answer = no;
+      await post().expect(200);
+      answer = () => ({ id: 'e' });
+      expect(await app.get(EmailService).drain()).toBe(1);
+      expect(await app.get(EmailService).drain()).toBe(0);
+      const [first, second] = sent();
+      expect(sent()).toHaveLength(2);
+      expect(second).toEqual(first);
+      expect(second).toMatchObject({ to: ['help@spinhobby.com'], reply_to: 'fan@example.com' });
+    },
+  );
+
   it('never says sent when it was not, and a failed try takes no place', async () => {
     process.env.CONTACT_DAILY_LIMIT = '1';
-    answer = () => new Response('{}', { status: 500 });
+    answer = () =>
+      new Response(JSON.stringify({ name: 'validation_error', message: 'Invalid `reply_to`.' }), {
+        status: 422,
+      });
     expect((await post().expect(503)).body).toMatchObject({
       success: false,
       code: 'CONTACT_NOT_SENT',
     });
-    answer = () => {
-      throw new Error('timeout');
-    };
-    await post().expect(503);
     answer = () => ({ id: 'e' });
     await post().expect(200);
 

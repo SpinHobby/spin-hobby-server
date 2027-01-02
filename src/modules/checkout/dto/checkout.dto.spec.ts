@@ -201,6 +201,29 @@ describe('pickup and gift fields', () => {
     });
   });
 
+  it("a pickup cart's addresses keep only the fields an address has", async () => {
+    const collector = { firstName: ' Hana ', lastName: 'Sato', phone: '416 555 0123' };
+    const pickup = (addresses: object) =>
+      body(CheckoutIntentDto, {
+        ...buyer,
+        quote: { ...cart, delivery: 'pickup' },
+        shipping: collector,
+        ...addresses,
+      }) as Promise<CheckoutIntentDto>;
+    const extra = { note: 'x', more: { a: 1 } };
+    const sent = await pickup({
+      shipping: { ...collector, ...extra },
+      billing: { ...collector, ...extra, address1: ' ' },
+    });
+    expect(sent.shipping).toEqual({ ...collector, firstName: 'Hana' });
+    expect(sent.billing).toEqual({ ...collector, firstName: 'Hana' });
+    // a street makes it a billing address, checked in full
+    expect((await pickup({ billing: { ...toronto, ...extra } })).billing).toEqual(toronto);
+    await expect(pickup({ billing: { city: 'x'.repeat(101) } })).rejects.toMatchObject({
+      message: 'Billing address: the city is too long.',
+    });
+  });
+
   it('takes an optional gift note and tick; no note and no tick by default', async () => {
     const plain = (await body(CheckoutIntentDto, { ...buyer, quote: cart })) as CheckoutIntentDto;
     expect(plain.giftMessage).toBeNull();

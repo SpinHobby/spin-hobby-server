@@ -85,15 +85,17 @@ export class GleamshelfUsageService {
 
   /**
    * One row per address: signing up again replaces the shop's details, the news choice and the time. The consent words are kept only
-   * with news (the words of the box the person ticked); asking for the download alone keeps none. The answer is the same either way.
+   * with news (the words of the box the person ticked); asking for the download alone keeps none. How they heard about Gleamshelf
+   * is replaced only by a new answer: leaving it out the second time keeps the first. The reply is the same either way.
    */
   async signup(s: SignupDto) {
     const news = s.news === true;
     await this.db.exec(
-      `insert into public.gleamshelf_signups (email, shop_name, sells, computer, news, consent_text)
-       values ($1, $2, $3, $4, $5, $6)
+      `insert into public.gleamshelf_signups (email, shop_name, sells, computer, news, consent_text, heard_from)
+       values ($1, $2, $3, $4, $5, $6, $7)
        on conflict (email) do update set shop_name = excluded.shop_name, sells = excluded.sells,
-         computer = excluded.computer, news = excluded.news, consent_text = excluded.consent_text, consented_at = now()`,
+         computer = excluded.computer, news = excluded.news, consent_text = excluded.consent_text, consented_at = now(),
+         heard_from = coalesce(excluded.heard_from, gleamshelf_signups.heard_from)`,
       [
         s.email,
         s.shopName,
@@ -101,6 +103,7 @@ export class GleamshelfUsageService {
         s.computer,
         news,
         news ? SIGNUP_CONSENT[s.lang ?? 'en'] : null,
+        s.heardFrom,
       ],
     );
     return { saved: true };
@@ -117,8 +120,9 @@ export class GleamshelfUsageService {
       consent_text: string | null;
       consented_at: string;
       created_at: string;
+      heard_from: string | null;
     }>(
-      `select id, email, shop_name, sells, computer, news, consent_text, consented_at, created_at
+      `select id, email, shop_name, sells, computer, news, consent_text, consented_at, created_at, heard_from
        from public.gleamshelf_signups order by consented_at desc limit 1000`,
     );
     return rows.map((r) => ({
@@ -131,6 +135,7 @@ export class GleamshelfUsageService {
       consentText: r.consent_text,
       consentedAt: r.consented_at,
       createdAt: r.created_at,
+      heardFrom: r.heard_from,
     }));
   }
 

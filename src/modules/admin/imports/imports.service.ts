@@ -1,7 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import sharp from 'sharp';
 import { createHash, randomBytes, randomInt } from 'node:crypto';
-import { AppError, notFound } from '../../../common/errors.js';
+import { AppError, errorText, notFound } from '../../../common/errors.js';
 import type { PhotoSide } from '../../../common/photo-side.js';
 import { Db } from '../../../database/db.service.js';
 import { IMAGE_TYPES, StorageService } from '../../../integrations/storage/storage.service.js';
@@ -16,7 +16,7 @@ import {
 } from '../categories/category-paths.js';
 import { AdminLog } from '../admin-log.service.js';
 import type { QuickAddDto } from '../products/dto/quick-add.dto.js';
-import { cropToProduct, receivedCrop } from '../products/compose-photo.js';
+import { cropToProduct, receivedCrop, receivedTransparent } from '../products/compose-photo.js';
 import { downloadPhoto } from '../products/download-photo.js';
 import { PhotoBackgroundsService } from '../products/photo-backgrounds.service.js';
 import { QuickAddService } from '../products/quick-add.service.js';
@@ -52,6 +52,8 @@ interface ImportRow {
   details: Record<string, unknown>;
   image_url: string | null;
   cutout_url: string | null;
+  /** The cut-out on its transparent square, finished, when the photo computer sent it: made here when it is used otherwise. */
+  transparent_url: string | null;
   /** The clean product photo: the figure alone, no box print, drawn by the photo computer's model. */
   clean_url: string | null;
   original_url: string | null;
@@ -74,7 +76,7 @@ const NOT_ON_THE_CARD = [
 /** The columns a draft's card is made from. */
 const CARD_COLUMNS =
   'id, status, title, description, category, series, image_url, cutout_url, clean_url, original_url, cropped_url, edited_photos, square_item_id, reject_reason, created_at, decided_at';
-type CardRow = Omit<ImportRow, 'source_key'>;
+type CardRow = Omit<ImportRow, 'source_key' | 'transparent_url'>;
 /** All that is shown of a draft that was added or rejected. */
 type HandledRow = Pick<
   ImportRow,
@@ -111,9 +113,16 @@ function draftPhotos(r: CardRow): { key: PhotoKey; url: string; edited: boolean 
     .map((p) => ({ ...p, url: edits[p.key] ?? p.url, edited: !!edits[p.key] }));
 }
 
+/** The key of a new draft for a photo whose earlier draft was handled: the photo's own and the listing job's id (36 characters), within the column's 128. */
+const keyOfJob = (sourceKey: string, jobId: string) => `${sourceKey.slice(0, 91)}-${jobId}`;
+
 /** What the web lookup read the product as; null when it did not. */
 const readAs = (details: Record<string, unknown>): string | null =>
   (details as Partial<DraftInput['details']>).lookup?.read ?? null;
+
+/** The maker's page the draft's official photos were found on. */
+const officialPage = (r: Pick<ImportRow, 'details'>): string | undefined =>
+  (r.details as Partial<DraftInput['details']>).official?.pageUrl;
 
 /** The draft's edited photos, by photo. */
 const editsOf = (r: Pick<ImportRow, 'edited_photos'>): Partial<Record<PhotoKey, string>> =>
@@ -179,6 +188,7 @@ const present = (r: CardRow, categories: LabelledCategory[]) => ({
  */
 @Injectable()
 export class ImportsService {
+  private readonly logger = new Logger(ImportsService.name);
   /** When wrong pairing codes were tried (by anyone): after too many in ten minutes nothing is accepted, so a code cannot be found by trying them all. */
   private pairingMisses: number[] = [];
 
@@ -339,25 +349,33 @@ export class ImportsService {
       photoSide?: PhotoSide;
       /** The original cropped to the product, when the app made it: the server makes it otherwise. */
       cropped?: { buffer: Buffer; mimetype: string } | null;
+      /** The listing job it answers; `remake` when a draft was to be made again, rather than a photo uploaded. Left out when the app sends it by itself. */
+      job?: { id: string; remake: boolean };
+      /** The cut-out on its transparent square, when the app made it: the server makes it when the draft is added otherwise. */
+      transparent?: { buffer: Buffer; mimetype: string } | null;
     } = {},
     clean: { buffer: Buffer; mimetype: string } | null = null,
   ): Promise<{ id: string; created: boolean; status: ImportStatus; keptOriginal: boolean }> {
     const draft: DraftInput = parseDraft(rawDraft);
+    const finished = await receivedTransparent(source.transparent ?? null, cutout);
     if (!IMAGE_TYPES[image.mimetype])
       throw new AppError('The photo must be a WebP, JPEG or PNG image.');
     await checkCutout(cutout);
     if (clean && !IMAGE_TYPES[clean.mimetype])
       throw new AppError('The clean photo must be a WebP, JPEG or PNG image.');
     const crop = source.cropped ? await receivedCrop(source.cropped) : null;
-    const existing = await this.db.one<ImportRow>(
-      'select * from public.product_imports where source_key = $1',
-      [draft.sourceKey],
-    );
-    if (existing && existing.status !== 'draft')
-      return { id: existing.id, created: false, status: existing.status, keptOriginal: false };
+    const earlier = await this.earlierDraft(draft.sourceKey, source);
+    // a person uploaded the photo on purpose, and its draft was added or rejected: a new draft beside it, with a key of its own
+    const anew = !!earlier && earlier.status !== 'draft' && !!source.job && !source.job.remake;
+    if (earlier && earlier.status !== 'draft' && !anew)
+      return { id: earlier.id, created: false, status: earlier.status, keptOriginal: false };
+    const existing = anew ? null : earlier;
     const stored = await this.storage.uploadImage(image.buffer, image.mimetype, 'imports');
     const storedCutout = cutout
       ? (await this.storage.uploadImage(cutout.buffer, cutout.mimetype, 'imports')).url
+      : null;
+    const storedTransparent = finished
+      ? (await this.storage.uploadImage(finished, 'image/png', 'imports')).url
       : null;
     const storedClean = clean
       ? (await this.storage.uploadImage(clean.buffer, clean.mimetype, 'imports')).url
@@ -382,8 +400,11 @@ export class ImportsService {
       receivedAt: new Date().toISOString(),
     });
     if (existing) {
-      await this.db.exec(
-        'update public.product_imports set title = $2, description = $3, category = $4, series = $5, details = $6, image_url = $7, token_id = $8, cutout_url = $9, original_url = $10, cropped_url = $11, clean_url = $12 where id = $1',
+      // a person's edits were of the photos replaced here; only the photo as taken can still be the same one
+      const { original, ...edits } = editsOf(existing);
+      const kept = !!original && !!originalUrl && originalUrl === existing.original_url;
+      const replaced = await this.db.one<{ id: string }>(
+        "update public.product_imports set title = $2, description = $3, category = $4, series = $5, details = $6, image_url = $7, token_id = $8, cutout_url = $9, original_url = $10, cropped_url = $11, clean_url = $12, edited_photos = $13::jsonb, transparent_url = $14 where id = $1 and status = 'draft' returning id",
         [
           existing.id,
           draft.title,
@@ -397,16 +418,33 @@ export class ImportsService {
           originalUrl,
           croppedUrl,
           storedClean,
+          JSON.stringify(kept ? { original } : {}),
+          storedTransparent,
         ],
       );
+      if (!replaced) {
+        // added or rejected while the files were being stored: it stays as it is
+        await this.storage
+          .deleteImages(
+            [stored.url, storedCutout, storedTransparent, storedClean, croppedUrl].filter(
+              (u): u is string => !!u,
+            ),
+          )
+          .catch(() => undefined);
+        const { status } = await this.draftRow(existing.id);
+        return { id: existing.id, created: false, status, keptOriginal: false };
+      }
       await this.storage
         .deleteImages(
           [
             existing.image_url,
             existing.cutout_url,
+            existing.transparent_url,
             existing.original_url,
             existing.cropped_url,
             existing.clean_url,
+            ...Object.values(edits),
+            kept ? null : original,
           ].filter((u): u is string => !!u && u !== originalUrl),
         )
         .catch(() => undefined);
@@ -418,9 +456,9 @@ export class ImportsService {
       };
     }
     const row = await this.db.one<{ id: string }>(
-      'insert into public.product_imports (source_key, title, description, category, series, details, image_url, token_id, cutout_url, original_url, cropped_url, clean_url) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) returning id',
+      'insert into public.product_imports (source_key, title, description, category, series, details, image_url, token_id, cutout_url, original_url, cropped_url, clean_url, transparent_url) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning id',
       [
-        draft.sourceKey,
+        anew ? keyOfJob(draft.sourceKey, source.job!.id) : draft.sourceKey,
         draft.title,
         draft.description,
         draft.category,
@@ -432,9 +470,34 @@ export class ImportsService {
         originalUrl,
         croppedUrl,
         storedClean,
+        storedTransparent,
       ],
     );
     return { id: row!.id, created: true, status: 'draft' as const, keptOriginal: !!originalUrl };
+  }
+
+  /**
+   * What is here already for a photo that is sent: the row with its key. For a listing job a draft still to review comes first: the one that was
+   * made again (it holds the job's photo), or the one a photo uploaded again was given (`keyOfJob`). When all were handled it is the newest:
+   * a handled draft has no photos any more, and a draft being made again was the last one of its photo.
+   */
+  private async earlierDraft(
+    sourceKey: string,
+    source: { originalUrl?: string | null; job?: { id: string } },
+  ): Promise<ImportRow | null> {
+    if (source.job) {
+      const own = keyOfJob(sourceKey, source.job.id);
+      return this.db.one<ImportRow>(
+        `select * from public.product_imports
+          where original_url = $1::text or source_key = $2
+            or (length(source_key) = length($3::text) and left(source_key, length($3::text) - 36) = left($3::text, -36))
+          order by status = 'draft' desc, coalesce(original_url = $1::text, false) desc, created_at desc limit 1`,
+        [source.originalUrl ?? null, sourceKey, own],
+      );
+    }
+    return this.db.one<ImportRow>('select * from public.product_imports where source_key = $1', [
+      sourceKey,
+    ]);
   }
 
   /** The draft's mark with only the listings the shop has: the app says which they are, and one may have gone since it asked. */
@@ -645,21 +708,10 @@ export class ImportsService {
       [id, adminId, productId],
     );
     if (!claimed) throw new AppError('Someone else just handled this draft.', 409);
+    let stockCount: number;
     try {
-      const stockCount = await this.quickAdd.addStock(adminId, productId, quantity);
-      await this.storage
-        .deleteImages(
-          [row.image_url, row.cutout_url, row.original_url, row.cropped_url, row.clean_url].filter(
-            (u): u is string => !!u,
-          ),
-        )
-        .catch(() => undefined);
-      await this.db.exec(
-        "update public.product_imports set image_url = null, cutout_url = null, original_url = null, cropped_url = null, clean_url = null, edited_photos = '{}'::jsonb where id = $1",
-        [id],
-      );
-      await this.log.write(adminId, 'imports.restocked', id, { productId, quantity, stockCount });
-      return { productId, stockCount };
+      // (named after the draft: when this fails and is tried again, units Square already took are not added twice)
+      stockCount = await this.quickAdd.addStock(adminId, productId, quantity, `draft-${id}`);
     } catch (error) {
       await this.db.exec(
         "update public.product_imports set status = 'draft', decided_by = null, decided_at = null, square_item_id = null where id = $1",
@@ -667,6 +719,29 @@ export class ImportsService {
       );
       throw error;
     }
+    // the units are in: from here on the draft stays handled, whatever happens to its photos
+    try {
+      await this.storage
+        .deleteImages(
+          [
+            row.image_url,
+            row.cutout_url,
+            row.transparent_url,
+            row.original_url,
+            row.cropped_url,
+            row.clean_url,
+          ].filter((u): u is string => !!u),
+        )
+        .catch(() => undefined);
+      await this.db.exec(
+        "update public.product_imports set image_url = null, cutout_url = null, transparent_url = null, original_url = null, cropped_url = null, clean_url = null, edited_photos = '{}'::jsonb where id = $1",
+        [id],
+      );
+      await this.log.write(adminId, 'imports.restocked', id, { productId, quantity, stockCount });
+    } catch (error) {
+      this.logger.warn(`Draft ${id} was added to stock, but not tidied up: ${errorText(error)}`);
+    }
+    return { productId, stockCount };
   }
 
   async get(id: string) {
@@ -712,6 +787,9 @@ export class ImportsService {
             : `This draft has no "${c.key}" photo.`,
           409,
         );
+    // left empty this would mean "not counted", so always available: a draft is something the shop has in hand
+    if (dto.stockCount == null && dto.availability !== 'preorder')
+      throw new AppError('Type how many you have in stock (0 for none yet).');
     if (!choices.some((c) => c.square || c.ebay)) throw new AppError('Choose at least one photo.');
     if (choices.some((c) => c.square) && !choices.some((c) => c.square && c.website !== false))
       throw new AppError(
@@ -751,9 +829,12 @@ export class ImportsService {
           const offered = draftPhotos({ ...row, edited_photos: {} }).find(
             (p) => p.key === c.key,
           )!.url;
-          const copy = await this.copyOfficialPhoto(offered);
+          const copy = await this.copyOfficialPhoto(offered, officialPage(row));
           made.push(copy);
           urls.set(c.key, copy);
+        } else if (row.transparent_url) {
+          // the cut-out on its transparent square, already finished by the photo computer: goes as it is
+          urls.set(c.key, row.transparent_url);
         } else {
           // the cut-out: the product on a transparent square, shown on the shop background
           const transparent = (
@@ -800,7 +881,7 @@ export class ImportsService {
           )
         : await this.merch.create(adminId, dto);
       await this.db.exec(
-        "update public.product_imports set square_item_id = $2, image_url = null, cutout_url = null, original_url = null, cropped_url = null, clean_url = null, edited_photos = '{}'::jsonb where id = $1",
+        "update public.product_imports set square_item_id = $2, image_url = null, cutout_url = null, transparent_url = null, original_url = null, cropped_url = null, clean_url = null, edited_photos = '{}'::jsonb where id = $1",
         [id, product.id],
       );
       for (const [i, e] of ebay.entries())
@@ -815,6 +896,7 @@ export class ImportsService {
         row.original_url,
         row.cropped_url,
         row.clean_url,
+        row.transparent_url,
         ...Object.values(editsOf(row)),
         ...made.filter((u) => !ebay.some((e) => e.url === u)),
       ].filter((u): u is string => !!u && !sent.has(u));
@@ -909,7 +991,7 @@ export class ImportsService {
     const url = asOffered
       ? (draftPhotos({ ...row, edited_photos: {} }).find((p) => p.key === key)?.url ?? photo.url)
       : photo.url;
-    if (isOfficialKey(key) && !editsOf(row)[key]) return this.fetchOfficial(url);
+    if (isOfficialKey(key) && !editsOf(row)[key]) return this.fetchOfficial(url, officialPage(row));
     const bytes = await downloadPhoto(url);
     return {
       bytes,
@@ -963,30 +1045,30 @@ export class ImportsService {
     return row;
   }
 
-  /** The maker's photo, read from the maker's own site only (no redirect elsewhere). */
-  private async fetchOfficial(url: string): Promise<{ bytes: Buffer; type: string }> {
+  /**
+   * The maker's photo, read from the maker's own site only (no redirect elsewhere). The maker's page it was found on goes with it as the Referer:
+   * one-piece.com refuses a picture asked for without it.
+   */
+  private async fetchOfficial(
+    url: string,
+    pageUrl: string | undefined,
+  ): Promise<{ bytes: Buffer; type: string }> {
     if (!isOfficialUrl(url))
       throw new AppError("The official photo is not on a maker's site.", 400);
-    const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(20_000) }).catch(
-      () => null,
-    );
+    const res = await fetch(url, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(20_000),
+      headers: pageUrl && isOfficialUrl(pageUrl) ? { Referer: new URL(pageUrl).href } : {},
+    }).catch(() => null);
     const type = (res?.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
     if (!res?.ok || !IMAGE_TYPES[type])
       throw new AppError("The maker's photo could not be downloaded.", 502);
     return { bytes: Buffer.from(await res.arrayBuffer()), type };
   }
 
-  /** A copy of the maker's photo in our own storage, so the quick add treats it like any other photo. Only makers' official sites, never a redirect elsewhere. */
-  private async copyOfficialPhoto(url: string): Promise<string> {
-    if (!isOfficialUrl(url))
-      throw new AppError("The official photo is not on a maker's site.", 400);
-    const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(20_000) }).catch(
-      () => null,
-    );
-    const type = (res?.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
-    if (!res?.ok || !IMAGE_TYPES[type])
-      throw new AppError("The maker's photo could not be downloaded.", 502);
-    const bytes = Buffer.from(await res.arrayBuffer());
+  /** A copy of the maker's photo in our own storage, so the quick add treats it like any other photo. */
+  private async copyOfficialPhoto(url: string, pageUrl: string | undefined): Promise<string> {
+    const { bytes, type } = await this.fetchOfficial(url, pageUrl);
     return (await this.storage.uploadImage(bytes, type, 'imports')).url;
   }
 
@@ -1002,13 +1084,18 @@ export class ImportsService {
     }
     await this.storage
       .deleteImages(
-        [row.image_url, row.cutout_url, row.original_url, row.cropped_url, row.clean_url].filter(
-          (u): u is string => !!u,
-        ),
+        [
+          row.image_url,
+          row.cutout_url,
+          row.transparent_url,
+          row.original_url,
+          row.cropped_url,
+          row.clean_url,
+        ].filter((u): u is string => !!u),
       )
       .catch(() => undefined);
     await this.db.exec(
-      "update public.product_imports set image_url = null, cutout_url = null, original_url = null, cropped_url = null, clean_url = null, edited_photos = '{}'::jsonb where id = $1",
+      "update public.product_imports set image_url = null, cutout_url = null, transparent_url = null, original_url = null, cropped_url = null, clean_url = null, edited_photos = '{}'::jsonb where id = $1",
       [id],
     );
     await this.log.write(adminId, 'imports.rejected', id, { reason });

@@ -4,6 +4,7 @@ import { RateLimiter } from '../../common/guards/rate-limit.guard.js';
 import { SupabaseAuthClient } from '../../integrations/supabase/supabase-auth.client.js';
 import { DevLogin } from './dev-login.service.js';
 import { EmailCheckService } from './email-check.service.js';
+import { PasswordTries } from './password-tries.js';
 import type { SignupDto } from './dto/signup.dto.js';
 import { SessionService, type Session } from './session.service.js';
 import { StagingAdminLogin } from './staging-admin-login.service.js';
@@ -32,6 +33,8 @@ export function resetSignupLimits() {
 @Injectable()
 export class SignInService {
   private readonly logger = new Logger(SignInService.name);
+  /** Wrong passwords per account, from any address (login only). */
+  readonly passwordTries = new PasswordTries();
 
   constructor(
     private readonly supabase: SupabaseAuthClient,
@@ -68,12 +71,17 @@ export class SignInService {
     };
   }
 
-  /** Email + password, or (staging only) the admin username + password. */
-  login(email: string, password: string): Promise<Session> {
-    if (this.devLogin.enabled()) return this.devLogin.login(email, password);
+  /** Email + password, or (staging only) the admin username + password. Too many wrong passwords for one account have to wait. */
+  login(email: string, password: string, ip: string): Promise<Session> {
+    if (this.devLogin.enabled())
+      return this.passwordTries.run(email, ip, () => this.devLogin.login(email, password));
     const admin = stagingAdmin();
-    if (isStagingAdminLogin(admin, email)) return this.stagingAdminLogin.login(admin, password);
-    return this.signInWithPassword(email, password);
+    // the username and the account's own address are one account
+    if (isStagingAdminLogin(admin, email))
+      return this.passwordTries.run(admin.email, ip, () =>
+        this.stagingAdminLogin.login(admin, password),
+      );
+    return this.passwordTries.run(email, ip, () => this.signInWithPassword(email, password));
   }
 
   /**
@@ -121,6 +129,7 @@ export class SignInService {
       await this.supabase.createCustomer(dto);
       session = await this.signInWithPassword(dto.email, dto.password);
     }
+    this.passwordTries.remember(dto.email, ip);
     // The first code goes out now; if the mailer is down the customer can ask again from the welcome step. Over the shop's
     // email limit it waits in the queue, and the website tells the customer it will arrive later.
     const code = await this.emailCheck
@@ -142,15 +151,31 @@ export class SignInService {
     return { success: true };
   }
 
-  /** Sets a new password for the signed-in account. A reset link signs the person in first, then lands here. */
-  async changePassword(accessToken: string, password: string) {
+  /**
+   * Sets a new password for the signed-in account. A reset link signs the person in first, then lands here; their address then counts
+   * as the account's own, so the new password works at once even while other addresses have to wait.
+   */
+  async changePassword(accessToken: string, password: string, email: string, ip: string) {
     if (this.devLogin.enabled())
       throw new AppError('Changing passwords is not available right now.', 503);
     await this.supabase.changeOwnPassword(accessToken, password);
+    this.passwordTries.remember(email, ip);
     return { success: true };
   }
 
-  refresh(refreshToken: string): Promise<Session> {
+  /** Trades a refresh token for a fresh session. The address then counts as the account's own (see PasswordTries). */
+  async refresh(refreshToken: string, ip: string): Promise<Session> {
+    const session = await this.refreshed(refreshToken);
+    this.recognise(session.user.email, ip);
+    return session;
+  }
+
+  /** An accepted session at this address: other people's wrong passwords don't stop a password sign-in from it. */
+  recognise(email: string, ip: string) {
+    this.passwordTries.recognise(email, ip);
+  }
+
+  private refreshed(refreshToken: string): Promise<Session> {
     if (this.devLogin.enabled() && refreshToken.startsWith('dev:')) {
       const email = refreshToken.slice('dev:'.length);
       return this.devLogin.login(email, this.devLogin.passwordFor(email));

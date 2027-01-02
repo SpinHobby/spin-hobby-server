@@ -279,6 +279,68 @@ describe('a pickup quote and order are priced on the server', () => {
   });
 });
 
+describe('a code that leaves nothing to pay', () => {
+  const code = (body: Record<string, unknown>) =>
+    http.post('/admin/discounts').set('Authorization', owner.auth).send(body).expect(200);
+  const orders = async () =>
+    (await pglite.query<{ n: number }>('select count(*)::int as n from public.orders')).rows[0].n;
+  const withCode = (discountCode: string, delivery: 'ship' | 'pickup') => ({
+    quote: { ...cart(delivery), discountCode },
+  });
+  const settings = (body: Record<string, unknown>) =>
+    http.put('/admin/settings').set('Authorization', owner.auth).send(body).expect(200);
+
+  it('is not taken on a pickup order: the quote says why, and no order is made', async () => {
+    pickupOn();
+    await code({ code: 'POINTS50', kind: 'amount', value: 5000, maxUses: 1 });
+    const message =
+      "This code covers the whole order, and an order of $0.00 can't be placed online yet. Add another item, or contact us and we'll set it up for you.";
+    const priced = (
+      await http.post('/cart/quote').send(withCode('POINTS50', 'pickup').quote).expect(200)
+    ).body;
+    expect(priced).toMatchObject({ discount: null, discountMessage: message, totalCents: 4095 });
+
+    const before = await orders();
+    const refused = await intent(withCode('POINTS50', 'pickup')).expect(409);
+    expect(refused.body).toMatchObject({
+      code: 'CART_CHANGED',
+      quote: { discount: null, discountMessage: message, totalCents: 4095 },
+    });
+    expect(await orders()).toBe(before);
+    const uses = await pglite.query<{ uses: number }>(
+      "select uses from public.discount_codes where code = 'POINTS50'",
+    );
+    expect(uses.rows).toEqual([{ uses: 0 }]);
+
+    // shipped, there is still shipping to pay, so it works as before
+    const shipped = (
+      await http.post('/cart/quote').send(withCode('POINTS50', 'ship').quote).expect(200)
+    ).body;
+    expect(shipped).toMatchObject({ discountCents: 3900, discountMessage: null });
+    expect(shipped.totalCents).toBeGreaterThan(0);
+  });
+
+  it('makes no order of $0.00 on a shipped cart either, when shipping is free', async () => {
+    await code({ code: 'ALLFREE', kind: 'percent', value: 100 });
+    const { shipping_standard_cents } = (
+      await pglite.query<{ shipping_standard_cents: number }>(
+        'select shipping_standard_cents from public.store_settings',
+      )
+    ).rows[0];
+    await settings({ shipping_standard_cents: 0 });
+    try {
+      const before = await orders();
+      const refused = await intent(withCode('ALLFREE', 'ship'), 'ship').expect(400);
+      expect(refused.body.error).toBe(
+        "An order of $0.00 can't be placed online yet. Please contact us and we'll set it up for you.",
+      );
+      expect(await orders()).toBe(before);
+    } finally {
+      await settings({ shipping_standard_cents });
+    }
+  });
+});
+
 describe('the emails say pickup', () => {
   it("the buyer's receipt says pickup and repeats the instructions; the shop's alert says pickup", async () => {
     const { orderId, mail } = await paidPickup();
@@ -395,15 +457,15 @@ describe('staff mark a pickup order ready, then picked up', () => {
     await http.post('/admin/orders/999999/picked-up').set('Authorization', staff.auth).expect(404);
   });
 
-  it('a failed ready email can be sent again, and once it is out a press sends nothing', async () => {
+  it('a refused ready email can be sent again, and once it is out a press sends nothing', async () => {
     const { orderId } = await paidPickup();
     const press = () =>
       http
         .post(`/admin/orders/${orderId}/pickup-ready`)
         .set('Authorization', staff.auth)
         .expect(200);
-    const down = mockFetch({
-      'api.resend.com': () => new Response('{"message":"down"}', { status: 500 }),
+    const refusing = mockFetch({
+      'api.resend.com': () => new Response('{"message":"refused"}', { status: 422 }),
     });
     try {
       expect((await press()).body).toMatchObject({
@@ -412,7 +474,7 @@ describe('staff mark a pickup order ready, then picked up', () => {
         buyerHasEmail: false,
       });
     } finally {
-      down.restore();
+      refusing.restore();
     }
     const mail = providers();
     try {

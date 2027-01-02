@@ -24,6 +24,6 @@ import { StagingAdminLogin } from './staging-admin-login.service.js';
     SignInService,
     EmailCheckService,
   ],
-  exports: [AuthService],
+  exports: [AuthService, SignInService],
 })
 export class AuthModule {}

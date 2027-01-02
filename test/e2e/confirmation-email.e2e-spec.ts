@@ -30,11 +30,13 @@ const cart = (variationId: string, quantity = 1) => ({
   country: 'CA',
   province: 'AB',
 });
-const checkout = async (variationId: string, quantity = 1) => {
+const checkout = async (variationId: string, quantity = 1, more: string[] = []) => {
+  const quote = cart(variationId, quantity);
+  for (const id of more) quote.items.push({ variationId: id, quantity: 1 });
   const res = await http
     .post('/checkout/intent')
     .send({
-      quote: cart(variationId, quantity),
+      quote,
       email: 'fan@example.com',
       billing: address,
       shipping: address,
@@ -51,6 +53,15 @@ const events = async (orderId: number) =>
       [orderId],
     )
   ).rows.map((r) => r.event_type);
+
+/** This order's receipt in the queue, not sent yet. */
+const waiting = async (orderId: number) =>
+  (
+    await pglite.query(
+      "select 1 from public.email_queue where to_email = 'fan@example.com' and subject like $1 and sent_at is null",
+      [`%#${orderId} is confirmed`],
+    )
+  ).rows;
 
 const unique = () => Math.random().toString(36).slice(2);
 const square = (resend: () => unknown) =>
@@ -153,6 +164,23 @@ describe('order confirmation email', () => {
       await pay(orderId).expect(200);
       expect(emails(mail)[0].body.html).toContain('(pre-order)');
       expect(emails(mail)[0].body.html).toContain('pre-order items ship');
+      // nothing in it can be packed yet, so no packing time and no tracking are promised
+      expect(emails(mail)[0].body.html).not.toContain('pack your order within');
+      expect(emails(mail)[0].body.html).not.toContain('email you tracking');
+    } finally {
+      mail.restore();
+    }
+  });
+
+  it('names no packing time when only some of the items are pre-orders', async () => {
+    const mail = square(() => ({ id: 'e3' }));
+    try {
+      const orderId = await checkout('FIG1_V', 1, ['PRE1_V']);
+      await pay(orderId).expect(200);
+      const html: string = emails(mail)[0].body.html;
+      expect(html).not.toContain('pack your order within');
+      expect(html).toContain("We'll email you tracking when your order ships.");
+      expect(html).toContain('pre-order items ship');
     } finally {
       mail.restore();
     }
@@ -165,7 +193,9 @@ describe('order confirmation email', () => {
       const res = await pay(orderId).expect(200);
       expect(res.body.status).toBe('paid');
       expect(emails(mail)).toHaveLength(1);
-      expect(await events(orderId)).toEqual(['created', 'paid']); // no confirmation recorded
+      // the receipt waits for the next round
+      expect(await events(orderId)).toEqual(['created', 'paid', 'confirmation_emailed']);
+      expect(await waiting(orderId)).toHaveLength(1);
     } finally {
       mail.restore();
     }
@@ -178,7 +208,8 @@ describe('order confirmation email', () => {
     try {
       const orderId = await checkout('FIG1_V');
       expect((await pay(orderId).expect(200)).body.status).toBe('paid');
-      expect(await events(orderId)).toEqual(['created', 'paid']);
+      expect(await events(orderId)).toEqual(['created', 'paid', 'confirmation_emailed']);
+      expect(await waiting(orderId)).toHaveLength(1);
     } finally {
       mail.restore();
     }

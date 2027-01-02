@@ -38,7 +38,8 @@ src/
 supabase/migrations/ the database schema, as numbered SQL files
 test/e2e/            tests that call real routes against a real (in-memory) Postgres
 test/support/        helpers for those tests
-scripts/             dev-local.mjs (npm run dev:local) and the staging seed script
+scripts/             dev-local.mjs (npm run dev:local), the staging seed script and the payment sandbox check
+                     (npm run payments:sandbox, docs/PAYMENTS-SANDBOX.md)
 ```
 
 ### The feature modules (`src/modules`)
@@ -217,11 +218,13 @@ The server never trusts prices from the browser: step 2 always recalculates from
 ### What a parcel weighs, and what shipping it costs
 
 `ShippingRatesService` prices a cart as one parcel. Each part of an item's packed size (weight, length, width, height) comes from the
-product, else the nearest category that has it, else the shop's default (`shipping/packed-size.ts`). Two staff endpoints
-(`AdminShippingService`) read the same sizes and rates:
+product, else the nearest category that has it, else the shop's default (`shipping/packed-size.ts`). Staff endpoints
+(`AdminShippingService`) use the same sizes and rates:
 
 - `GET /admin/shipping/packed-sizes`: how many visible products use their own size, their category's, or only the shop's default, with
-  the list of the last ones. A product counts as having its own size when any part of it is set.
+  the list of the last ones and the shop categories whose size would cover them. A product counts as having its own size when any part
+  of it is set.
+- `PUT /admin/shipping/packed-sizes`: saves the own size of up to 200 products at once, all or none.
 - `POST /admin/products/:id/shipping-range`: the cheapest courier's full price for one of the product to a few fixed places, before the
   free-shipping rule. It asks EasyPost (kept for 20 minutes, like checkout's), buys nothing, and says when it is the shop's flat price.
 
@@ -231,7 +234,7 @@ Every product is one row in `catalog_products`, and `source` says where it is ma
 
 - **Show / hide** (`PUT /admin/products/:id/visibility`): sets `is_visible`. For a Square item it also adds or removes the "not for the website" category *in Square* (`SquareCatalogClient.setItemHidden`), so Square and the website agree. The product is never deleted.
   - **What Square says is hidden** is decided in one place, `integrations/square/visibility.ts`, and used by the sync, the webhook refresh and the toggle: the item carries our "not for the website" category, **or** Square itself says so (online visibility "Hidden", or the item is not sold at our location). Our toggle can only write the category, so showing an item that Square itself hides returns a clear 409 ("show it in the Square Dashboard") instead of silently doing nothing. The sync log line reports how many items are hidden.
-- **Move to Square** (`POST /admin/products/:id/transfer-to-square`, owner only; `ProductTransferService`): creates the item in Square, copies the photos and stock, carries over what only we hold (metadata, wishlists, shoppers' notes, restock alerts), marks the old row as replaced (`replaced_by` points at the new id), then deletes its photo files from our storage and finally the old row itself, so the product exists once. Past orders keep their own copy of the name, price and photo, so they are unaffected. Before anything is deleted here it **checks the copy** (as our database sees it after a sync: name, price, stock, photo count, hidden state). If the check or any step fails, it **reverts**: the copy is deleted from Square again (`SquareCatalogClient.deleteItem`) and the product stays exactly as it was. If Square will not delete the copy, `replaced_by` stays on the old row so the next try reuses it instead of making a second one. Photos are only deleted after Square has accepted all of them and the check passed.
+- **Move to Square** (`POST /admin/products/:id/transfer-to-square`, owner only; `ProductTransferService`): creates the item in Square, copies the photos and stock, carries over what only we hold (metadata, rewards rules, wishlists, shoppers' notes, restock alerts), marks the old row as replaced (`replaced_by` points at the new id), then deletes its photo files from our storage and finally the old row itself, so the product exists once. Past orders keep their own copy of the name, price and photo, so they are unaffected; `moved_products` keeps which Square variation each old id became, so a refund that restocks such an order adds the unit to Square's count. Before anything is deleted here it **checks the copy** (as our database sees it after a sync: name, price, stock, photo count, hidden state). If the check or any step fails, it **reverts**: the copy is deleted from Square again (`SquareCatalogClient.deleteItem`) and the product stays exactly as it was. If Square will not delete the copy, `replaced_by` stays on the old row so the next try reuses it instead of making a second one. Photos are only deleted after Square has accepted all of them and the check passed. The move is refused (409 `OPEN_CHECKOUT`) while an unpaid order for the product is open; while it runs the product can't be bought, and if its stock changes meanwhile the move is undone. A move cut short by a restart leaves the product off sale until **Move to Square** is pressed again.
 - **Staying up to date:** the app updates its own rows right after each action, and Square's `catalog.version.updated` webhook asks `SquareSyncService.requestSync()` for a (debounced) re-sync, so edits made in the Square dashboard show up within seconds. The 15-minute sync is the safety net. After each sync, `PhotoCleanupService` finishes any move that stopped before cleanup (photos, then the old row).
 
 ### Photos of a Square product
@@ -259,13 +262,24 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   an order is paid.
 - When a shopper starts checkout, their items are **held** for `ORDER_HOLD_MINUTES` (30). Available
   stock everywhere is `stock − holds`, so two people can't buy the last one.
+- A paid **pre-order of a hand-entered product** takes nothing off our count. Its units are kept back from everyone else
+  (`RESERVED_PREORDER`, `orders/reserved-preorder.ts`) until the order ships, which takes them off the count. So when the
+  stock arrives, staff enter **every** unit they have; the product's admin page says how many the shop keeps back. Product
+  pages show the count itself, so one can still say "in stock" until the cart refuses it.
 - **Square never hears of a PayPal sale**, so its next stock update puts the sold unit back in our copy of the count. With
   `HOLD_PAYPAL_UNITS=on` (off by default) quotes and checkout keep such a unit out of reach until its order is shipped,
   refunded or cancelled, or 30 days after payment (`orders/outside-square.ts`, the rule the oversell alerts always use).
   Staff then lower Square's count when they ship the order: before that the unit is taken off twice, and if nobody does it
   the unit is for sale again. Product pages show the snapshot itself, so one can still say "in stock" until the cart or
-  checkout refuses it. An in-stock unit bought together with a pre-order is not covered: that order is
-  `preorder_reserved`, not `paid`.
+  checkout refuses it.
+  - An in-stock unit bought **together with a pre-order** is held too, until the whole order ships: for 30 days after its
+    payment or after the end of the latest release month among its pre-orders, whichever is later, and for 180 days after
+    payment when a pre-order has no release month. The month is read from the product as it is now.
+  - An order whose items were recorded as back on sale (`orders.restocked_at`) holds nothing. Only the refund that completes
+    an order's refund can put its items back, and then all of them.
+  - **Limit:** a part refund does not say which units it was for, so the order keeps holding all of them until it ships, is
+    refunded in full or runs out of time. A unit held for nothing is better than one sold twice.
+  - The same orders are the ones the oversell alerts suspect, whether the setting is on or off.
 - A background job cancels unpaid orders after the hold ends, except one whose charge is unsure (asked for, with no
   definite answer yet): that one keeps its items and its code use held, with no time limit, until the provider answers
   or staff cancel it (`orders/unsure-charge.ts`). A payment arriving for an expired order is refused (`ORDER_EXPIRED`)
@@ -388,8 +402,30 @@ Everything that costs money is a separate, optional step the admin ticks; nothin
   never past the limit. If the limit was reached meanwhile, the money has already moved at the price the buyer saw:
   the order stands, the code is not counted again, and `code_over_limit` in the order's history tells the owner.
 - The cashier tool keeps in-person-only items (convention one-offs) off the website by putting them in a special Square category (`CASHIER_CATEGORY_ID`). The sync still copies them, but marks them not visible, so the shop never shows them and the admin lists them as "hidden".
-- The sync hides products deleted in Square (never hand-entered ones), unless that would hide more
+- An item archived in Square ("Zero & hide", or by hand there) is copied too, and is hidden until it is unarchived.
+- A stock count from Square's webhook is used only for the shop's own location, and only when it is not older than the count already held.
+- The sync hides products deleted in Square (never hand-entered ones, nor one added while it was reading), unless that would hide more
   than `SQUARE_SYNC_RETIRE_MAX_RATIO` of them: that looks like a mistake, so it's skipped.
+
+## Slowing down guesses
+
+Beside the limits per IP address (`common/guards/rate-limit.guard.ts`), two counters look at what is being tried. Both are off with
+`THROTTLE_DISABLED=true`.
+
+- **Passwords, per account** (`auth/password-tries.ts`, `common/guards/failure-backoff.ts`): after 10 wrong passwords in 15 minutes
+  for one email, from any addresses, `POST /auth/login` answers 429 `TOO_MANY_TRIES` with `Retry-After` for 1 minute, then lets one
+  try through, and waits 2, 5 and then 15 minutes after each further wrong one. An hour without a wrong password starts it again. An
+  email that has no account is answered the same. An address where the account signed in with its password, set one (a reset link, or
+  sign-up), or used a session (`GET /auth/me`, `POST /auth/refresh`; so also Google and Discord, and a session from before a deploy)
+  in the last 30 days has a count of its own, so someone else's guesses don't keep the owner out there. After a deploy a browser that
+  is signed out is not recognised until it signs in or sets a new password. Only the answer "wrong password" counts, never an outage or Supabase's own limit. Google, Discord and the password reset are not affected.
+- **Discount codes that do not exist, per address** (`discounts/unknown-codes.ts`): each distinct code counts once. After 15 in an
+  hour the ones already sent are answered without a look-up; after 40 only codes that address has had right are looked up, and any
+  other is answered "That code isn't valid." The cart is always priced and checkout is never blocked.
+
+An IPv6 address counts as its /64 network. Emails, codes and addresses are kept only as keyed hashes, and the log line written when a
+limit is first reached names none of them. The counters are in memory: **they start again on every deploy and restart, and each
+process has its own**.
 
 ## One copy of the server at a time
 
@@ -397,6 +433,7 @@ The server is built to run as **one instance**. Three things live in that one pr
 instance (Render's "scale to 2") would not share them:
 
 - **Rate limits** (`common/guards/rate-limit.guard.ts`): each instance would count on its own, so every limit doubles.
+  The same goes for the counters under "Slowing down guesses".
 - **The timers**: the Square sync, the eBay order check and reconcile, and expiring unpaid orders
   (`square-sync.service.ts`, `ebay-sync.service.ts`, `orders.service.ts`). Each instance would run its own.
 - **In-process signals** (`common/inventory-events.ts`, `common/photo-events.ts`): only heard on the instance that sent them.

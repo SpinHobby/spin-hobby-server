@@ -43,6 +43,32 @@ describe('EventDto', () => {
     });
   });
 
+  it('tells a venue and link that were not sent apart from ones cleared', async () => {
+    const older = await body({ name: 'x' });
+    expect([older.venue, older.link]).toEqual([undefined, undefined]);
+    expect(await body({ name: 'x', venue: ' ', link: '' })).toMatchObject({
+      venue: '',
+      link: null,
+    });
+    expect(
+      await body({ name: 'x', venue: ' Genesis Centre ', link: ' https://example.com/con ' }),
+    ).toMatchObject({ venue: 'Genesis Centre', link: 'https://example.com/con' });
+  });
+
+  it.each([
+    'http://example.com',
+    'javascript:alert(1)',
+    '/events',
+    '//example.com',
+    'example.com',
+    'https://user:pass@example.com',
+    5,
+  ])('refuses the link %s', async (link) => {
+    await expect(body({ name: 'x', link })).rejects.toMatchObject({
+      message: expect.stringMatching(/^Invalid event link: /),
+    });
+  });
+
   it('needs a name', async () => {
     await expect(body({})).rejects.toMatchObject({ message: 'name is required.' });
   });

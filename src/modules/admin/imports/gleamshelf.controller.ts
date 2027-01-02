@@ -55,16 +55,28 @@ const PHOTO_AND_CUTOUT = FileFieldsInterceptor(
   ],
   { limits: { fileSize: 6 * 1024 * 1024 } },
 );
-/** A listing result can also carry `cropped`: the uploaded photo cropped to the product (docs/GLEAMSHELF.md). Left out, the server makes it. */
-const LISTING_PHOTOS = FileFieldsInterceptor(
-  ['photo', 'cutout', 'clean', 'cropped'].map((name) => ({ name, maxCount: 1 })),
+/** A job's result can also carry `transparent`: the finished transparent photo (docs/GLEAMSHELF.md). Left out, the server makes it. */
+const JOB_PHOTOS = FileFieldsInterceptor(
+  ['photo', 'cutout', 'clean', 'transparent'].map((name) => ({ name, maxCount: 1 })),
   { limits: { fileSize: 6 * 1024 * 1024 } },
 );
-type PhotoFiles = Partial<Record<'photo' | 'cutout' | 'clean' | 'cropped', Upload[]>>;
+/** A listing result also `cropped`: the uploaded photo cropped to the product. Left out, the server makes it. */
+const LISTING_PHOTOS = FileFieldsInterceptor(
+  ['photo', 'cutout', 'clean', 'cropped', 'transparent'].map((name) => ({ name, maxCount: 1 })),
+  { limits: { fileSize: 6 * 1024 * 1024 } },
+);
+type PhotoFiles = Partial<
+  Record<'photo' | 'cutout' | 'clean' | 'cropped' | 'transparent', Upload[]>
+>;
 const photoFiles = (files: PhotoFiles | undefined) => {
   const file = files?.photo?.[0];
   if (!file) throw new AppError('photo is required');
-  return { file, cutout: files?.cutout?.[0] ?? null, clean: files?.clean?.[0] ?? null };
+  return {
+    file,
+    cutout: files?.cutout?.[0] ?? null,
+    clean: files?.clean?.[0] ?? null,
+    transparent: files?.transparent?.[0] ?? null,
+  };
 };
 
 /**
@@ -189,15 +201,15 @@ export class GleamshelfController {
   @UseGuards(GleamshelfTokenGuard)
   @ApiBearerAuth()
   @ApiConsumes('multipart/form-data')
-  @UseInterceptors(PHOTO_AND_CUTOUT)
+  @UseInterceptors(JOB_PHOTOS)
   async result(
     @AppToken() tokenId: string,
     @Param('id', ParseUUIDPipe) id: string,
     @UploadedFiles() files: PhotoFiles | undefined,
     @Body() dto: JobResultDto,
   ) {
-    const { file, cutout } = photoFiles(files);
-    await this.jobs.submit(tokenId, id, dto.details, file, cutout);
+    const { file, cutout, transparent } = photoFiles(files);
+    await this.jobs.submit(tokenId, id, dto.details, file, cutout, transparent);
     return { success: true };
   }
 
@@ -256,7 +268,7 @@ export class GleamshelfController {
     @UploadedFiles() files: PhotoFiles | undefined,
     @Body() dto: ListingResultDto,
   ) {
-    const { file, cutout, clean } = photoFiles(files);
+    const { file, cutout, clean, transparent } = photoFiles(files);
     const cropped = files?.cropped?.[0] ?? null;
     return {
       success: true,
@@ -269,6 +281,7 @@ export class GleamshelfController {
         cutout,
         clean,
         cropped,
+        transparent,
       )),
     };
   }

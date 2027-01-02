@@ -1,10 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { AppError, errorText, notFound } from '../../../common/errors.js';
-import { Db } from '../../../database/db.service.js';
+import { Db, type Queryable } from '../../../database/db.service.js';
 import type { CatalogProductRow } from '../../../database/rows.js';
 import { SquareCatalogClient } from '../../../integrations/square/square-catalog.client.js';
 import { squareAccessToken, squareLocationId } from '../../../config/square.config.js';
 import { PhotoCleanupService } from '../../catalog/photo-cleanup.service.js';
+import { lockStock } from '../../orders/lock-stock.js';
 import { SquareSyncService } from '../../square-sync/square-sync.service.js';
 import { StoreService } from '../../store/store.service.js';
 import { AdminLog } from '../admin-log.service.js';
@@ -22,6 +23,21 @@ interface LocalProduct extends Pick<
   availability: string | null;
 }
 
+/**
+ * Stock not counted: always available, so Square must not count it either. One sold ahead (pre-order, backorder) stays counted in Square:
+ * it must not become endless once it is an ordinary product again.
+ */
+const notCounted = (p: LocalProduct) =>
+  p.stock == null && p.availability !== 'preorder' && p.availability !== 'backorder';
+
+/** A checkout for the product is still unpaid, or its payment is still unsure, so its units can't be handed over to Square yet. */
+const openCheckout = () =>
+  new AppError(
+    'Someone is checking out with this product right now. Try again in about 30 minutes.',
+    409,
+    'OPEN_CHECKOUT',
+  );
+
 /** Square's own message, shown to the admin instead of a generic server error. */
 function fromSquare(error: unknown): never {
   if (error instanceof AppError) throw error;
@@ -35,6 +51,7 @@ function fromSquare(error: unknown): never {
  */
 @Injectable()
 export class ProductTransferService {
+  private readonly logger = new Logger(ProductTransferService.name);
   private readonly moving = new Set<string>();
   /** Products being zeroed and hidden right now (a double click doesn't start a second run). */
   private readonly zeroing = new Set<string>();
@@ -211,6 +228,10 @@ export class ProductTransferService {
    *  4. retires the old hand-entered row and deletes its photos from our storage.
    * Square gives the product a new id; the old id stays on past orders. If it stops half way, running it again
    * continues where it stopped (it never creates a second copy in Square).
+   *
+   * Nobody can check out with the product while it moves (takeOffSale), and it is not moved while someone already is: the count
+   * Square gets must still be the shop's own count when the old row is retired. Whenever the move ends without that, the product is
+   * back on sale here.
    */
   async transferToSquare(adminId: string, itemId: string) {
     if (!squareAccessToken() || !squareLocationId())
@@ -218,16 +239,16 @@ export class ProductTransferService {
     if (this.moving.has(itemId)) throw new AppError('This product is already being moved.', 409);
     this.moving.add(itemId);
     try {
-      const product = await this.loadLocal(itemId);
-      if (!product.is_active) {
+      const loaded = await this.loadLocal(itemId);
+      if (!loaded.is_active) {
         // Already moved: report where it went and make sure nothing is left over. Never touches Square again
         // (that would reset its stock to the old number).
-        if (!product.replaced_by)
+        if (!loaded.replaced_by)
           throw new AppError('This product is retired, so it cannot be moved.');
         const photosRemoved = await this.photos.purgeReplacedProducts().catch(() => 0);
         return {
-          id: product.replaced_by,
-          name: product.name,
+          id: loaded.replaced_by,
+          name: loaded.name,
           photosMoved: 0,
           photosRemoved,
           alreadyMoved: true,
@@ -241,23 +262,30 @@ export class ProductTransferService {
         )
       ).map((p) => p.image_url);
 
-      // A copy left in Square by an earlier attempt is reused, unless it has been removed since.
-      let squareId = product.replaced_by;
-      if (squareId && !(await this.square.getItem(squareId).catch(() => null))?.item) {
-        await this.db.exec(
-          'update public.catalog_products set replaced_by = null where square_item_id = $1',
-          [itemId],
-        );
-        squareId = null;
-      }
-      squareId ??= await this.createInSquare(product);
+      const product = { ...loaded, stock: await this.takeOffSale(loaded) };
+      let squareId: string | null;
       try {
-        await this.addPhotosAndStock(squareId, product, photoUrls);
-        await this.sync.syncItems([squareId]).catch(fromSquare);
-        await this.verifyCopy(product, squareId, photoUrls.length);
-        await this.carryOver(product, squareId);
+        // A copy left in Square by an earlier attempt is reused, unless it has been removed since.
+        squareId = product.replaced_by;
+        if (squareId && !(await this.square.getItem(squareId).catch(() => null))?.item) {
+          await this.db.exec(
+            'update public.catalog_products set replaced_by = null where square_item_id = $1',
+            [itemId],
+          );
+          squareId = null;
+        }
+        squareId ??= await this.createInSquare(product);
+        try {
+          await this.addPhotosAndStock(squareId, product, photoUrls);
+          await this.sync.syncItems([squareId]).catch(fromSquare);
+          await this.verifyCopy(product, squareId, photoUrls.length);
+          await this.carryOver(product, squareId);
+        } catch (error) {
+          throw await this.revert(product, squareId, error);
+        }
       } catch (error) {
-        throw await this.revert(product, squareId, error);
+        await this.backOnSale(itemId);
+        throw error;
       }
 
       let photosRemoved = 0;
@@ -300,6 +328,74 @@ export class ProductTransferService {
     return product;
   }
 
+  /** The product's variations, with their stock locked until `tx` ends: no checkout or charge for them starts meanwhile. */
+  private async lockVariations(itemId: string, tx: Queryable): Promise<string[]> {
+    const ids = (
+      await this.db.many<{ id: string }>(
+        'select square_variation_id as id from public.catalog_variations where square_item_id = $1',
+        [itemId],
+        tx,
+      )
+    ).map((v) => v.id);
+    await lockStock(this.db, ids, tx);
+    return ids;
+  }
+
+  /** Whether an unpaid order for any of these is open: inside its hold, or with a payment that may still arrive. */
+  private async hasOpenCheckout(variationIds: string[], tx: Queryable): Promise<boolean> {
+    return !!(await this.db.one(
+      `select 1 from public.orders o
+         join public.order_items it on it.order_id = o.id
+        where o.status = 'pending' and it.square_variation_id = any($1::text[])
+        limit 1`,
+      [variationIds],
+      tx,
+    ));
+  }
+
+  /** The product's own stock count, which a payment or refund can't change until `tx` ends. */
+  private async lockedStock(product: LocalProduct, tx: Queryable): Promise<number | null> {
+    const row = await this.db.one<{ quantity: number | null }>(
+      'select quantity from public.inventory_snapshots where square_variation_id = $1 for update',
+      [product.default_variation_id],
+      tx,
+    );
+    return row?.quantity ?? null;
+  }
+
+  /**
+   * Before anything happens in Square: the product can't be bought from here on, and its stock is read as it is then. Refused while
+   * someone is checking out with it; it then stays on sale, or comes back on sale if a restart cut an earlier move short.
+   */
+  private async takeOffSale(product: LocalProduct): Promise<number | null> {
+    const ready = await this.db.transaction(async (tx) => {
+      const ids = await this.lockVariations(product.square_item_id, tx);
+      const open = await this.hasOpenCheckout(ids, tx);
+      await this.db.exec(
+        'update public.catalog_variations set is_sellable = $2 where square_item_id = $1',
+        [product.square_item_id, open],
+        tx,
+      );
+      return open ? null : { stock: await this.lockedStock(product, tx) };
+    });
+    if (!ready) throw openCheckout();
+    return ready.stock;
+  }
+
+  /** The move did not happen: the product can be bought here again. Never hides why the move failed. */
+  private async backOnSale(itemId: string) {
+    await this.db
+      .exec(
+        `update public.catalog_variations v set is_sellable = true
+           from public.catalog_products p
+          where v.square_item_id = $1 and p.square_item_id = v.square_item_id and p.is_active`,
+        [itemId],
+      )
+      .catch((e: unknown) =>
+        this.logger.error(`${itemId} could not be put back on sale: ${errorText(e)}`),
+      );
+  }
+
   /** Step 1: the item in Square, and a note on our row saying where it went (so a retry never makes a second copy). */
   private async createInSquare(product: LocalProduct): Promise<string> {
     let categoryId: string | undefined;
@@ -315,6 +411,7 @@ export class ProductTransferService {
         price: Number(product.price_cents),
         hidden: !product.is_visible || product.availability === 'hidden',
         categoryId,
+        ...(notCounted(product) ? { trackInventory: false } : {}),
       })
       .catch(fromSquare);
     if (!created?.id) throw new AppError('Square did not return the new item.', 502);
@@ -384,6 +481,8 @@ export class ProductTransferService {
         problems.push('the price differs');
       if (product.stock != null && Number(copy.stock ?? NaN) !== Number(product.stock))
         problems.push('the stock differs');
+      // also a copy left by an earlier try that Square counts: it would show as sold out
+      if (notCounted(product) && copy.stock != null) problems.push('the stock differs');
       if (copy.photos < photoCount)
         problems.push(`only ${copy.photos} of ${photoCount} photos arrived`);
       const wantHidden = !product.is_visible || product.availability === 'hidden';
@@ -425,7 +524,7 @@ export class ProductTransferService {
     const outcome = undone
       ? 'The move was undone: the product is back exactly as it was.'
       : 'The copy in Square could not be removed automatically; the next try will reuse it. Nothing was deleted here.';
-    return new AppError(`${error.message} ${outcome}`, error.status);
+    return new AppError(`${error.message} ${outcome}`, error.status, error.code);
   }
 
   /** Step 4: what only we hold moves to the Square product, and the old row is retired. */
@@ -439,11 +538,37 @@ export class ProductTransferService {
       throw new AppError('The new Square item has not arrived in our database yet.', 502);
 
     await this.db.transaction(async (tx) => {
-      // Series, JAN code, featured, shop category, release dates ... (only if the Square item has none yet).
+      // Square must take over exactly what the shop has now: nobody is paying for a unit, and none was sold or added since the copy.
+      if (await this.hasOpenCheckout(await this.lockVariations(oldId, tx), tx))
+        throw openCheckout();
+      if ((await this.lockedStock(product, tx)) !== product.stock)
+        throw new AppError('The stock changed while the product was being moved.', 409);
+      // Series, JAN code, featured, shop category, pre-order dates ... The sync may have given the Square item details of its own,
+      // holding only a shop category it chose (SquareSyncService.fileNewProducts): used when ours has none, then replaced by ours.
       await this.db.exec(
-        `update public.product_metadata set square_item_id = $2
+        `update public.product_metadata o set category_id = n.category_id
+           from public.product_metadata n
+          where o.square_item_id = $1 and n.square_item_id = $2 and o.category_id is null`,
+        [oldId, squareId],
+        tx,
+      );
+      await this.db.exec(
+        `delete from public.product_metadata
+          where square_item_id = $2
+            and exists (select 1 from public.product_metadata where square_item_id = $1)`,
+        [oldId, squareId],
+        tx,
+      );
+      await this.db.exec(
+        'update public.product_metadata set square_item_id = $2 where square_item_id = $1',
+        [oldId, squareId],
+        tx,
+      );
+      // its own rewards rules (double points, a requirement to buy it)
+      await this.db.exec(
+        `update public.reward_product_rules set square_item_id = $2
           where square_item_id = $1
-            and not exists (select 1 from public.product_metadata where square_item_id = $2)`,
+            and not exists (select 1 from public.reward_product_rules where square_item_id = $2)`,
         [oldId, squareId],
         tx,
       );
@@ -483,6 +608,22 @@ export class ProductTransferService {
               and not exists (select 1 from public.stock_alerts a
                                where a.square_variation_id = $2 and a.email = public.stock_alerts.email)`,
           [product.default_variation_id, mirrored.default_variation_id],
+          tx,
+        );
+      }
+      // Past orders keep the old ids: a refund that puts their items back on sale finds the product in Square through this. The
+      // clock is read now, with the stock locked, so every payment and refund is clearly before or after the move.
+      if (product.default_variation_id && mirrored.default_variation_id) {
+        await this.db.exec(
+          `insert into public.moved_products (old_item_id, old_variation_id, square_item_id, square_variation_id, stock_tracked, moved_at)
+           values ($1, $2, $3, $4, $5, clock_timestamp())`,
+          [
+            oldId,
+            product.default_variation_id,
+            squareId,
+            mirrored.default_variation_id,
+            product.stock != null,
+          ],
           tx,
         );
       }

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { AppError } from '../../common/errors.js';
 import { escapeHtml as escape } from '../../common/html.js';
@@ -28,6 +29,7 @@ import {
   supportEmail,
 } from '../../config/email.config.js';
 import { EmailQuotaService, type EmailKind } from './email-quota.service.js';
+import { describeAnswer, refusalOf, type ResendAnswer } from './resend-answer.js';
 import { EMAIL_COLORS, emailButton, emailLayout, trackingUrl } from './layout.js';
 import { layoutMedium, tagEmailLinks, type EmailMedium } from './utm.js';
 
@@ -190,13 +192,8 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     clearInterval(this.timer);
   }
 
-  /** Sends now, or queues it (near Resend's limit): true either way; false when it could not be sent or queued. */
-  async send(
-    to: string,
-    subject: string,
-    html: string,
-    kind: EmailKind = 'order',
-  ): Promise<boolean> {
+  /** `kind` is always said, never assumed: it decides who waits near the limit. Sends now, or queues it (near Resend's limit, or an order email while Resend is down or refuses the shop): true either way; false when it could not be sent or queued. */
+  async send(to: string, subject: string, html: string, kind: EmailKind): Promise<boolean> {
     return (await this.deliver(to, subject, html, kind)) !== 'failed';
   }
 
@@ -205,22 +202,33 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
    * limit; codes and order emails go until the limit itself). Queued emails go out later, most important first (`drain`).
    * With `queue: false` nothing is ever queued: where it would be, the answer is 'no-room' and the email is not kept (for an email
    * that must be checked again before it goes, such as the win-back email).
+   * An order email that may be queued also waits there when Resend is down (5xx), gives no answer or does not take email from the
+   * shop (the key or the sending domain), so a receipt is not lost to an outage or a wrong setting. A sign-up code does
+   * not: the customer asks for a new one, and an old one arriving late would only confuse.
+   * With `waitOnOutage` (and `queue: false`) a 5xx answers 'no-room' too, for a caller that tries again in a later round.
    * `idempotencyKey` names this one email to Resend, which for a day does not send a second email with the same key.
+   * `replyTo`: who gets the answer when someone presses Reply, if not the shop (a contact form message); it is kept in the queue too.
    */
   async deliver(
     to: string,
     subject: string,
     html: string,
-    kind: EmailKind = 'order',
-    options: { queue?: boolean; idempotencyKey?: string; replyTo?: string } = {},
+    kind: EmailKind,
+    options: {
+      queue?: boolean;
+      waitOnOutage?: boolean;
+      idempotencyKey?: string;
+      replyTo?: string;
+    } = {},
   ): Promise<'sent' | 'queued' | 'failed' | 'no-room'> {
     const queue = options.queue ?? true;
+    const { replyTo } = options;
     const transport = mailTransport();
     if (transport === 'off')
       throw new AppError('Email is not configured (RESEND_API_KEY, FROM_EMAIL).', 503);
     const page = this.page(html, kind);
     if (transport === 'mailpit')
-      return (await this.toMailpit(to, subject, page, options.replyTo)) ? 'sent' : 'failed';
+      return (await this.toMailpit(to, subject, page, replyTo)) ? 'sent' : 'failed';
     if (!mayEmail(to)) {
       // a made-up sample address, or not on EMAIL_ALLOWLIST when that is set
       this.logger.log(
@@ -230,11 +238,23 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     }
     if (this.quota && (await this.quota.room(kind)) <= 0) {
       if (!queue) return 'no-room';
-      await this.quota.enqueue(to, subject, page, kind, undefined, options.replyTo);
+      await this.quota.enqueue(to, subject, page, kind, undefined, options.idempotencyKey, replyTo);
       this.logger.warn(`Resend limit reached: "${subject}" to ${masked(to)} waits in the queue.`);
       return 'queued';
     }
-    const status = await this.toResend(to, subject, page, options);
+    const keepOnOutage = queue && kind === 'order' && Boolean(this.quota);
+    // the first try and the ones from the queue share one key: an email whose answer was lost is not sent twice
+    const key = options.idempotencyKey ?? (keepOnOutage ? randomUUID() : undefined);
+    let answer: ResendAnswer;
+    let problem = '';
+    try {
+      answer = await this.toResend(to, subject, page, { idempotencyKey: key, replyTo });
+    } catch (e) {
+      if (!keepOnOutage) throw e;
+      answer = { status: 0 }; // no answer (a timeout or the network)
+      problem = `No answer from Resend: ${e instanceof Error ? e.message : String(e)}`;
+    }
+    const { status } = answer;
     if (status === 200) {
       await this.quota?.count();
       return 'sent';
@@ -242,9 +262,19 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     // 429: Resend's own limit (rate or quota): keep it for later instead of losing it
     if (status === 429 && this.quota) {
       if (!queue) return 'no-room';
-      await this.quota.enqueue(to, subject, page, kind, 'Resend 429', options.replyTo);
+      await this.quota.enqueue(to, subject, page, kind, 'Resend 429', key, replyTo);
       return 'queued';
     }
+    const shopRefused = refusalOf(answer) === 'account';
+    if (keepOnOutage && (status === 0 || status >= 500 || shopRefused)) {
+      const error = problem || describeAnswer(answer);
+      await this.quota!.enqueue(to, subject, page, kind, error, key, replyTo);
+      this.logger.warn(
+        `${shopRefused ? `Resend does not take email from this shop (${error})` : 'Resend is not answering'}: "${subject}" to ${masked(to)} waits in the queue.`,
+      );
+      return 'queued';
+    }
+    if (!queue && options.waitOnOutage && status >= 500) return 'no-room';
     return 'failed';
   }
 
@@ -289,33 +319,54 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
 
   private async drainOnce() {
     const quota = this.quota!;
-    const batch = await quota.waiting(Math.min(50, await quota.room('code')));
+    const room = Math.min(50, await quota.room('code'));
+    const batch = room > 0 ? await quota.claim(room) : [];
     let sent = 0;
-    for (const e of batch) {
-      if ((await quota.room(e.kind)) <= 0) continue;
-      const status = await this.toResend(e.to_email, e.subject, e.html, {
+    for (const [i, e] of batch.entries()) {
+      if ((await quota.room(e.kind)) <= 0) {
+        await quota.release([e.id]);
+        continue;
+      }
+      const key = e.idempotency_key ?? `email-queue-${e.id}`;
+      const answer = await this.toResend(e.to_email, e.subject, e.html, {
+        idempotencyKey: key,
         replyTo: e.reply_to ?? undefined,
-      }).catch(() => 0);
-      if (status === 200) {
+      }).catch((error: unknown): ResendAnswer => ({
+        status: 0,
+        message: error instanceof Error ? error.message : String(error),
+      }));
+      if (answer.status === 200) {
         await quota.count();
         await quota.markSent(e.id);
         sent++;
-      } else {
-        await quota.markFailed(e.id, `Resend ${status}`);
-        if (status === 429) break; // Resend says wait: try again next round
+        continue;
       }
+      const error = describeAnswer(answer);
+      const refusal = refusalOf(answer);
+      if (refusal === 'wait' || refusal === 'account') {
+        // nothing is wrong with this email: keep it and the rest as they are, and try again next round
+        await quota.release([e.id], error);
+        await quota.release(batch.slice(i + 1).map((rest) => rest.id));
+        if (refusal === 'account')
+          this.logger.warn(
+            `Resend does not take email from this shop (${error}): the queue waits.`,
+          );
+        break;
+      }
+      if (refusal === 'email') await quota.markRefused(e.id, error);
+      else await quota.markFailed(e.id, error);
     }
     if (sent) this.logger.log(`Sent ${sent} waiting email(s).`);
     return sent;
   }
 
-  /** One email through Resend's API; the HTTP status (200 = accepted). */
+  /** One email through Resend's API: the HTTP status (200 = accepted), and what it says when it refuses. */
   private async toResend(
     to: string,
     subject: string,
     page: string,
     { idempotencyKey, replyTo }: { idempotencyKey?: string; replyTo?: string } = {},
-  ): Promise<number> {
+  ): Promise<ResendAnswer> {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
@@ -335,8 +386,17 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       }),
       signal: AbortSignal.timeout(8_000), // a slow mail provider must never hold up the caller for long
     });
-    if (!res.ok) this.logger.warn(`Resend rejected an email to ${masked(to)}: ${res.status}`);
-    return res.ok ? 200 : res.status;
+    if (res.ok) return { status: 200 };
+    this.logger.warn(`Resend rejected an email to ${masked(to)}: ${res.status}`);
+    const body = (await res.json().catch(() => null)) as {
+      name?: unknown;
+      message?: unknown;
+    } | null;
+    return {
+      status: res.status,
+      name: typeof body?.name === 'string' ? body.name : undefined,
+      message: typeof body?.message === 'string' ? body.message : undefined,
+    };
   }
 
   /** Local: drops the email into Mailpit's inbox (open MAILPIT_URL in a browser to read it). */
@@ -961,6 +1021,12 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       handling.days_min === handling.days_max
         ? `${handling.days_min}`
         : `${handling.days_min}–${handling.days_max}`;
+    // the packing days hold for goods in stock only: an order with a pre-order in it names no day, and its own line below says when those ship
+    const packing = !hasPreorder
+      ? `<p>We'll pack your order within ${handling_} business days and email you tracking once it ships.</p>`
+      : items.every((i) => i.is_preorder)
+        ? ''
+        : `<p>We'll email you tracking when your order ships.</p>`;
     return tagged(
       'order',
       mascotImage('clover-thank-you.png', 'Thank you!', 140) +
@@ -978,10 +1044,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
             pickupBox(pickupInstructions)
           : (address
               ? `<p>${doodle('heart-red', 16)}&nbsp; <strong>Shipping to</strong><br>${address}</p>`
-              : '') +
-            (options.late
-              ? ''
-              : `<p>We'll pack your order within ${handling_} business days and email you tracking once it ships.</p>`)) +
+              : '') + (options.late ? '' : packing)) +
         (order.gift_message
           ? `<p><strong>Your gift note</strong><br>${multiline(order.gift_message)}</p>`
           : '') +

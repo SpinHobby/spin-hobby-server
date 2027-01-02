@@ -25,6 +25,14 @@ export class UpdateManualProductDto {
   @Rule(stock)
   stockCount?: number | null;
 
+  /**
+   * The count the change was made from (null: not tracked). When it is no longer the count, nothing is saved (409 STOCK_CHANGED, with the
+   * count now), so a sale made meanwhile is never undone. Left out by an older website: `stockCount` is then saved as it is.
+   */
+  @Provided()
+  @Rule(stock)
+  expectedStock?: number | null;
+
   /** Replaces all photos (up to 8 URLs). */
   @Provided()
   @Rule(imageUrls)

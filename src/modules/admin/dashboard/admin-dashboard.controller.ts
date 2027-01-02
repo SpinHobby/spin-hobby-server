@@ -22,14 +22,16 @@ export class AdminDashboardController {
 
   /**
    * Email against Resend's plan limits: sent today and this month, the limits (0 = none), and emails waiting for the limit to
-   * reset (sign-up codes and order emails go first). `transport` says where email goes (resend, mailpit, off).
+   * reset (sign-up codes and order emails go first). `failed`: waiting emails given up in the last 30 days, because the mail provider
+   * refused the address. `transport` says where email goes (resend, mailpit, off).
    */
   @Get('email-usage')
   async emailUsage() {
-    const [usage, waiting] = await Promise.all([
+    const [usage, waiting, failed] = await Promise.all([
       this.emailQuota.usage(),
       this.emailQuota.waitingSummary(),
+      this.emailQuota.refusedLately(),
     ]);
-    return { success: true, transport: mailTransport(), ...usage, waiting };
+    return { success: true, transport: mailTransport(), ...usage, waiting, failed };
   }
 }

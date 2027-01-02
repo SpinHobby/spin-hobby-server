@@ -21,6 +21,7 @@ import {
 } from './own-hold.js';
 import { HELD_FOR_CANCELLED } from './held-payment.js';
 import { OUTSIDE_SQUARE } from './outside-square.js';
+import { RESERVED_PREORDER } from './reserved-preorder.js';
 import { PAYMENT_RECORDED_AT } from './payment-recorded.js';
 import { CHARGE_UNSURE, EVERY_ATTEMPT_REFUSED } from './unsure-charge.js';
 import {
@@ -46,6 +47,8 @@ export interface QuoteInput {
   userId?: string | null;
   /** The buyer's email (lower-case), when known: a code may be for one use per customer. */
   email?: string | null;
+  /** Where the request came from (set by the server): an address that sends many codes that do not exist has no more looked up. */
+  address?: string | null;
   /** `pickup`: collected in Calgary (free, Alberta tax, no courier); `ship` when left out. See delivery.ts. */
   delivery?: DeliveryMethod;
 }
@@ -307,9 +310,12 @@ export class QuoteService {
    * Units of each variation that are spoken for but not yet reflected in its stock count:
    *  - open checkouts (pending orders inside the hold window, and those whose charge is unsure however old: CHARGE_UNSURE),
    *  - sales of Square-sourced items that Square hasn't reported back yet (paid after the stock
-   *    snapshot was last synced). Hand-entered items are decremented when paid, so they never appear here, and
+   *    snapshot was last synced). Hand-entered items sold from stock are decremented when paid, so they never appear here,
+   *  - paid pre-orders of hand-entered items that have not shipped: their units come off the count when the order ships
+   *    (AdminOrdersService.ship), so once the item is sold from stock they are kept for those buyers, and
    *  - with HOLD_PAYPAL_UNITS on, units of Square-sourced items that were not paid through Square (OUTSIDE_SQUARE): its count never
-   *    takes those off, so they stay spoken for after a later sync, until the order is shipped.
+   *    takes those off, so they stay spoken for after a later sync, until the order is shipped;
+   *    in-stock units bought beside a pre-order too.
    * `excludeOrderId` lets an order be re-checked against everyone else's holds.
    */
   async held(
@@ -334,6 +340,7 @@ export class QuoteService {
             or ${CHARGE_UNSURE}
             or (o.paid_at is not null and o.status not in ('pending', 'cancelled', 'refunded')
                 and coalesce(p.source, 'square') = 'square' and i.synced_at is not null and o.paid_at > i.synced_at)
+            or (p.source = 'manual' and ${RESERVED_PREORDER})
             or ($5::boolean and coalesce(p.source, 'square') = 'square' and ${OUTSIDE_SQUARE})
           )
         group by 1`,
@@ -536,8 +543,7 @@ export class QuoteService {
       [ids],
       tx,
     );
-    if (listed.length !== ids.length)
-      throw new AppError('One or more products are no longer available.');
+
     // a live sale event lowers a line's price by the same rule the catalog shows (Admin > Sales); the order keeps that price
     const rows = await this.sales.priceCartRows(listed, tx);
     const typedCode = input.discountCode?.trim() ? normalizeCode(input.discountCode) : null;
@@ -574,7 +580,17 @@ export class QuoteService {
     const lines: QuoteLine[] = [];
     const warnings: QuoteWarning[] = [];
     for (const { variationId, quantity } of input.items) {
-      const priced = priceCartLine(byId.get(variationId)!, quantity, held.get(variationId) ?? 0);
+      const row = byId.get(variationId);
+      // gone from the catalog since it was put in the cart: the rest is priced, and the browser, which knows its name, can take it out
+      if (!row) {
+        warnings.push({
+          variationId,
+          code: 'OUT_OF_STOCK',
+          message: 'An item in your cart is no longer available.',
+        });
+        continue;
+      }
+      const priced = priceCartLine(row, quantity, held.get(variationId) ?? 0);
       warnings.push(...priced.warnings);
       if (priced.line) lines.push(priced.line);
     }
@@ -584,7 +600,7 @@ export class QuoteService {
       throw new AppError(PICKUP_PREORDER_MESSAGE, 400, 'PICKUP_UNAVAILABLE');
     const subtotal = lines.reduce((sum, l) => sum + l.lineCents, 0);
     const typed = input.discountCode?.trim();
-    const rule = typed ? await this.discounts.find(typed, tx) : null;
+    const rule = typed ? await this.discounts.findTyped(typed, input.address, tx) : null;
     // a use the asker's own charging checkout claimed is in `uses` already (OrdersService.beginCapture): not counted against them
     const ownClaims =
       rule && charging.length

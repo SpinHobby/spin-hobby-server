@@ -98,6 +98,23 @@ export class ShipOrderDto {
   carrier: string | null = null;
 }
 
+/** Correcting the tracking of an order already marked shipped. */
+export class CorrectTrackingDto {
+  /** The right tracking number (the same one again only sends the email again). */
+  @Text('trackingNumber', 200)
+  trackingNumber!: string;
+
+  /** e.g. `Canada Post`. Left out, the order keeps the carrier it has; blank clears it. */
+  @Provided()
+  @OptionalText(100)
+  carrier?: string | null;
+
+  /** Email the buyer the tracking again (default no). */
+  @Provided()
+  @Flag('emailCustomer')
+  emailCustomer?: boolean;
+}
+
 /** 8 to 100 letters, digits, `-` or `_` (a UUID fits). */
 const requestKey = (value: unknown) => {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(value))

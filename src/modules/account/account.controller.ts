@@ -5,6 +5,7 @@ import {
   Get,
   Headers,
   HttpCode,
+  Ip,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -14,6 +15,7 @@ import {
 import { ApiTags } from '@nestjs/swagger';
 import { Access, CurrentUser } from '../auth/access.js';
 import { AuthService, type AppUser } from '../auth/auth.service.js';
+import { SignInService } from '../auth/sign-in.service.js';
 import { notFound } from '../../common/errors.js';
 import { AccountAddressesService } from './account-addresses.service.js';
 import { AddressDto } from './dto/address.dto.js';
@@ -37,6 +39,7 @@ const uuidOf = (what: string) => new ParseUUIDPipe({ exceptionFactory: () => not
 export class AccountController {
   constructor(
     private readonly auth: AuthService,
+    private readonly signIn: SignInService,
     private readonly wishlist: WishlistService,
     private readonly alerts: RestockAlertService,
     private readonly requests: ItemRequestService,
@@ -44,10 +47,14 @@ export class AccountController {
     private readonly addresses: AccountAddressesService,
   ) {}
 
-  /** The signed-in person's profile and role. */
+  /**
+   * The signed-in person's profile and role. The website asks for it on a visit and right after Google or Discord sign-in, so this is
+   * also where their address is recognised as the account's own.
+   */
   @Get('auth/me')
   @Access('user')
-  me(@CurrentUser() user: AppUser) {
+  me(@CurrentUser() user: AppUser, @Ip() ip: string) {
+    this.signIn.recognise(user.email, ip);
     return { success: true, user };
   }
 
@@ -166,6 +173,7 @@ export class AccountController {
   /** "Email me when this is back in stock." Open to guests; signed-in customers are linked to the alert. */
   @Post('alerts')
   @HttpCode(200)
+  @RateLimit({ limit: 20, windowMs: 60_000 })
   async createAlert(@CurrentUser() user: AppUser | null, @Body() dto: CreateAlertDto) {
     await this.alerts.subscribe(dto.email, dto.variationId, user?.id ?? null);
     return { success: true };

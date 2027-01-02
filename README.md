@@ -71,6 +71,7 @@ locally; the catalog syncs on start, every 15 minutes if `SQUARE_SYNC_INTERVAL_M
 | `npm test` | Fast unit tests (about 1 second) |
 | `npm run test:e2e` | Every route against a real in-memory Postgres (about 30 seconds) |
 | `npm run build` | Compile to `dist/` |
+| `npm run payments:sandbox` | Try the payment code against the Square and PayPal sandboxes ([docs/PAYMENTS-SANDBOX.md](docs/PAYMENTS-SANDBOX.md)) |
 
 Before you open a pull request, all of these must pass:
 
@@ -122,6 +123,22 @@ New work goes to `staging` first, is tested there, and only then merged to `prod
 [`STAGING.md`](STAGING.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md). `render.yaml` and
 `render.staging.yaml` describe the two Render services, and the `Dockerfile` builds the image
 (it runs `node dist/main.js`; any container host works).
+
+## Watching the shop
+
+Point an uptime monitor (any free one that looks at the status code) at these three addresses, every 5 minutes, and
+let it send an email or a phone alert:
+
+| Address | An alarm means |
+|---|---|
+| `https://api.spinhobby.com/health/shop` | The shop needs a person: a payment without a clear answer, the stock sync off, a release whose database change failed, or the database or sign-in down. Open the address: `problems` says what to do, one sentence each. |
+| `https://api.spinhobby.com/health/live` | The API does not run at all. Look at the service in Render. |
+| `https://spinhobby.com` | The website does not open. Look at the site in Netlify. |
+
+`/health/shop` answers 200 or 503, to GET and HEAD. It checks at most once every 30 seconds. A database, sign-in or
+missing-table failure counts only when a second check sees it too, so with a check every 5 minutes that alarm comes at
+the second one; payments and failed migrations count at once. `notes` never cause an alarm. `GET /health` is the full
+report for finding the reason; it stays 200 while the API itself works, so it is not the one to watch.
 
 ## Good to know
 

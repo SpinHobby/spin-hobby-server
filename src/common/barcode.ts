@@ -20,3 +20,12 @@ export function cleanBarcode(raw: unknown): string | null {
   if (!/^\d+$/.test(digits) || !LENGTHS.has(digits.length)) return null;
   return checkDigit(digits.slice(0, -1)) === Number(digits.at(-1)) ? digits : null;
 }
+
+/**
+ * The barcode as Google Shopping is sent it, or null when Google is told the item has none: the website's validGtin
+ * (scripts/generate-seo.mjs). The cases both must agree on are in src/modules/catalog/google-rules.json.
+ */
+export function validGtin(raw: unknown): string | null {
+  const digits = cleanBarcode(raw);
+  return digits && !/^0+$/.test(digits) ? digits : null;
+}

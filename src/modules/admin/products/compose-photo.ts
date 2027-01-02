@@ -2,6 +2,8 @@ import sharp, { type OutputInfo, type Sharp } from 'sharp';
 import { AppError } from '../../../common/errors.js';
 import { oneAtATime } from '../../../common/photo-queue.js';
 import { photoBlendOn } from '../../../config/storage.config.js';
+import { MAX_IMAGE_BYTES } from '../../../integrations/storage/storage.service.js';
+import { finishedPhoto } from '../../cashier/finished-photo.js';
 import { plainJpeg } from '../../cashier/image-processing.js';
 import { blendOnBackground } from './blend-photo.js';
 
@@ -10,6 +12,13 @@ import { blendOnBackground } from './blend-photo.js';
 export const PHOTO_SIZE = 3072;
 /** Space left around the product on each side, as a share of the square (the admin's preview uses the same). */
 export const PHOTO_PADDING = 0.08;
+/**
+ * The soft shadow: the product's outline at this strength, blurred and moved down by these shares of the square.
+ *
+ * The photo computer makes the transparent photo with the same numbers (gleamshelf `apps/local/src/finishedphoto.ts`): change both together,
+ * with the example both repositories test (`test/fixtures/finished-photo`).
+ */
+export const PHOTO_SHADOW = { strength: 0.22, blur: 1 / 80, offset: 1 / 100 };
 
 /**
  * A product photo made from Gleamshelf's cut-out (the product alone on a transparent background): the product, scaled to fit inside the padding and
@@ -65,8 +74,8 @@ async function placeCutout(
     return blendedOnBackground(product.data, left, top, background, size);
 
   // the shadow: the product's outline, faint and blurred, a little lower (as on Gleamshelf's own studio square)
-  const blur = Math.max(2, Math.round(size / 80));
-  const offset = Math.round(size / 100);
+  const blur = Math.max(2, Math.round(size * PHOTO_SHADOW.blur));
+  const offset = Math.round(size * PHOTO_SHADOW.offset);
   const pad = blur * 3;
   // the outline is padded and faded here, not with sharp's own steps: those run in sharp's fixed order (the alpha would be taken out after the
   // border was added, so the border would be opaque)
@@ -76,7 +85,7 @@ async function placeCutout(
   const faded = Buffer.alloc(sw * sh);
   for (let y = 0; y < height; y++)
     for (let x = 0; x < width; x++)
-      faded[(y + pad) * sw + x + pad] = Math.round(alpha[y * width + x] * 0.22);
+      faded[(y + pad) * sw + x + pad] = Math.round(alpha[y * width + x] * PHOTO_SHADOW.strength);
   // (blurring gives back three channels even for one)
   const blurred = await sharp(faded, { raw: { width: sw, height: sh, channels: 1 } })
     .blur(blur)
@@ -172,6 +181,34 @@ export async function hasTransparency(bytes: Buffer): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * The finished transparent photo, already made by the photo computer (`transparent` with a result): what `transparentPhoto` would make from the
+ * cut-out sent with it, kept and used exactly as it was sent. Only the file's header and its list of parts are read, never the pixels: unpacking
+ * them is the memory this saves. Anything else is refused: a wrong one would go to the shop as it is.
+ */
+export async function receivedTransparent(
+  file: { buffer: Buffer; mimetype: string } | null,
+  cutout: unknown,
+): Promise<Buffer | null> {
+  if (!file) return null;
+  const refuse = (why: string) => new AppError(`The transparent photo ${why}.`);
+  if (!cutout) throw refuse('must come with its cut-out');
+  if (file.buffer.length > MAX_IMAGE_BYTES) throw refuse('must be under 5 MB');
+  const meta =
+    file.mimetype === 'image/png' && file.buffer.length > 0
+      ? await sharp(file.buffer)
+          .metadata()
+          .catch(() => null)
+      : null;
+  if (meta?.format !== 'png') throw refuse('must be a PNG image');
+  if (meta.width !== PHOTO_SIZE || meta.height !== PHOTO_SIZE)
+    throw refuse(`must be ${PHOTO_SIZE} by ${PHOTO_SIZE} pixels`);
+  if (!meta.hasAlpha) throw refuse('has no transparent background');
+  if (!(await finishedPhoto(file.buffer, PHOTO_SIZE)))
+    throw refuse('must be a whole sRGB PNG file with the picture only, no text or camera details');
+  return file.buffer;
 }
 
 /** A crop smaller than this on either side, in pixels, shows nothing. */

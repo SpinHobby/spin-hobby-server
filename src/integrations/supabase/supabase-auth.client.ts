@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { AppError } from '../../common/errors.js';
+import { AppError, WrongPasswordError } from '../../common/errors.js';
 import { supabasePublishableKey, supabaseServiceKey, supabaseSignOutKey, supabaseUrl } from '../../config/supabase.config.js';
 import type { ExternalJson } from '../../common/external-json.js';
 
@@ -59,12 +59,16 @@ export class SupabaseAuthClient {
     const data = (await res.json().catch(() => ({}))) as Json;
     if (!res.ok) {
       const message = String(data.msg ?? data.error_description ?? data.message ?? '');
-      if (/invalid login credentials|invalid grant/i.test(message) || data.error_code === 'invalid_credentials')
-        throw new AppError('Wrong email or password.', 401);
-      if (/email not confirmed/i.test(message))
-        throw new AppError("This account isn't activated yet. Ask the store owner to confirm it.", 403);
       if (res.status === 429)
         throw new AppError('Too many attempts. Wait a few minutes and try again.', 429);
+      // never for a 5xx, whatever its text: a wrong password counts against the account
+      if (
+        res.status < 500 &&
+        (/invalid login credentials|invalid grant/i.test(message) || data.error_code === 'invalid_credentials')
+      )
+        throw new WrongPasswordError();
+      if (/email not confirmed/i.test(message))
+        throw new AppError("This account isn't activated yet. Ask the store owner to confirm it.", 403);
       if (grant === 'refresh_token') throw new AppError('Your session has expired. Sign in again.', 401);
       throw new AppError('Sign-in failed.', 502);
     }
@@ -125,14 +129,20 @@ export class SupabaseAuthClient {
     throw new AppError('The reset email could not be sent. Try again later.', 502);
   }
 
+  /** Replaces the password and the names typed at sign-up, for the person whose access token this is. This session stays signed in. */
+  replaceSignUpDetails(accessToken: string, password: string) {
+    // Supabase removes a metadata field that is set to null.
+    return this.changeOwnPassword(accessToken, password, { first_name: null, last_name: null });
+  }
+
   /** Sets a new password for the person whose access token this is. */
-  async changeOwnPassword(accessToken: string, password: string) {
+  async changeOwnPassword(accessToken: string, password: string, metadata?: Record<string, unknown>) {
     const sb = this.config();
     if (!sb) throw new AppError('Changing passwords is not available right now.', 503);
     const res = await fetch(`${sb.url}/auth/v1/user`, {
       method: 'PUT',
       headers: { apikey: sb.key, Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, ...(metadata && { data: metadata }) }),
     });
     if (res.ok) return;
     const data = (await res.json().catch(() => ({}))) as Json;
@@ -158,6 +168,16 @@ export class SupabaseAuthClient {
       headers: { Authorization: authorization, apikey: apiKey },
     });
     if (!res.ok && res.status !== 401) throw new Error(`Supabase sign-out failed (${res.status}).`);
+  }
+
+  /** Revokes every session for this person except the one this access token belongs to. */
+  async signOutOthers(accessToken: string) {
+    const sb = this.requireConfig();
+    const res = await fetch(`${sb.url}/auth/v1/logout?scope=others`, {
+      method: 'POST',
+      headers: { apikey: sb.key, Authorization: `Bearer ${accessToken}` },
+    });
+    if (!res.ok) throw new Error(`Supabase sign-out of other sessions failed (${res.status}).`);
   }
 
   /** Where to send the browser to sign in with Google/Discord. Supabase redirects back with tokens in the URL hash. */

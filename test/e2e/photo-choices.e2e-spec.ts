@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { oneAtATime } from '../../src/common/photo-queue.js';
+import { StorageService } from '../../src/integrations/storage/storage.service.js';
 import { QuickAddService } from '../../src/modules/admin/products/quick-add.service.js';
 import { SquarePhotosService } from '../../src/modules/admin/products/square-photos.service.js';
 import { mockFetch } from '../support/harness.js';
@@ -269,6 +270,68 @@ describe("the maker's other photos", () => {
   });
 });
 
+describe("downloading the maker's photo", () => {
+  it('names the maker’s page it is from, as some makers’ sites ask, for the editor and when it is added', async () => {
+    const bytes = await studio();
+    const asked: { url: string; referer: string | null }[] = [];
+    const storageFetch = globalThis.fetch;
+    const maker = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (!url.includes('furyuprize.com') && !url.includes('one-piece.com'))
+        return storageFetch(input, init);
+      expect(init?.redirect).toBe('error');
+      asked.push({ url, referer: new Headers(init?.headers).get('referer') });
+      return new Response(new Uint8Array(bytes), { headers: { 'content-type': 'image/jpeg' } });
+    });
+    const add = vi
+      .spyOn(quickAdd, 'add')
+      .mockResolvedValue({ id: 'SQ_MAKER', name: 'x', photos: 1 });
+    vi.spyOn(photos, 'list').mockResolvedValue({ shown: [], hidden: [] });
+    try {
+      const as = await worker();
+      const imageUrl = 'https://img.one-piece.com/a.jpg';
+      const r = await http
+        .post('/gleamshelf/imports')
+        .set(as)
+        .field(
+          'draft',
+          JSON.stringify({
+            sourceKey: 'choices-official-page',
+            title: 'Rem Figure',
+            official: {
+              imageUrl,
+              pageUrl: 'https://furyuprize.com/item/レム',
+              more: ['https://furyuprize.com/b.jpg'],
+            },
+          }),
+        )
+        .attach('photo', bytes, { filename: 'p.jpg', contentType: 'image/jpeg' })
+        .expect(200);
+      await http.get(`/admin/imports/${r.body.id}/photos/official2/file`).set(asStaff).expect(200);
+      await http
+        .post(`/admin/imports/${r.body.id}/add`)
+        .set(asStaff)
+        .send({
+          name: 'Rem',
+          priceCents: 1000,
+          stockCount: 1,
+          hidden: true,
+          photos: [{ key: 'official', square: true }],
+        })
+        .expect(200);
+      const referer = 'https://furyuprize.com/item/%E3%83%AC%E3%83%A0';
+      expect(asked).toEqual([
+        { url: 'https://furyuprize.com/b.jpg', referer },
+        { url: imageUrl, referer },
+      ]);
+      expect(add).toHaveBeenCalledTimes(1);
+    } finally {
+      maker.mockRestore();
+      vi.restoreAllMocks();
+    }
+  });
+});
+
 describe('choosing which photos go where', () => {
   it('sends the ones for Square in order, keeps eBay copies of the ones for eBay, and keeps the cut-out behind its Square photo', async () => {
     const d = await draftFromUpload('choices-3.jpg');
@@ -406,6 +469,138 @@ describe('choosing which photos go where', () => {
       .set(asStaff)
       .send({ ...body, photos: [{ key: 'nonsense', square: true }] })
       .expect(400);
+  });
+});
+
+describe('a draft made again after one of its photos was edited', () => {
+  type Draft = {
+    id: string;
+    status: string;
+    title: string;
+    photos: { key: string; url: string; edited: boolean }[];
+  };
+  const now = async (id: string) =>
+    (await http.get(`/admin/imports/${id}`).set(asStaff).expect(200)).body.draft as Draft;
+  const photoOf = async (id: string, key: string) =>
+    (await now(id)).photos.find((p) => p.key === key);
+  /** Edits one photo, and gives the address of the edit. */
+  const edit = async (id: string, key: string) => {
+    await http
+      .put(`/admin/imports/${id}/photos/${key}`)
+      .set(asStaff)
+      .send({ contentType: 'image/jpeg', data: (await studio()).toString('base64') })
+      .expect(200);
+    const edited = (await photoOf(id, key))!;
+    expect(edited.edited).toBe(true);
+    return edited.url;
+  };
+  /** The draft as the app sends it by itself, with a clean photo. */
+  const send = async (as: Record<string, string>, sourceKey: string, title = 'Rem Figure') =>
+    (
+      await http
+        .post('/gleamshelf/imports')
+        .set(as)
+        .field('draft', JSON.stringify({ sourceKey, title }))
+        .attach('photo', await studio(), { filename: 'p.jpg', contentType: 'image/jpeg' })
+        .attach('clean', await studio(), { filename: 'c.jpg', contentType: 'image/jpeg' })
+        .expect(200)
+    ).body as { id: string; status: string; created: boolean };
+  const wasDeleted = (url: string) =>
+    storage.calls.some((c) =>
+      JSON.stringify(c.body?.prefixes ?? []).includes(url.split('/product-images/')[1]),
+    );
+
+  it('shows and sends the new photos, and removes the edits of the old ones', async () => {
+    const as = await worker();
+    const { id } = await send(as, 'choices-remade-1');
+    const before = (await photoOf(id, 'clean'))!.url;
+    const edits = [await edit(id, 'clean'), await edit(id, 'studio')];
+    await send(as, 'choices-remade-1');
+    const clean = (await photoOf(id, 'clean'))!;
+    expect(clean.edited).toBe(false);
+    expect([before, ...edits]).not.toContain(clean.url);
+    expect((await photoOf(id, 'studio'))!.edited).toBe(false);
+    expect(edits.map(wasDeleted)).toEqual([true, true]);
+
+    const add = vi
+      .spyOn(quickAdd, 'add')
+      .mockResolvedValue({ id: 'SQ_REMADE', name: 'x', photos: 1 });
+    await http
+      .post(`/admin/imports/${id}/add`)
+      .set(asStaff)
+      .send({
+        name: 'Remade',
+        priceCents: 1000,
+        stockCount: 1,
+        hidden: true,
+        photos: [{ key: 'clean', square: true }],
+      })
+      .expect(200);
+    expect(add.mock.calls[0][1].imageUrls).toEqual([clean.url]);
+    add.mockRestore();
+  });
+
+  it('keeps the edit of the photo as taken while that photo is the same one', async () => {
+    const d = await draftFromUpload('choices-remade-original.jpg');
+    const kept = await edit(d.id, 'original');
+    const gone = await edit(d.id, 'cropped');
+    await http
+      .post(`/admin/listing-jobs/drafts/${d.id}`)
+      .set(asStaff)
+      .send({ fullDraft: true })
+      .expect(200);
+    const as = await worker();
+    const { job } = (
+      await http
+        .post('/gleamshelf/listing-jobs/claim')
+        .set(as)
+        .send({ features: ['photo', 'listing'] })
+        .expect(200)
+    ).body;
+    const sourceKey = 'choices-choices-remade-original-jpg';
+    await http
+      .post(`/gleamshelf/listing-jobs/${job.id}/result`)
+      .set(as)
+      .field('draft', JSON.stringify({ sourceKey, title: 'Remade' }))
+      .field('details', JSON.stringify({ flags: [], seconds: 9, productRect: BOX }))
+      .attach('photo', await studio(), { filename: 'p.jpg', contentType: 'image/jpeg' })
+      .expect(200);
+    expect((await now(d.id)).title).toBe('Remade');
+    expect(await photoOf(d.id, 'original')).toMatchObject({ url: kept, edited: true });
+    expect((await photoOf(d.id, 'cropped'))!.edited).toBe(false);
+    expect([kept, gone].map(wasDeleted)).toEqual([false, true]);
+    // sent again without the photo as taken: its edit goes with it
+    await send(as, sourceKey);
+    expect(await photoOf(d.id, 'original')).toBeUndefined();
+    expect(wasDeleted(kept)).toBe(true);
+  });
+
+  it('is left alone when a person handles it at that moment, and the new files are removed', async () => {
+    const as = await worker();
+    const { id } = await send(as, 'choices-remade-2', 'Handled');
+    const files = shop.app.get(StorageService);
+    const upload = files.uploadImage.bind(files);
+    const uploaded: string[] = [];
+    const spy = vi.spyOn(files, 'uploadImage').mockImplementation(async (...args) => {
+      await pglite.query("update public.product_imports set status = 'rejected' where id = $1", [
+        id,
+      ]);
+      const up = await upload(...args);
+      uploaded.push(up.url);
+      return up;
+    });
+    try {
+      expect(await send(as, 'choices-remade-2', 'Too late')).toMatchObject({
+        id,
+        created: false,
+        status: 'rejected',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await now(id)).toMatchObject({ title: 'Handled', status: 'rejected' });
+    expect(uploaded).toHaveLength(2);
+    expect(uploaded.every(wasDeleted)).toBe(true);
   });
 });
 
