@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { RateLimitGuard } from '../../src/common/guards/rate-limit.guard.js';
+import { HEARD_FROM } from '../../src/modules/gleamshelf-updates/dto/usage.dto.js';
 import { startShop } from '../support/shop.js';
 
 const PUBLISH = 'publish-key-for-the-tests-0123456789';
@@ -246,6 +247,46 @@ describe('Sign-ups from gleamshelf.com', () => {
     );
   });
 
+  it('keeps how they heard about Gleamshelf when they say, and only a new answer replaces it', async () => {
+    const email = 'heard@shop.example';
+    const send = (heardFrom?: unknown) =>
+      http.post('/gleamshelf/signups').send(signup({ email, heardFrom }));
+    const listed = async () => {
+      const res = await http.get('/gleamshelf/signups').set('Authorization', owner.auth);
+      return (res.body as { email: string; heardFrom: string | null }[]).find(
+        (s) => s.email === email,
+      )!.heardFrom;
+    };
+    for (const blank of [undefined, null, '', '  ']) {
+      expect((await send(blank).expect(200)).body).toEqual({ saved: true });
+      expect(await listed(), JSON.stringify(blank)).toBeNull();
+    }
+    for (const word of HEARD_FROM) {
+      await send(word).expect(200);
+      expect(await listed()).toBe(word);
+    }
+    for (const blank of [undefined, null, '']) {
+      await send(blank).expect(200);
+      expect(await listed(), JSON.stringify(blank)).toBe('other');
+    }
+    for (const bad of ['a podcast', 'Search', 5, ['search'], { search: true }]) {
+      const res = await send(bad);
+      expect(res.status, JSON.stringify(bad)).toBe(400);
+      expect(res.body.error).toBe(
+        'Choose one of the listed answers to how you heard about Gleamshelf, or leave it out.',
+      );
+    }
+    expect(await listed()).toBe('other');
+    // the table refuses a word the form does not have, whatever wrote it
+    await expect(
+      pglite.query('update public.gleamshelf_signups set heard_from = $1 where email = $2', [
+        'a podcast',
+        email,
+      ]),
+    ).rejects.toThrow(/heard_from/);
+    await pglite.query('delete from public.gleamshelf_signups where email = $1', [email]);
+  });
+
   it('replaces a sign-up from the same address instead of adding another', async () => {
     await http
       .post('/gleamshelf/signups')
@@ -299,6 +340,7 @@ describe('Sign-ups from gleamshelf.com', () => {
         computer: 'both',
         news: true,
         consentText: 'Also email me news about Gleamshelf. You can stop any time.',
+        heardFrom: null,
       }),
     ]);
   });

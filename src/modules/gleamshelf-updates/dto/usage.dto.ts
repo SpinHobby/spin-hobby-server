@@ -71,6 +71,17 @@ export class UsageReportDto {
 export const COMPUTERS = ['mac', 'windows', 'both'] as const;
 export type Computer = (typeof COMPUTERS)[number];
 
+/** The answers to the form's optional "How did you hear about Gleamshelf?". Keep the table's check (heard_from) in step. */
+export const HEARD_FROM = [
+  'search',
+  'friend',
+  'shop_or_event',
+  'social',
+  'marketplace_group',
+  'other',
+] as const;
+export type HeardFrom = (typeof HEARD_FROM)[number];
+
 /**
  * The words of the news box on gleamshelf.com's sign-up form (not pre-ticked, and not needed to get the download), in each language the
  * form is shown in. Keep apps/web's copy (SIGNUP_WORDS in apps/web/src/Signup.tsx) in step: a row with news stores the words the person
@@ -116,4 +127,15 @@ export class SignupDto {
     return v;
   })
   lang?: SignupLang;
+
+  /** How they heard about Gleamshelf, when they chose to say. Left out, null or blank is null. */
+  @Rule((v) => {
+    if (v === undefined || v === null || (typeof v === 'string' && !v.trim())) return null;
+    if (typeof v !== 'string' || !(HEARD_FROM as readonly string[]).includes(v))
+      throw new AppError(
+        'Choose one of the listed answers to how you heard about Gleamshelf, or leave it out.',
+      );
+    return v;
+  })
+  heardFrom: HeardFrom | null = null;
 }

@@ -1,6 +1,15 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import sharp from 'sharp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { composeOnBackground, hasTransparency, PHOTO_PADDING } from './compose-photo.js';
+import {
+  composeOnBackground,
+  hasTransparency,
+  PHOTO_PADDING,
+  PHOTO_SIZE,
+  transparentPhoto,
+} from './compose-photo.js';
 
 /** A box-shaped product (opaque blue rectangle) in the middle of a transparent picture, as Gleamshelf cuts a box out. */
 const boxCutout = () =>
@@ -115,5 +124,31 @@ describe('composeOnBackground', () => {
       ),
     ).toBe(false);
     expect(await hasTransparency(Buffer.from('not a picture'))).toBe(false);
+  });
+});
+
+describe('transparentPhoto', () => {
+  const example = (name: string) =>
+    readFileSync(
+      join(import.meta.dirname, '../../../../test/fixtures/finished-photo', `${name}.png`),
+    );
+
+  it('makes the example both repositories keep, which the photo computer makes too (gleamshelf finishedphoto.test.ts)', async () => {
+    // the same two files there: a change here must be made there as well
+    expect(
+      ['cutout', 'finished-256'].map((n) =>
+        createHash('sha256').update(example(n)).digest('hex').slice(0, 16),
+      ),
+    ).toEqual(['ae81e01d518d10b3', '011eb606ca946d69']);
+    expect(PHOTO_SIZE).toBe(3072);
+    const pixels = (png: Buffer) => sharp(png).ensureAlpha().raw().toBuffer();
+    const [made, kept] = [
+      await pixels(await transparentPhoto(example('cutout'), 256)),
+      await pixels(example('finished-256')),
+    ];
+    expect(made.length).toBe(256 * 256 * 4);
+    let off = 0;
+    for (let i = 0; i < made.length; i++) off = Math.max(off, Math.abs(made[i] - kept[i]));
+    expect(off).toBeLessThanOrEqual(2);
   });
 });
