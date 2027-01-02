@@ -1,0 +1,493 @@
+{
+  "about": "The rules the website's Google feed and the API's Catalog health report share, and examples with their answers. The same file is in both repositories (spin-hobby: src/seo/google-rules.json, spin-hobby-server: src/modules/catalog/google-rules.json): change it in both, or the two disagree about what Google is told.",
+  "conditionRules": [
+    {
+      "rule": "junk or damaged",
+      "label": "Junk / damaged",
+      "field": "condition",
+      "stored": ["damaged"],
+      "pattern": "\\bjunk\\b|(?<!\\b(no|not|without)\\s(\\w+\\s(or|and)\\s)?)\\bdamaged?\\b|\\bbroken\\b|\\bdefect(ive|s)?\\b|\\bmissing (a |some )?(part|piece|accessor)",
+      "flags": "i"
+    },
+    {
+      "rule": "box damaged",
+      "label": "Box damaged",
+      "field": "boxCondition",
+      "stored": ["damaged"],
+      "pattern": "\\b(?:outer\\s+)?(?:box(?:es)?|packag\\w*|case)\\b[^.\\n]{0,25}?\\b(?<!\\b(?:no|not|without)\\s)(?:damage[ds]?|dent(?:ed|s)?|crush(?:ed)?|torn|tears?|scuff(?:ed|s)?|wear|worn|creas(?:ed|es?))\\b|\\b(?<!\\b(?:no|not|without)\\s)(?:damage[ds]?|dent(?:ed|s)?|crush(?:ed)?|torn|tears?|scuff(?:ed|s)?|wear|worn|creas(?:ed|es?))\\s+(?:(?:on|to)\\s+)?(?:the\\s+|its\\s+)?(?:outer\\s+)?(?:box(?:es)?|packag\\w*|case)\\b",
+      "flags": "i"
+    },
+    {
+      "rule": "used",
+      "label": "Used",
+      "field": "condition",
+      "stored": ["used", "like_new"],
+      "pattern": "\\bpre[\\s-]?(owned|loved)\\b|\\bsecond[\\s-]?hand\\b|\\blike[\\s-]new\\b|中古|\\bdisplayed\\b|\\bused\\s+(for|as|in|on)\\s+(a\\s+)?display\\b|\\b(was|been|be)\\s+on\\s+display\\b|\\bdisplay\\s+(item|piece|unit|model|sample)\\b|(?<!\\b(never|not|hasn't|has not|wasn't)\\s(been\\s)?)\\bused\\b(?!\\s+(to|for|as|in|with|by|on|at)\\b)",
+      "flags": "i"
+    },
+    {
+      "rule": "open box",
+      "label": "Open box",
+      "field": "boxCondition",
+      "stored": ["opened"],
+      "pattern": "\\bopen(ed)?[\\s-]*box(ed)?\\b|\\bbox[\\s-]*opened\\b|\\bout\\s+of\\s+(the\\s+)?box\\b|(?<!\\b(never|not|un)\\s?)\\bopened\\b",
+      "flags": "i"
+    },
+    {
+      "rule": "no box",
+      "label": "No box",
+      "field": "boxCondition",
+      "stored": ["no_box"],
+      "pattern": "\\b(no|non|without)[\\s-]*(the\\s+|its\\s+|original\\s+)*box(ed)?\\b|\\bw\\/o\\s+(the\\s+)?box\\b|\\bbox[\\s-]?less\\b|\\bunboxed\\b|\\bloose\\b|箱なし",
+      "flags": "i"
+    }
+  ],
+  "conditionFromText": [
+    {
+      "name": "[Figure] Kantai Collection<Kashima>",
+      "category": "Figures - Open Box",
+      "description": "Open box",
+      "condition": "used",
+      "rule": "open box"
+    },
+    {
+      "name": "Hanayome open box",
+      "category": null,
+      "description": null,
+      "condition": "used",
+      "rule": "open box"
+    },
+    {
+      "name": "[Figure] THE IDOLM@STER CINDERELLA GIRLS<Ranko Kanzaki>",
+      "category": "Figure",
+      "description": "Opened Box",
+      "condition": "used",
+      "rule": "open box"
+    },
+    {
+      "name": "No Box Figures",
+      "category": "Non Box Figure",
+      "description": null,
+      "condition": "used",
+      "rule": "no box"
+    },
+    {
+      "name": "[Figure] Evangelion <Ayanami Rei> No box",
+      "category": "Figures",
+      "description": null,
+      "condition": "used",
+      "rule": "no box"
+    },
+    {
+      "name": "[TCG Play Mat] Hololive <Pekora>",
+      "category": "TCG Suply",
+      "description": "Used : Pekora Birth Day 2022",
+      "condition": "used",
+      "rule": "used"
+    },
+    {
+      "name": "Pre-owned Nendoroid",
+      "category": null,
+      "description": null,
+      "condition": "used",
+      "rule": "used"
+    },
+    {
+      "name": "[Figure] Drifters <Nasuno Yoichi>",
+      "category": "Junk Figure",
+      "description": null,
+      "condition": "used",
+      "rule": "junk or damaged"
+    },
+    {
+      "name": "Miku figure",
+      "category": null,
+      "description": "Box damaged",
+      "condition": "used",
+      "rule": "box damaged"
+    },
+    {
+      "name": "[Figure] Re:ZERO <Rem>",
+      "category": "Prize Figures",
+      "description": "The box is dented",
+      "condition": "used",
+      "rule": "box damaged"
+    },
+    {
+      "name": "Rem figure",
+      "category": null,
+      "description": "Damage on the box",
+      "condition": "used",
+      "rule": "box damaged"
+    },
+    {
+      "name": "Rem figure",
+      "category": null,
+      "description": "Box slightly crushed",
+      "condition": "used",
+      "rule": "box damaged"
+    },
+    {
+      "name": "Rem figure",
+      "category": null,
+      "description": "Figure damaged, box damaged too",
+      "condition": "used",
+      "rule": "junk or damaged"
+    },
+    {
+      "name": "Rem figure w/o box",
+      "category": null,
+      "description": null,
+      "condition": "used",
+      "rule": "no box"
+    },
+    {
+      "name": "Rem figure",
+      "category": null,
+      "description": "Comes without the box.",
+      "condition": "used",
+      "rule": "no box"
+    },
+    {
+      "name": "Rem figure box-less",
+      "category": null,
+      "description": null,
+      "condition": "used",
+      "rule": "no box"
+    },
+    {
+      "name": "Loose Nendoroid",
+      "category": null,
+      "description": null,
+      "condition": "used",
+      "rule": "no box"
+    },
+    {
+      "name": "Rem figure",
+      "category": null,
+      "description": "Out of the box once for photos",
+      "condition": "used",
+      "rule": "open box"
+    },
+    {
+      "name": "Pre-loved Nendoroid",
+      "category": null,
+      "description": null,
+      "condition": "used",
+      "rule": "used"
+    },
+    {
+      "name": "Rem figure",
+      "category": null,
+      "description": "Like new",
+      "condition": "used",
+      "rule": "used"
+    },
+    {
+      "name": "Rem figure",
+      "category": null,
+      "description": "Displayed only",
+      "condition": "used",
+      "rule": "used"
+    },
+    {
+      "name": "Rem figure",
+      "category": null,
+      "description": "Used for display",
+      "condition": "used",
+      "rule": "used"
+    },
+    {
+      "name": "Rem figure",
+      "category": null,
+      "description": "Used to be on display at the shop",
+      "condition": "used",
+      "rule": "used"
+    },
+    {
+      "name": "中古 フィギュア",
+      "category": null,
+      "description": null,
+      "condition": "used",
+      "rule": "used"
+    },
+    {
+      "name": "Denpa Onna nendroid missing part",
+      "category": null,
+      "description": null,
+      "condition": "used",
+      "rule": "junk or damaged"
+    },
+    {
+      "name": "[Figure] Evangelion <Asuka>",
+      "category": "Junk Figure",
+      "description": "No Box",
+      "condition": "used",
+      "rule": "junk or damaged"
+    },
+    {
+      "name": "Frieren Pop Up Parade",
+      "category": "Prize Figures",
+      "description": "Sealed in its original box.",
+      "condition": "new",
+      "rule": null
+    },
+    {
+      "name": "Acrylic stand",
+      "category": "Acrylic Stand",
+      "description": "Can be used as a phone stand.",
+      "condition": "new",
+      "rule": null
+    },
+    {
+      "name": "Scale figure",
+      "category": null,
+      "description": "Box never opened, never used.",
+      "condition": "new",
+      "rule": null
+    },
+    {
+      "name": "Sealed figure",
+      "category": null,
+      "description": "Unopened, no damage.",
+      "condition": "new",
+      "rule": null
+    },
+    {
+      "name": "Sealed figure",
+      "category": null,
+      "description": "Never been used, not opened.",
+      "condition": "new",
+      "rule": null
+    },
+    {
+      "name": "Sealed figure",
+      "category": null,
+      "description": "No scratches or damage; the box is not damaged.",
+      "condition": "new",
+      "rule": null
+    },
+    {
+      "name": "Amused Miku plush",
+      "category": null,
+      "description": "A focused smile.",
+      "condition": "new",
+      "rule": null
+    },
+    {
+      "name": "Rem",
+      "category": null,
+      "categoryPath": "Figures › Open Box",
+      "description": null,
+      "condition": "used",
+      "rule": "open box"
+    },
+    {
+      "name": "レム フィギュア 箱なし",
+      "category": null,
+      "description": null,
+      "condition": "used",
+      "rule": "no box"
+    },
+    {
+      "name": "",
+      "category": null,
+      "description": null,
+      "condition": "new",
+      "rule": null
+    }
+  ],
+  "conditionFromStaff": [
+    {
+      "condition": "new",
+      "boxCondition": "sealed",
+      "description": null,
+      "google": "new",
+      "rule": null
+    },
+    {
+      "condition": "new",
+      "boxCondition": null,
+      "description": null,
+      "google": "new",
+      "rule": null
+    },
+    {
+      "condition": null,
+      "boxCondition": "sealed",
+      "description": null,
+      "google": "new",
+      "rule": null
+    },
+    {
+      "condition": "like_new",
+      "boxCondition": null,
+      "description": null,
+      "google": "used",
+      "rule": "used"
+    },
+    {
+      "condition": "used",
+      "boxCondition": "sealed",
+      "description": null,
+      "google": "used",
+      "rule": "used"
+    },
+    {
+      "condition": "damaged",
+      "boxCondition": "sealed",
+      "description": null,
+      "google": "used",
+      "rule": "junk or damaged"
+    },
+    {
+      "condition": "new",
+      "boxCondition": "damaged",
+      "description": null,
+      "google": "used",
+      "rule": "box damaged"
+    },
+    {
+      "condition": "new",
+      "boxCondition": "opened",
+      "description": null,
+      "google": "used",
+      "rule": "open box"
+    },
+    {
+      "condition": "new",
+      "boxCondition": "no_box",
+      "description": null,
+      "google": "used",
+      "rule": "no box"
+    },
+    {
+      "condition": null,
+      "boxCondition": "opened",
+      "description": null,
+      "google": "used",
+      "rule": "open box"
+    },
+    {
+      "condition": "new",
+      "boxCondition": null,
+      "description": "Box damaged",
+      "google": "used",
+      "rule": "box damaged"
+    },
+    {
+      "condition": null,
+      "boxCondition": "opened",
+      "description": "Missing part",
+      "google": "used",
+      "rule": "junk or damaged"
+    },
+    {
+      "condition": "new",
+      "boxCondition": "sealed",
+      "description": "Open box",
+      "google": "used",
+      "rule": "open box"
+    },
+    {
+      "condition": "new",
+      "boxCondition": "sealed",
+      "description": "Pre-owned",
+      "google": "used",
+      "rule": "used"
+    },
+    {
+      "condition": "used",
+      "boxCondition": "no_box",
+      "description": "Junk, open box",
+      "google": "used",
+      "rule": "used"
+    },
+    {
+      "condition": "new",
+      "boxCondition": "no_box",
+      "description": "Box damaged",
+      "google": "used",
+      "rule": "no box"
+    },
+    {
+      "condition": "refurbished",
+      "boxCondition": "crushed",
+      "description": "Open box",
+      "google": "used",
+      "rule": "open box"
+    }
+  ],
+  "barcodes": [
+    {
+      "code": "4580416940252",
+      "gtin": "4580416940252",
+      "why": "a JAN code"
+    },
+    {
+      "code": "4580-4169 40252",
+      "gtin": "4580416940252",
+      "why": "spaces and dashes are dropped"
+    },
+    {
+      "code": "012345678905",
+      "gtin": "012345678905",
+      "why": "UPC, 12 digits"
+    },
+    {
+      "code": "96385074",
+      "gtin": "96385074",
+      "why": "EAN-8"
+    },
+    {
+      "code": "10012345678902",
+      "gtin": "10012345678902",
+      "why": "GTIN-14"
+    },
+    {
+      "code": "4580416940253",
+      "gtin": null,
+      "why": "the last digit is wrong"
+    },
+    {
+      "code": "4580416940",
+      "gtin": null,
+      "why": "10 digits"
+    },
+    {
+      "code": "458041694025X",
+      "gtin": null,
+      "why": "a letter"
+    },
+    {
+      "code": "00000000",
+      "gtin": null,
+      "why": "only zeros"
+    },
+    {
+      "code": "0000000000000",
+      "gtin": null,
+      "why": "only zeros"
+    },
+    {
+      "code": "SH-00123",
+      "gtin": null,
+      "why": "the shop's own code"
+    },
+    {
+      "code": "",
+      "gtin": null,
+      "why": "empty"
+    },
+    {
+      "code": " ",
+      "gtin": null,
+      "why": "blank"
+    },
+    {
+      "code": null,
+      "gtin": null,
+      "why": "none"
+    }
+  ]
+}

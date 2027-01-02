@@ -201,6 +201,7 @@ const EXPECTED: string[] = [
   'GET /glossary [public]',
   'GET /health [public] limit 30/60s',
   'GET /health/live [public] no-limit',
+  'GET /health/shop [public] no-limit',
   'GET /homepage [public]',
   'GET /mailing-list [public]',
   'GET /mailing-list/stop [public] limit 20/60s',

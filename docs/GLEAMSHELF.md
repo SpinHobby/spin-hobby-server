@@ -136,7 +136,8 @@ handled draft back, nor does a draft that was handled while it was being made ag
 
 Gleamshelf sends each finished photo twice: on its white studio square (`photo`) and as the product alone on a transparent background (`cutout`, on every
 `/gleamshelf/imports`, `/gleamshelf/jobs/:id/result` and `/gleamshelf/listing-jobs/:id/result`; optional, so older apps still work). A cut-out without
-see-through pixels is refused, so a white photo is never taken for one.
+see-through pixels is refused, so a white photo is never taken for one. A job's result can also carry the cut-out already placed on its finished
+see-through square (`transparent`, below).
 
 - **The library.** Admin, Photos, **Backgrounds**: upload pictures (at least 600 px a side, up to 40), rename, delete, and choose the **default** (or
   White). They live in our image storage (`backgrounds/`), never in Square. Routes: `GET/POST /admin/photo-backgrounds`, `PATCH/DELETE
@@ -176,6 +177,31 @@ make the crop itself and send it with `POST /gleamshelf/listing-jobs/:id/result`
 - **An API from before this field** refuses the whole result (`400`, `error` "Unexpected file field - cropped"; older versions of the upload
   library said "Unexpected field"): send it again without `cropped`, before leaving out `clean` or `cutout`. The job is still held. Look for
   both wordings (`/unexpected (file )?field/i`).
+
+## The finished transparent photo (`transparent`, optional)
+
+A photo made from a cut-out goes to Square as the product on a see-through square. Making it is the heaviest picture work this server does, so the
+photo computer can make it and send it beside `cutout`, with `POST /gleamshelf/jobs/:id/result` and `POST /gleamshelf/listing-jobs/:id/result`. The
+server keeps the file (`transparent_url` on `photo_jobs` and `product_imports`, migration `20270103140100_transparent_photo.sql`) and uses it, as it
+is, when the photo is used or the draft is added on the shop background.
+
+- **Field:** a file named `transparent`, at most one, content type `image/png`. `/gleamshelf/imports` refuses it ("Unexpected file field - transparent").
+- **The picture:** the `cutout` sent with it, and nothing else: see-through edges trimmed off, scaled to fit inside a 3072 x 3072 square with 8% left
+  free on each side, centred, over a soft black shadow (its outline at 22%, blurred by 1/80 of the square, moved down by 1/100). The numbers are
+  `PHOTO_SIZE`, `PHOTO_PADDING` and `PHOTO_SHADOW` in `compose-photo.ts`, and `FINISHED_PHOTO` in gleamshelf's `apps/local/src/finishedphoto.ts`:
+  change both together. Both repositories test the same example (`test/fixtures/finished-photo` here).
+- **The file:** exactly 3072 x 3072, an alpha channel, sRGB, under 5 MB (5 x 1024 x 1024 bytes: what Square and our storage take), with the picture
+  only: no text, date, EXIF or XMP. When it cannot be packed under 5 MB, leave the field out.
+- **Refused** with `400`, nothing stored and the job still held: any other file, and one without a `cutout`. The `error` starts with "The transparent
+  photo". A file over 6 MB is refused too (`413`).
+- **Not checked:** the picture itself. The server reads the file's header and its list of parts, never the pixels (that is the memory this saves), so a
+  wrong or damaged picture would reach the shop: a person sees the photo only after it is used.
+- **Left out:** exactly as before. The server makes the picture from the cut-out when it is needed.
+- **Still made here:** a photo size smaller than 3072 (2048, chosen for the shop or the upload) is made smaller here; eBay and link previews get the cut-out
+  on the shop background, and "make transparent" on an older photo starts from its cut-out.
+- **Deleted** with the other files: when the draft is added, restocked, rejected or sent again, and when the photo is used or rejected.
+- **An API from before this field** refuses the whole result, as for `cropped` above: send it again without `transparent` first, before leaving out
+  `cropped`, `clean` or `cutout`.
 
 ## Descriptions for products already in the shop
 
@@ -346,17 +372,23 @@ The website's "Get the app" form posts here. Nothing is emailed from this server
 
 | Route | Who | What |
 | --- | --- | --- |
-| `POST /gleamshelf/signups` | anyone (5 an hour per address) | `{ email, shopName, sells, computer: 'mac' \| 'windows' \| 'both', news?: boolean, lang?: 'en' \| 'ja' }` → `{ saved: true }`, the same answer with or without news |
-| `GET /gleamshelf/signups` | owner | newest first: the shop's details, `news`, and with news the words of the news box the person ticked, in the form's language (`SIGNUP_CONSENT` in `dto/usage.dto.ts`), and when |
+| `POST /gleamshelf/signups` | anyone (5 an hour per address) | `{ email, shopName, sells, computer: 'mac' \| 'windows' \| 'both', news?: boolean, lang?: 'en' \| 'ja', heardFrom?: 'search' \| 'friend' \| 'shop_or_event' \| 'social' \| 'marketplace_group' \| 'other' }` → `{ saved: true }`, the same answer with or without news |
+| `GET /gleamshelf/signups` | owner | newest first: the shop's details, `heardFrom` (null when they did not say), `news`, and with news the words of the news box the person ticked, in the form's language (`SIGNUP_CONSENT` in `dto/usage.dto.ts`), and when |
 | `POST /gleamshelf/signups/:id/stop-news` | owner | for someone who wrote in to stop news: `news` false and the consent words cleared, the rest of the row kept → `{ stopped: true }`; 404 for an unknown id |
 | `DELETE /gleamshelf/signups/:id` | owner | for someone who wrote in to be deleted: the row is gone for good → `{ deleted: true }`; 404 for an unknown id |
 
 Asking for the download never needs agreeing to news (the owner's decision): `news` is its own box, not pre-ticked, false when left out.
 A sign-up without news is kept with `news` false and no consent words; with news, the words of the box are kept. One row per email address
-(lowercased): signing up again replaces the shop's details, the news choice and the time. Nothing deletes a sign-up on a schedule: the owner stops
+(lowercased): signing up again replaces the shop's details, the news choice and the time.
+
+`heardFrom` is the person's own answer to the form's optional "How did you hear about Gleamshelf?": left out, `null` or blank is kept as
+null, any other word is a 400. Signing up again replaces it only with a new answer; leaving it out keeps the earlier one. An API older than
+the field drops it and takes the sign-up as before.
+
+Nothing deletes a sign-up on a schedule: the owner stops
 news for one or deletes it when the person asks (the admin's dashboard, Gleamshelf sign-ups). Tables: `gleamshelf_usage_reports`,
-`gleamshelf_signups` (migrations `20261204150000_gleamshelf_usage.sql` and `20261205100000_gleamshelf_signup_news.sql`), readable only by
-the service role.
+`gleamshelf_signups` (migrations `20261204150000_gleamshelf_usage.sql`, `20261205100000_gleamshelf_signup_news.sql` and
+`20270103140000_gleamshelf_signup_heard_from.sql`), readable only by the service role.
 
 Browsers: `https://gleamshelf.com`, `https://www.gleamshelf.com` and `GLEAMSHELF_SITE_ORIGINS` (its previews) may call the sign-up route
 and nothing else (`app.setup.ts`).
