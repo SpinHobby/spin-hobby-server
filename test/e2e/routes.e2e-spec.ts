@@ -368,7 +368,7 @@ const EXPECTED: string[] = [
   'POST /checkout/intent [public] limit 10/60s',
   'POST /checkout/test-payment [public] limit 20/60s',
   'POST /client-errors [public] limit 20/60s',
-  'POST /contact [public] limit 5/3600s',
+  'POST /contact [public] limit 10/3600s',
   'POST /csp-reports [public] no-limit',
   'POST /ebay/account-deletion [public] no-limit',
   'POST /follows [public] limit 20/60s',
