@@ -21,6 +21,7 @@ import {
   MOVE_TO_WAITING,
   MOVED_FROM,
   TAKEN_BEFORE_MOVE,
+  TOOK_UNITS,
   UNITS_OF,
 } from '../../orders/short-stock.js';
 import { STUCK_AFTER_MINUTES } from '../../orders/unsure-charge.js';
@@ -73,13 +74,13 @@ const ACCEPTED_AS = `select data ->> 'provider_refund_id' as id from public.orde
   where order_id = $1 and event_type = 'refund_pending' and (data ->> 'refund')::int = $2 limit 1`;
 
 /**
- * Order $1's hand-entered units that go back on sale in our own count: what its payment took, less what MOVE_TO_WAITING gave to waiting
+ * Order $1's hand-entered units that go back on sale in our own count: what it took (TOOK_UNITS), less what MOVE_TO_WAITING gave to waiting
  * orders. Those of a product since moved to Square go back there instead (GONE_UNITS).
  */
 const SHOP_UNITS_BACK = `select it.square_variation_id, ${UNITS_OF('$1')} as qty
        from public.order_items it
        join public.catalog_products p on p.square_item_id = it.square_item_id and p.source = 'manual'
-      where it.order_id = $1 and not it.is_preorder
+      where it.order_id = $1 and ${TOOK_UNITS}
         and not exists (select 1 from public.moved_products mp where mp.old_item_id = it.square_item_id)
       group by 1`;
 
@@ -93,7 +94,7 @@ const GONE_UNITS = `select min(it.name) as name, m.square_variation_id as moved_
        from public.order_items it
        join public.orders o on o.id = it.order_id
        left join public.moved_products m on m.old_item_id = it.square_item_id and m.old_variation_id = it.square_variation_id
-      where it.order_id = $1 and not it.is_preorder and starts_with(it.square_item_id, '${MANUAL_ID_PREFIX}')
+      where it.order_id = $1 and ${TOOK_UNITS} and starts_with(it.square_item_id, '${MANUAL_ID_PREFIX}')
         and case when m.old_item_id is null
                  then not exists (select 1 from public.catalog_products p where p.square_item_id = it.square_item_id)
                  else ${TAKEN_BEFORE_MOVE} and m.moved_at <= o.shop_restocked_at
@@ -102,7 +103,10 @@ const GONE_UNITS = `select min(it.name) as name, m.square_variation_id as moved_
      having ${UNITS_OF('$1')} > 0
       order by 2`;
 
-/** Puts a hand-entered product's units back: the exact reverse of what OrdersService.recordPayment took off when it was paid. */
+/**
+ * Puts a hand-entered product's units back: the exact reverse of what OrdersService.recordPayment took off when it was paid, or
+ * AdminOrdersService.ship when a pre-order left.
+ */
 const RESTOCK_SHOP_ITEMS = `update public.inventory_snapshots s
     set quantity = s.quantity + back.qty
    from (
