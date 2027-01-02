@@ -58,7 +58,7 @@ scripts/             dev-local.mjs (npm run dev:local), the staging seed script 
 | `store` | Shop-wide settings: shipping rates, free-shipping threshold, maintenance mode |
 | `admin` | Everything staff do: dashboard, products, orders, homepage banners, events, categories, settings |
 | `cashier` | The in-person tool: photo → Claude → new Square item |
-| `ops` | Owner-only: AI spending limits, database size |
+| `ops` | Owner-only: AI spending limits, database size, the checklist of server settings (`setup-checklist.ts`: a new setting the owner must know about gets a line there) |
 | `health` | `/health` checks for the host and for debugging |
 | `sample` | Sample products for staging and local runs (never loaded in production) |
 
