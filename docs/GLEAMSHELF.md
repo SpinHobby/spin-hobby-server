@@ -182,7 +182,7 @@ make the crop itself and send it with `POST /gleamshelf/listing-jobs/:id/result`
 
 A photo made from a cut-out goes to Square as the product on a see-through square. Making it is the heaviest picture work this server does, so the
 photo computer can make it and send it beside `cutout`, with `POST /gleamshelf/jobs/:id/result` and `POST /gleamshelf/listing-jobs/:id/result`. The
-server keeps the file (`transparent_url` on `photo_jobs` and `product_imports`, migration `20270101170100_transparent_photo.sql`) and uses it, as it
+server keeps the file (`transparent_url` on `photo_jobs` and `product_imports`, migration `20270103140100_transparent_photo.sql`) and uses it, as it
 is, when the photo is used or the draft is added on the shop background.
 
 - **Field:** a file named `transparent`, at most one, content type `image/png`. `/gleamshelf/imports` refuses it ("Unexpected file field - transparent").
@@ -388,7 +388,7 @@ the field drops it and takes the sign-up as before.
 Nothing deletes a sign-up on a schedule: the owner stops
 news for one or deletes it when the person asks (the admin's dashboard, Gleamshelf sign-ups). Tables: `gleamshelf_usage_reports`,
 `gleamshelf_signups` (migrations `20261204150000_gleamshelf_usage.sql`, `20261205100000_gleamshelf_signup_news.sql` and
-`20270101170000_gleamshelf_signup_heard_from.sql`), readable only by the service role.
+`20270103140000_gleamshelf_signup_heard_from.sql`), readable only by the service role.
 
 Browsers: `https://gleamshelf.com`, `https://www.gleamshelf.com` and `GLEAMSHELF_SITE_ORIGINS` (its previews) may call the sign-up route
 and nothing else (`app.setup.ts`).
