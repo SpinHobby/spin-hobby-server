@@ -15,7 +15,8 @@ import {
 } from '../admin/homepage/banner.js';
 import type { ProductQuery } from './dto/product-query.dto.js';
 import { FRONT_PAGE_SLOTS } from './front-page.js';
-import { publicProduct } from './product.mapper.js';
+import { publicProduct, type PublicProduct } from './product.mapper.js';
+import { withoutKept } from '../orders/item-holds.js';
 import { aSaleIsLive, liveSaleIds, liveSaleMaxPercent, shownPrice } from '../sales/live-sales.js';
 import { onSaleSql, salePriceSql, SalePricesService } from './sale-prices.service.js';
 import {
@@ -1040,6 +1041,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       'select * from public.storefront_products where id = $1 or lower(id) = lower($1) order by (id = $1) desc limit 1',
       [id],
     );
+  }
+
+  /** Products as shoppers see them while units are kept for someone (orders/item-holds.ts): the same list with ITEM_HOLDS off. */
+  asShown<T extends PublicProduct>(products: T[]) {
+    return withoutKept(this.db, products);
   }
 
   async inventory(variationIds: string[]) {

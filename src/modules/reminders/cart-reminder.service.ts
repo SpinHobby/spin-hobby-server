@@ -4,6 +4,7 @@ import { Db } from '../../database/db.service.js';
 import type { StorefrontProductRow } from '../../database/rows.js';
 import { EmailService } from '../../integrations/email/email.service.js';
 import type { AppUser } from '../auth/auth.service.js';
+import { withoutKept } from '../orders/item-holds.js';
 import { PAYMENT_RECORDED_AT } from '../orders/payment-recorded.js';
 
 export type SavedLine = { variationId: string; quantity: number };
@@ -198,6 +199,7 @@ export class CartReminderService {
       : this.db.exec('delete from public.cart_reminder_links where token = $1', [r.token]));
   }
 
+  /** What's still for sale of a saved cart. A unit kept for someone who asked for it (orders/item-holds.ts) is not. */
   private async products(lines: SavedLine[]) {
     const quantities = new Map(lines.map((l) => [l.variationId, l.quantity]));
     const rows = await this.db.many<StorefrontProductRow>(
@@ -205,9 +207,20 @@ export class CartReminderService {
         where p.variation_id = any($1::text[]) and p.status in ('in', 'low', 'pre') and p.price_cents > 0`,
       [[...quantities.keys()]],
     );
-    return rows.map((product) => ({
-      product,
-      quantity: quantities.get(product.variation_id!) ?? 1,
-    }));
+    const shown = await withoutKept(
+      this.db,
+      rows.map((row) => ({
+        row,
+        variationId: row.variation_id,
+        status: row.status,
+        stockCount: row.stock_count,
+      })),
+    );
+    return shown
+      .filter((s) => !s.kept)
+      .map(({ row, stockCount }) => ({
+        product: { ...row, stock_count: stockCount },
+        quantity: quantities.get(row.variation_id!) ?? 1,
+      }));
   }
 }

@@ -1,5 +1,6 @@
-import { Body, Controller, Get, HttpCode, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import { notFound } from '../../../common/errors.js';
 import { Access, CurrentUser } from '../../auth/access.js';
 import type { AppUser } from '../../auth/auth.service.js';
 import { AdminRequestsService } from './admin-requests.service.js';
@@ -12,16 +13,32 @@ import { AnswerRequestDto } from './dto/answer-request.dto.js';
 export class AdminRequestsController {
   constructor(private readonly requests: AdminRequestsService) {}
 
-  /** The waiting requests by item, the most wanted first. */
+  /** The waiting requests by item, the most wanted first; with ITEM_HOLDS on also `holds`, the items kept for a shopper now. */
   @Get()
   async list() {
-    const items = await this.requests.waiting();
-    return { success: true, items, waiting: items.reduce((n, i) => n + i.count, 0) };
+    const [items, holds] = await Promise.all([this.requests.waiting(), this.requests.holds()]);
+    return {
+      success: true,
+      items,
+      waiting: items.reduce((n, i) => n + i.count, 0),
+      ...(holds ? { holds } : {}),
+    };
+  }
+
+  /** Ends a kept item early: it is for everyone again. */
+  @Post('holds/:id/release')
+  @HttpCode(200)
+  async release(
+    @CurrentUser() admin: AppUser,
+    @Param('id', new ParseUUIDPipe({ exceptionFactory: () => notFound('Kept item') })) id: string,
+  ) {
+    await this.requests.release(admin.id, id);
+    return { success: true };
   }
 
   /**
    * Answers everyone waiting for one item (found, or not found) by email and closes their requests. `sent`, `failed` (refused, still
-   * waiting) and `unsure` (may not have arrived, closed) count the emails.
+   * waiting) and `unsure` (may not have arrived, closed) count the emails; `kept` is there when staff chose someone to keep one for.
    */
   @Post(':productId/answer')
   @HttpCode(200)

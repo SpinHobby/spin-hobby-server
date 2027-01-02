@@ -6,6 +6,7 @@ import type { QuoteInput } from '../../orders/quote.service.js';
 import { parseSource, type VisitSource } from '../../analytics/source.js';
 import { addressFields, checkoutAddress } from './checkout-address.js';
 import { cartRequest } from './quote-request.dto.js';
+import { itemHoldTokens } from '../../orders/item-holds.js';
 import { holdToken } from '../../orders/own-hold.js';
 
 /** Whether the request's cart (sent as `quote`, or under the older name `quoteInput`) asks for local pickup. */
@@ -121,4 +122,8 @@ export class CheckoutIntentDto {
    */
   @Rule(holdToken)
   holdToken: string | null = null;
+
+  /** The tokens from the links of items kept for this shopper, as in `POST /cart/quote` (optional). */
+  @Rule(itemHoldTokens)
+  itemHolds: string[] = [];
 }

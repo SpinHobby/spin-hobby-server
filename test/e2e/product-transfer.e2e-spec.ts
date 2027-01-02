@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { CASHIER_CATEGORY_ID } from '../../src/config/square.config.js';
 import { SquareCatalogClient } from '../../src/integrations/square/square-catalog.client.js';
+import { newHoldToken } from '../../src/modules/orders/own-hold.js';
 import { OrdersService } from '../../src/modules/orders/orders.service.js';
 import { mockFetch } from '../support/harness.js';
 import { address, future, startShop } from '../support/shop.js';
@@ -257,6 +258,15 @@ describe('move a product into Square', () => {
       "update public.product_images set alt_text = 'The back of the box' where square_item_id = $1 and sort_order = 1",
       [id],
     );
+    // one of it is kept for a shopper who asked for it (orders/item-holds.ts)
+    const { token, hash } = newHoldToken();
+    await pglite.query(
+      `with asked as (insert into public.item_requests (square_item_id, product_name, email, status)
+                      values ('GONE', 'Sold one', 'kept@example.com', 'found') returning id)
+       insert into public.item_holds (request_id, square_variation_id, email, token_hash, expires_at)
+       select id, $1, 'kept@example.com', $2, now() + interval '1 day' from asked`,
+      [`${id}-v`, hash],
+    );
     const addedBefore = (await catalogItem('Moved product')).createdAt;
     const spies = squareSpies();
     const net = fakes();
@@ -339,6 +349,15 @@ describe('move a product into Square', () => {
         "select square_variation_id from public.stock_alerts where email = 'wait@example.com'",
       );
       expect(alert.rows[0]).toEqual({ square_variation_id: 'SQ_NEW_V' });
+      vi.stubEnv('ITEM_HOLDS', 'on');
+      const kept = await http
+        .post('/cart/kept')
+        .send({ tokens: [token] })
+        .expect(200);
+      vi.unstubAllEnvs();
+      expect(kept.body.items).toMatchObject([
+        { productId: 'SQ_NEW', variationId: 'SQ_NEW_V', available: true },
+      ]);
 
       // Past orders keep the old ids: where the product went is kept after the old row is gone.
       const moved = await pglite.query(

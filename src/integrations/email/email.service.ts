@@ -5,6 +5,7 @@ import { escapeHtml as escape } from '../../common/html.js';
 import { moneyText } from '../../common/money.js';
 import type { OrderItemRow, OrderRow, StorefrontProductRow } from '../../database/rows.js';
 import { slugify } from '../../modules/catalog/slug.js';
+import { formatShopTime, SHOP_TIME_LABEL } from '../../common/shop-time.js';
 import { shownPrice } from '../../modules/sales/live-sales.js';
 import { isPickup, type OrderDeliveryColumns } from '../../modules/orders/delivery.js';
 import {
@@ -110,9 +111,9 @@ const productUrl = (p: Pick<StorefrontProductRow, 'id' | 'name'>) => {
  * One product as an email row: picture, name (linked) and price. The price is the one the shop shows right now (shownPrice, the call
  * that prices the catalog and the product page), so a restock alert or a cart reminder sent during a sale quotes the sale price.
  */
-export const productRow = (p: StorefrontProductRow, quantity?: number) =>
+export const productRow = (p: StorefrontProductRow, quantity?: number, href = productUrl(p)) =>
   `<tr><td style="padding:6px 12px 6px 0">${p.images?.[0] ? `<img src="${escape(p.images[0])}" alt="" width="64" height="64" style="object-fit:contain">` : ''}</td>` +
-  `<td style="padding:6px 0"><a href="${escape(productUrl(p))}">${escape(p.name)}</a>${quantity && quantity > 1 ? ` × ${quantity}` : ''}<br>${moneyText(shownPrice(p).priceCents)} ${escape(p.currency || 'CAD')}</td></tr>`;
+  `<td style="padding:6px 0"><a href="${escape(href)}">${escape(p.name)}</a>${quantity && quantity > 1 ? ` × ${quantity}` : ''}<br>${moneyText(shownPrice(p).priceCents)} ${escape(p.currency || 'CAD')}</td></tr>`;
 /** Every email a shopper opted in to says who sent it and why (Canada's anti-spam law). */
 const optInFooter = (why: string, stopUrl: string, stopText: string) =>
   `<p style="font-size:12px">${why} <a href="${escape(stopUrl)}">${stopText}</a>. ${senderLine()}</p>`;
@@ -492,6 +493,8 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     found: boolean,
     message: string | null,
     listing?: StorefrontProductRow | null,
+    /** One is kept for this shopper (orders/item-holds.ts): the links' token and until when. */
+    kept?: { token: string; until: string } | null,
   ) {
     const note = message ? `<p>${escape(message)}</p>` : '';
     if (!found)
@@ -502,6 +505,20 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
           emailButton(site(), "See what's new") +
           `<p style="font-size:12px">You asked us about this item on Spin Hobby. This is the only email about it.</p>`,
       );
+    if (kept && listing) {
+      // after the #, which browsers never send on: the token stays out of server logs
+      const link = `${productUrl(listing)}#kept=${kept.token}`;
+      const until = `${formatShopTime(kept.until, { weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' })}, ${SHOP_TIME_LABEL}`;
+      return tagged(
+        'request',
+        `<p>You asked us to find <strong>${escape(productName)}</strong>. We have one, and we are keeping it for you until <strong>${escape(until)}</strong>.</p>` +
+          note +
+          `<table style="border-collapse:collapse">${productRow(listing, undefined, link)}</table>` +
+          emailButton(link, 'Buy it now') +
+          `<p>Use this button to buy it: to other shoppers it shows as not available. The link is only for you, so please do not share it.</p>` +
+          `<p style="font-size:12px">After that time the first to check out gets it. You asked us about this item on Spin Hobby; this is the only email about it.</p>`,
+      );
+    }
     return tagged(
       'request',
       `<p>You asked us to find <strong>${escape(productName)}</strong>. We have one.</p>` +
