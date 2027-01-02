@@ -736,6 +736,49 @@ describe('move a product into Square', () => {
     }
   });
 
+  it('a payment that arrives for a cancelled pre-order after the move tells staff which units Square still counts', async () => {
+    await pglite.query("delete from public.catalog_products where square_item_id = 'SQ_NEW'");
+    const id = await createLocal('Moved meanwhile');
+    await http
+      .patch(`/admin/products/${id}`)
+      .set(as(staff))
+      .send({ availability: 'preorder', order_by_date: future(20).slice(0, 10) })
+      .expect(200);
+    const orderId = await openCheckout(`${id}-v`);
+    await pglite.query("update public.orders set status = 'cancelled' where id = $1", [orderId]);
+    const spies = squareSpies();
+    const net = fakes({ name: 'Moved meanwhile' });
+    try {
+      await http.post(`/admin/products/${id}/transfer-to-square`).set(as(owner)).expect(200);
+    } finally {
+      net.restore();
+      Object.values(spies).forEach((s) => s.mockRestore());
+    }
+    const mail = mockFetch({ 'api.resend.com': () => ({ id: 'mail' }) });
+    try {
+      await shop.app
+        .get(OrdersService)
+        .markPaid(orderId, `PAY-${orderId}`, null, { source: 'test' });
+      const alert = () =>
+        mail.calls
+          .map((c) => c.body as { subject: string; html: string })
+          .find((m) => m.subject.includes(`order #${orderId} needs a decision`));
+      await vi.waitFor(() => expect(alert()).toBeTruthy(), { timeout: 10_000 });
+      expect(alert()?.html).toContain("Square's count does not know about this order.");
+      expect(alert()?.html).toContain('1 × Moved meanwhile');
+    } finally {
+      mail.restore();
+    }
+    const { rows } = await pglite.query<{ data: unknown }>(
+      "select data from public.order_events where order_id = $1 and event_type = 'paid_after_cancel'",
+      [orderId],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].data).toMatchObject({
+      in_square_now: [{ name: 'Moved meanwhile', quantity: 1 }],
+    });
+  });
+
   it('is back on sale after any failed move, whether or not Square let go of its copy', async () => {
     const id = await createLocal('Failing mover');
     const spies = squareSpies((count) => count - 1);

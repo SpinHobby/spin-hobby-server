@@ -53,3 +53,25 @@ describe('OrdersService.markPaid, a late payment past its code limit', () => {
     expect(JSON.parse(String(event?.params[1]))).toEqual({ code: 'AB7' });
   });
 });
+
+describe('OrdersService.markPaid and a move to Square', () => {
+  it("waits its turn for the hand-entered stock before it locks the order's row", async () => {
+    const steps: string[] = [];
+    const db = {
+      transaction: (fn: (tx: unknown) => unknown) => fn({}),
+      one: async (sql: string) => {
+        if (!sql.includes('provider_payment_id from public.orders')) return null;
+        steps.push('order row');
+        return { status: 'shipped' }; // recorded before: nothing else to do
+      },
+      many: async () => [{ id: 'B' }, { id: 'A' }],
+      exec: async (_sql: string, params: unknown[]) => {
+        steps.push(String(params[0]));
+      },
+    };
+    const none = {} as never;
+    const orders = new OrdersService(db as unknown as Db, none, none, none, none, none, none);
+    expect(await orders.markPaid(7, 'PAY', null, {})).toEqual({ status: 'shipped', first: false });
+    expect(steps).toEqual(['stock:A', 'stock:B', 'order row']);
+  });
+});
