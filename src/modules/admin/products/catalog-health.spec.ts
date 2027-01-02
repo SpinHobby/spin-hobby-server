@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  barcodeIssue,
   buildCatalogHealth,
   buildVocabulary,
   descriptionIssue,
@@ -8,6 +9,7 @@ import {
   seriesFromName,
   suggestSeries,
   unitsOf,
+  valuableThin,
   type HealthProduct,
   type KnownSeries,
 } from './catalog-health.js';
@@ -294,5 +296,130 @@ describe('buildCatalogHealth', () => {
     ]);
     expect(unitsOf(7, true)).toBe(7);
     expect(unitsOf(null, true)).toBe(1);
+  });
+});
+
+describe('barcodeIssue', () => {
+  it('tells no barcode, something that is no barcode, and a wrong last digit apart', () => {
+    for (const none of [null, undefined, '', ' ', '-']) expect(barcodeIssue(none)).toBe('none');
+    for (const good of ['4580416940252', '4580-4169 40252', '012345678905', '96385074'])
+      expect(barcodeIssue(good)).toBeNull();
+    for (const bad of ['SH-00123', '4580416940', '458041694025X', '0000000000000'])
+      expect(barcodeIssue(bad)).toBe('notBarcode');
+    expect(barcodeIssue('4580416940253')).toBe('checkDigit');
+  });
+});
+
+describe('valuableThin', () => {
+  const item = { priceCents: 15001, photos: 3, description: 'x'.repeat(200) };
+  it('asks for 3 photos and 200 characters, only over $150', () => {
+    expect(valuableThin(item)).toEqual([]);
+    expect(valuableThin({ ...item, photos: 2 })).toEqual(['photos']);
+    expect(valuableThin({ ...item, description: 'x'.repeat(199) })).toEqual(['description']);
+    expect(valuableThin({ ...item, photos: 0, description: null })).toEqual([
+      'photos',
+      'description',
+    ]);
+    expect(valuableThin({ ...item, priceCents: 15000, photos: 0, description: null })).toEqual([]);
+  });
+  it('does not count HTML as description', () => {
+    expect(valuableThin({ ...item, description: `<p>${'<br>'.repeat(60)}Rem</p>` })).toEqual([
+      'description',
+    ]);
+  });
+});
+
+describe('the Google Shopping part', () => {
+  const good: HealthProduct = {
+    id: 'good',
+    name: 'Rem Figure (Re:Zero)',
+    category: 'Scale Figures',
+    squareCategory: 'Figure',
+    categoryId: 'cat-1',
+    description: 'A 1/7 scale figure of Rem in her maid outfit, with a display base.',
+    series: 'Re:Zero',
+    priceCents: 10000,
+    stock: 1,
+    photos: 3,
+    source: 'square',
+    inMenu: true,
+    barcode: '4580416940252',
+    manufacturer: 'SEGA',
+  };
+  const { google, problems } = buildCatalogHealth(
+    [
+      good,
+      { ...good, id: 'nocode', barcode: null },
+      { ...good, id: 'nocode-dear', barcode: null, priceCents: 14000 },
+      { ...good, id: 'nocode-pre', barcode: null, priceCents: 12000, stock: 0, preorder: true },
+      { ...good, id: 'badcode', barcode: ' 4580416940253 ' },
+      { ...good, id: 'nomaker', manufacturer: ' ' },
+      { ...good, id: 'thin', priceCents: 20000, photos: 2 },
+      { ...good, id: 'openbox', categoryPath: 'Figures › Open Box' },
+      { ...good, id: 'openbox-known', name: 'Rem open box', boxCondition: 'opened' },
+      { ...good, id: 'nophoto', photos: 0 },
+      { ...good, id: 'noprice', priceCents: 0 },
+      { ...good, id: 'neither', photos: 0, priceCents: 0, barcode: null },
+    ],
+    SERIES,
+    buildVocabulary([], []),
+  );
+  const ids = (key: string) => google.problems.find((p) => p.key === key)!.items.map((i) => i.id);
+
+  it('counts what reaches Google Shopping, what is left out and why, and what goes without a barcode', () => {
+    expect(google).toMatchObject({
+      reach: 9,
+      leftOut: 3,
+      noPhoto: 2,
+      noPrice: 2,
+      neither: 1,
+      withoutBarcode: 4, // three with none and one that is wrong; 'neither' is not sent at all
+    });
+  });
+
+  it('lists each problem, the most valuable first', () => {
+    expect(google.problems.map((p) => p.key)).toEqual([
+      'valuableThin',
+      'noBarcode',
+      'badBarcode',
+      'noMaker',
+      'conditionGuess',
+    ]);
+    expect(ids('noBarcode')).toEqual(['nocode-dear', 'nocode-pre', 'nocode', 'neither']);
+    expect(ids('badBarcode')).toEqual(['badcode']);
+    expect(ids('noMaker')).toEqual(['nomaker']);
+    expect(ids('valuableThin')).toEqual(['thin']);
+    expect(ids('conditionGuess')).toEqual(['openbox']);
+  });
+
+  it('says what is wrong with each', () => {
+    const first = (key: string) => google.problems.find((p) => p.key === key)!.items[0];
+    expect(first('badBarcode')).toMatchObject({
+      barcode: '4580416940253',
+      barcodeIssue: 'checkDigit',
+    });
+    expect(first('valuableThin')).toMatchObject({
+      thin: ['photos', 'description'],
+      descriptionLength: 66,
+      photos: 2,
+    });
+    expect(first('conditionGuess').conditionGuess).toEqual({
+      label: 'Open box',
+      matched: 'Open Box',
+      field: 'boxCondition',
+    });
+  });
+
+  it('keeps the new problems out of the list an older website reads', () => {
+    expect(problems.map((p) => p.key).sort()).toEqual([
+      'misspelling',
+      'noCategory',
+      'noDescription',
+      'noMenuSection',
+      'noPhoto',
+      'noSeries',
+      'onePhoto',
+      'zeroPrice',
+    ]);
   });
 });
