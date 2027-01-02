@@ -18,6 +18,12 @@ import { FREE_SHIPPING_CODE } from '../discounts/free-shipping-code.js';
 import { OrderAlertsService, type StockIssue } from './order-alerts.service.js';
 import { pickupContact, type OrderDeliveryColumns } from './delivery.js';
 import { localPickupInstructions } from '../../config/pickup.config.js';
+import {
+  chargingWithHold,
+  checkoutsWithHold,
+  closeItemHolds,
+  linkItemHolds,
+} from './item-holds.js';
 import { lockStock } from './lock-stock.js';
 import { HOLD_TOKEN_HASH, OWN_CHECKING_MESSAGE, holdTokenHash, newHoldToken } from './own-hold.js';
 import { SHORT_AT_PAYMENT, SHORT_MANUAL_ITEMS, type ShortManualItem } from './short-stock.js';
@@ -221,11 +227,15 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       // was already asked for is never touched (QuoteService.ownReleasable, and LOCK_CANCELLABLE checks it again). They are locked
       // now, so no charge for them can start meanwhile, priced as if gone, and cancelled only once this checkout is certain to be
       // made: a checkout refused below (the cart changed) leaves them as they were, still holding the buyer's unit.
-      const found = await this.quotes.ownReleasable(
-        { userId: user?.id ?? null, holdToken },
-        { variationIds, code },
-        tx,
-      );
+      const found = [
+        ...(await this.quotes.ownReleasable(
+          { userId: user?.id ?? null, holdToken },
+          { variationIds, code },
+          tx,
+        )),
+        // ...and one made in another browser with the link to an item kept for them (item-holds.ts)
+        ...(await checkoutsWithHold(this.db, input.itemHolds, variationIds, tx)),
+      ];
       const mine = found.length
         ? (await this.db.many<{ id: number }>(LOCK_CANCELLABLE, [found, false, null], tx)).map(
             (r) => Number(r.id),
@@ -236,7 +246,10 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       // told it is still being checked, as on a retry of that order (assertCapturable); payment recovery settles it. Asked after the
       // lock above, so a charge that started meanwhile is seen too.
       const owner = { userId: user?.id ?? null, holdToken };
-      if ((await this.quotes.ownCharging(owner, { variationIds, code }, tx)).length)
+      if (
+        (await this.quotes.ownCharging(owner, { variationIds, code }, tx)).length ||
+        (await chargingWithHold(this.db, input.itemHolds, variationIds, tx)).length
+      )
         throw ownStillChecking();
       // Open checkouts holding the code count toward its limit (the ones that claimed a use are in `uses` already), except the
       // buyer's own that this checkout replaces.
@@ -338,6 +351,13 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       await this.db.exec(
         "insert into public.order_events (order_id, actor_id, event_type, data) values ($1, $2, 'created', $3)",
         [order!.id, user?.id ?? null, JSON.stringify({ quote })],
+        tx,
+      );
+      await linkItemHolds(
+        this.db,
+        order!.id,
+        quote.lines.map((l) => l.variationId),
+        { tokens: input.itemHolds, orderIds: mine },
         tx,
       );
       return {
@@ -791,6 +811,8 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         [orderId],
         tx,
       );
+      // an item kept for this buyer is theirs now
+      await closeItemHolds(this.db, orderId, current.provider_metadata, tx);
       // A code's use is normally claimed before the charge (beginCapture). A payment that arrives without that claim (a late one for an
       // order that expired meanwhile) counts it now, but never past the limit: the money already moved at the price the buyer saw, so
       // the order stands and the owner is told in its history.

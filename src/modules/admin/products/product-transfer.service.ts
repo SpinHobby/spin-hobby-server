@@ -642,6 +642,12 @@ export class ProductTransferService {
           [product.default_variation_id, mirrored.default_variation_id],
           tx,
         );
+        // a unit kept for a shopper stays kept for them, and the link in their email goes on working
+        await this.db.exec(
+          'update public.item_holds set square_variation_id = $2 where square_variation_id = $1 and ended_at is null',
+          [product.default_variation_id, mirrored.default_variation_id],
+          tx,
+        );
       }
       // Past orders keep the old ids: a refund that puts their items back on sale finds the product in Square through this. The
       // clock is read now, with the stock locked, so every payment and refund is clearly before or after the move.

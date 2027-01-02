@@ -6,7 +6,7 @@ import { RecommendationsService } from './recommendations.service.js';
 import { ProductQuery } from './dto/product-query.dto.js';
 import { conditionFields } from './product-condition.js';
 import { japaneseName } from './japanese-name.js';
-import { publicProduct } from './product.mapper.js';
+import { publicProduct, type PublicProduct } from './product.mapper.js';
 import { squareApplicationId, squareLocationId } from '../../config/square.config.js';
 
 @Controller()
@@ -16,20 +16,26 @@ export class CatalogController {
     private readonly recommendations: RecommendationsService,
   ) {}
 
+  /** A page of products with the units kept for someone taken out (CatalogService.asShown). */
+  private async shownPage<P extends { items: PublicProduct[] }>(page: P) {
+    return { ...page, items: await this.catalog.asShown(page.items) };
+  }
+
   @Get('products')
   async products(@Query() query: ProductQuery) {
     const page = await this.catalog.productPage(query);
     // a shopper's search that found nothing goes on Admin > Dashboard (never holds up the answer)
     if (query.q?.trim() && !query.cursor && page.total === 0)
       void this.catalog.recordMiss(query.q).catch(() => undefined);
-    return page;
+    return this.shownPage(page);
   }
 
   /** The search box's suggestions while typing (a few products, series and categories). Called as people type, so limited per visitor. */
   @Get('products/suggest')
   @RateLimit({ limit: 120, windowMs: 60_000 })
-  suggest(@Query('q') q?: string) {
-    return this.catalog.suggest(q);
+  async suggest(@Query('q') q?: string) {
+    const found = await this.catalog.suggest(q);
+    return { ...found, products: await this.catalog.asShown(found.products) };
   }
 
   /** The conventions staff confirmed, past and coming, in date order, for the website's Events page. */
@@ -70,7 +76,7 @@ export class CatalogController {
   @Get('products/:id/bought-together')
   async boughtTogether(@Param('id') id: string) {
     const rows = await this.recommendations.boughtTogether(id.slice(0, 120));
-    return { success: true, items: rows.map(publicProduct) };
+    return { success: true, items: await this.catalog.asShown(rows.map(publicProduct)) };
   }
 
   /** Cheap add-ons for a cart: `?ids=<item id>,<item id>` (at most 50). Bought with these first, then the best sellers. */
@@ -82,7 +88,7 @@ export class CatalogController {
       .filter(Boolean)
       .slice(0, 50);
     const rows = await this.recommendations.addOns(itemIds);
-    return { success: true, items: rows.map(publicProduct) };
+    return { success: true, items: await this.catalog.asShown(rows.map(publicProduct)) };
   }
 
   @Get('products/preorders')
@@ -96,7 +102,7 @@ export class CatalogController {
     const limit = Math.min(Math.max(Number(query.limit ?? 24) || 24, 1), RANKING_MAX);
     const offset = Math.max(Number(query.cursor ?? 0) || 0, 0);
     const all = await this.catalog.ranking(RANKING_MAX);
-    const items = all.slice(offset, offset + limit);
+    const items = await this.catalog.asShown(all.slice(offset, offset + limit));
     const next = offset + items.length;
     return {
       success: true as const,
@@ -107,8 +113,10 @@ export class CatalogController {
   }
 
   @Get('products/new-in-stock')
-  newInStock(@Query() query: ProductQuery) {
-    return this.catalog.productPage({ ...query, status: 'in,low', sort: 'new' });
+  async newInStock(@Query() query: ProductQuery) {
+    return this.shownPage(
+      await this.catalog.productPage({ ...query, status: 'in,low', sort: 'new' }),
+    );
   }
 
   @Get('categories')
@@ -117,8 +125,14 @@ export class CatalogController {
   }
 
   @Get('homepage')
-  homepage() {
-    return this.catalog.homepage();
+  async homepage() {
+    const home = await this.catalog.homepage();
+    const [featuredItems, ranking, newInStock] = await Promise.all([
+      this.catalog.asShown(home.featuredItems),
+      this.catalog.asShown(home.ranking),
+      this.catalog.asShown(home.newInStock),
+    ]);
+    return { ...home, featuredItems, ranking, newInStock };
   }
 
   // ---- Compatibility routes kept from the earlier Square-backed API ----
@@ -150,19 +164,20 @@ export class CatalogController {
   }
 
   @Get('square/catalog')
-  squareCatalog(@Query() query: ProductQuery) {
-    return this.catalog.productPage(query);
+  async squareCatalog(@Query() query: ProductQuery) {
+    return this.shownPage(await this.catalog.productPage(query));
   }
 
   @Get('square/catalog/:id')
   async squareItem(@Param('id') id: string) {
     const row = await this.catalog.product(id);
     if (!row) throw notFound('Catalog item');
+    const [shown] = await this.catalog.asShown([publicProduct(row)]);
     // The product page also gets the description, JAN code and maker (left out of list responses to keep them small).
     return {
       success: true,
       item: {
-        ...publicProduct(row),
+        ...shown,
         description: row.description ?? null,
         janCode: row.jan_code ?? null,
         manufacturer: row.manufacturer ?? null,
